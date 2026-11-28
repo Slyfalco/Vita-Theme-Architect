@@ -102,9 +102,6 @@ export global Creator {
     in property <bool> contrast-pass;
     in property <int> chrome-ready;          // info-bar frame assets present
     in property <int> chrome-total: 10;
-    in property <string> vram-text;          // e.g. "1.24 MB"
-    in property <float> vram-fraction;       // 0..1 of the budget
-    in property <string> vram-budget;        // e.g. "16.0 MB"
     in property <bool> validation-pass;
     in-out property <int> selected-page: -1;
     // Vita simulator (the same live console view on every tab).
@@ -2354,150 +2351,91 @@ component SimPanel inherits Panel {
 
 component PreviewColumn inherits VerticalLayout {
     spacing: 16px;
+    // Essentials and checks, side by side and compact.
     Panel {
-        VerticalLayout {
-            padding: 16px;
-            spacing: 10px;
-            HorizontalLayout {
-                Caption {
-                    text: "REQUIRED ASSETS VALIDATION";
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: Creator.required-ready + " / " + Creator.required-total + " Ready";
-                    color: Creator.required-ready == Creator.required-total ? Palette.success-text : Palette.warning;
-                    font-size: Type.body-sm;
-                    font-weight: 600;
-                }
-            }
-            Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Palette.surface3;
-                Rectangle {
-                    x: 0;
-                    width: parent.width * Creator.required-ready / max(1, Creator.required-total);
-                    border-radius: 3px;
-                    background: Creator.required-ready == Creator.required-total ? Palette.success : Palette.accent;
-                    animate width { duration: 200ms; }
-                }
-            }
-            for s in Creator.required-list: HorizontalLayout {
-                spacing: 8px;
-                Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: s.file != "" ? Palette.success : Palette.danger;
-                }
-                Text {
-                    text: s.label;
-                    color: Palette.text-hi;
-                    font-size: Type.body-sm;
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: s.spec;
-                    color: Palette.text-lo;
-                    font-family: Palette.mono-font;
-                    font-size: Type.label-sm;
-                }
-            }
-            Text {
-                text: "The previews are made from the simulator when you save. BGM, extra pages, icons and UI images are optional. theme.xml is generated on build.";
-                color: Palette.text-lo;
-                font-size: Type.body-sm;
-                wrap: word-wrap;
-            }
-        }
-    }
-    // Validation Engine: contrast, UI-chrome readiness, VRAM budget.
-    Panel {
-        VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
-            HorizontalLayout {
-                Icon { source: Icons.check-circle; size: 18px; tint: Creator.validation-pass ? Palette.success-text : Palette.warning; }
-                Text { text: "Validation Engine"; color: Palette.text-hi; font-size: Type.headline-md; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
-                Rectangle {
-                    width: vtxt.preferred-width + 16px;
-                    height: 22px;
-                    border-radius: 11px;
-                    background: Creator.validation-pass ? #0f2b1dbf : #3a2a0fbf;
-                    vtxt := Text {
-                        text: Creator.validation-pass ? "ALL PASS" : "REVIEW";
-                        color: Creator.validation-pass ? Palette.success-text : Palette.warning;
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 14px;
+            // What the theme must have before it can be built.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 5px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Caption { text: "REQUIRED"; horizontal-stretch: 1; }
+                    Text {
+                        text: Creator.required-ready + "/" + Creator.required-total;
+                        color: Creator.required-ready == Creator.required-total ? Palette.success-text : Palette.warning;
                         font-size: Type.label-sm;
                         font-weight: 600;
-                        width: parent.width;
-                        height: parent.height;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            // Accent/text contrast.
-            HorizontalLayout {
-                spacing: 10px;
-                Rectangle { width: 8px; height: 8px; border-radius: 4px; y: 6px; background: Creator.contrast-pass ? Palette.success : Palette.warning; }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    Text { text: "Accent Contrast Ratio"; color: Palette.text-hi; font-size: Type.body-sm; }
-                    Text { text: "Global font over the info bar"; color: Palette.text-lo; font-size: Type.label-sm; }
-                }
-                Text {
-                    text: Creator.contrast-ratio + "  " + Creator.contrast-level;
-                    color: Creator.contrast-pass ? Palette.success-text : Palette.warning;
-                    font-size: Type.body-sm;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-            // UI chrome frames.
-            HorizontalLayout {
-                spacing: 10px;
-                Rectangle { width: 8px; height: 8px; border-radius: 4px; y: 6px; background: Creator.chrome-ready > 0 ? Palette.success : Palette.text-lo; }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    Text { text: "Home Page Frames"; color: Palette.text-hi; font-size: Type.body-sm; }
-                    Text { text: "Swipeable home-screen pages"; color: Palette.text-lo; font-size: Type.label-sm; }
-                }
-                Text {
-                    text: Creator.chrome-ready + " of " + Creator.chrome-total;
-                    color: Palette.text-hi;
-                    font-size: Type.body-sm;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-            // VRAM budget.
-            VerticalLayout {
-                spacing: 6px;
-                HorizontalLayout {
-                    Text { text: "VRAM Budget Footprint"; color: Palette.text-hi; font-size: Type.body-sm; horizontal-stretch: 1; }
-                    Text {
-                        text: Creator.vram-text + " / " + Creator.vram-budget;
-                        color: Creator.vram-fraction < 1.0 ? Palette.text-hi : Palette.warning;
-                        font-size: Type.body-sm;
-                        font-weight: 600;
                     }
                 }
                 Rectangle {
-                    height: 6px;
-                    border-radius: 3px;
+                    height: 4px;
+                    border-radius: 2px;
                     background: Palette.surface3;
                     Rectangle {
                         x: 0;
-                        width: parent.width * min(1.0, Creator.vram-fraction);
-                        border-radius: 3px;
-                        background: Creator.vram-fraction < 0.85 ? Palette.success : Creator.vram-fraction < 1.0 ? Palette.accent : Palette.danger;
+                        width: parent.width * Creator.required-ready / max(1, Creator.required-total);
+                        border-radius: 2px;
+                        background: Creator.required-ready == Creator.required-total ? Palette.success : Palette.accent;
                         animate width { duration: 200ms; }
                     }
                 }
+                for s in Creator.required-list: HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: s.file != "" ? Palette.success : Palette.danger;
+                    }
+                    Text {
+                        text: s.label;
+                        color: s.file != "" ? Palette.text-mid : Palette.text-hi;
+                        font-size: Type.label-sm;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: Palette.outline.transparentize(50%); }
+            // Readability and home pages (advice, not required).
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 5px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Caption { text: "CHECKS"; horizontal-stretch: 1; }
+                    Text {
+                        text: Creator.validation-pass ? "PASS" : "REVIEW";
+                        color: Creator.validation-pass ? Palette.success-text : Palette.warning;
+                        font-size: Type.label-sm;
+                        font-weight: 600;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle { width: 6px; height: 6px; y: (parent.height - self.height) / 2; border-radius: 3px; background: Creator.contrast-pass ? Palette.success : Palette.warning; }
+                    Text { text: "Font contrast"; color: Palette.text-mid; font-size: Type.label-sm; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: Creator.contrast-ratio; color: Creator.contrast-pass ? Palette.success-text : Palette.warning; font-size: Type.label-sm; font-weight: 600; }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle { width: 6px; height: 6px; y: (parent.height - self.height) / 2; border-radius: 3px; background: Palette.success; }
+                    Text { text: "Home pages"; color: Palette.text-mid; font-size: Type.label-sm; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: Creator.chrome-ready + "/" + Creator.chrome-total; color: Palette.text-hi; font-size: Type.label-sm; font-weight: 600; }
+                }
+                Text {
+                    text: "Previews are made from the simulator on save.";
+                    color: Palette.text-lo;
+                    font-size: Type.label-sm;
+                    wrap: word-wrap;
+                }
             }
         }
-    }
-    Panel {
+    }    Panel {
         VerticalLayout {
             padding: 16px;
             spacing: 10px;

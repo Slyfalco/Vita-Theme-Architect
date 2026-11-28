@@ -77,7 +77,7 @@ fn set_required(c: &Creator, images: &[AssetSlot]) -> usize {
     };
     let mut list = vec![
         text("title", "Theme Title", "text", title_ok),
-        text("author", "Author / Provider", "text", author_ok),
+        text("author", "Author", "text", author_ok),
         text("version", "Version", "01.00", version_ok),
     ];
     let required: Vec<AssetSlot> = images.iter().filter(|s| s.required).cloned().collect();
@@ -289,12 +289,7 @@ fn slot(st: &mut State, id: &str, label: &str, spec: &str, required: bool, group
     }
 }
 
-/// Push the whole state to the UI.
-/// Budget for the VRAM footprint indicator (the Vita's theme asset ceiling is
-/// modest; 16 MB of source imagery is a generous headroom guide).
-const VRAM_BUDGET: u64 = 16 * 1024 * 1024;
-
-/// Populate the creator's Validation Engine panel from the current theme state.
+/// Populate the creator's checks panel from the current theme state.
 fn set_validation(c: &Creator, st: &State, required_ready: usize) {
     // Accent/text contrast: the global font colour over the info-bar background.
     let font = st.colors.get("m_fontColor").map(String::as_str).unwrap_or("ffffffff");
@@ -311,21 +306,7 @@ fn set_validation(c: &Creator, st: &State, required_ready: usize) {
     c.set_chrome_ready(home_frames as i32);
     c.set_chrome_total(10);
 
-    // VRAM footprint: every image + BGM the theme carries on disk.
-    let mut bytes = 0u64;
-    let size_of = |p: &str| if p.is_empty() { 0 } else { std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) };
-    for p in st.sources.values() {
-        bytes += size_of(p);
-    }
-    for pg in &st.pages {
-        bytes += size_of(&pg.src);
-    }
-    bytes += size_of(&st.bgm);
-    c.set_vram_text(crate::library_view::format_size(bytes).into());
-    c.set_vram_budget(crate::library_view::format_size(VRAM_BUDGET).into());
-    c.set_vram_fraction(bytes as f32 / VRAM_BUDGET as f32);
-
-    c.set_validation_pass(required_ready == REQUIRED_TOTAL && contrast_pass && bytes <= VRAM_BUDGET);
+    c.set_validation_pass(required_ready == REQUIRED_TOTAL && contrast_pass);
 }
 
 /// The console's stock home layout: page 1 as shown in Sony's PS Vita User's
