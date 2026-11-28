@@ -1424,9 +1424,10 @@ component VitaStage inherits Rectangle {
     // Page indicator down the left edge (screen_current / screen_other).
     if root.page-count > 1 && root.folder-index < 0: VerticalLayout {
         property <length> dot: root.height * 22 / 544;
-        x: root.width * 0.006 + root.home-x;
+        // (measured on the console: 22 px apart, centred ~20 px from the edge)
+        x: root.width * 0.012 + root.home-x;
         y: root.bar-h + (root.height - root.bar-h - self.preferred-height) / 2;
-        spacing: root.height * 0.006;
+        spacing: 0;
         for i in root.page-count: Rectangle {
             width: parent.dot;
             height: parent.dot;
@@ -1436,11 +1437,36 @@ component VitaStage inherits Rectangle {
                 height: parent.height;
                 image-fit: contain;
             }
-            if !root.custom-dots: Rectangle {
-                width: parent.width * (i == root.page ? 0.5 : 0.36);
+            // The stock dots (from the console recording): the other pages are
+            // small clear glass beads - see-through, a faint light rim and a
+            // brighter crescent along the bottom; the current page is a bright
+            // white dot with a soft glow round it. Both about 10 px across.
+            if !root.custom-dots && i == root.page: Rectangle {
+                width: parent.width * 0.9;
                 height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
                 border-radius: self.width / 2;
-                background: i == root.page ? #ffffff : #ffffff80;
+                background: @radial-gradient(circle, #ffffffff 0%, #ffffffff 30%, #ffffff90 38%, #e8f4ff40 52%, #ffffff00 70%);
+            }
+            if !root.custom-dots && i != root.page: Rectangle {
+                width: parent.width * 0.46;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: @radial-gradient(circle, #ffffff14 0%, #ffffff1c 45%, #ffffff50 65%, #ffffff28 70.7%);
+                border-width: max(1px, root.height / 544);
+                border-color: #ffffff38;
+                // The crescent of light along the bottom.
+                Rectangle {
+                    x: parent.width * 0.15;
+                    y: parent.height * 0.55;
+                    width: parent.width * 0.7;
+                    height: parent.height * 0.32;
+                    border-radius: self.height / 2;
+                    background: @linear-gradient(180deg, #ffffff00 0%, #ffffffa0 100%);
+                }
             }
         }
     }
