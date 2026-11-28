@@ -263,67 +263,83 @@ def settings():
 
 
 def browser():
-    """A blue globe with light grid lines and a white "www"."""
-    img = rgrad((90, 170, 250), (16, 64, 170), cx=200, cy=180)
+    """Steel-blue globe: rows of white dots and a silver "WWW" across the middle."""
+    img = rgrad((110, 160, 210), (30, 70, 130), cx=230, cy=200)
     d = ImageDraw.Draw(img)
-    for r in (120, 200):
-        d.ellipse([256 - r, 256 - 230, 256 + r, 256 + 230], outline=(170, 215, 255, 150), width=6)
-    for y in (130, 256, 382):
-        d.line([(30, y), (482, y)], fill=(170, 215, 255, 150), width=6)
-    text_center(d, (256, 256), "www", font(150), (255, 255, 255, 255))
+    for y, xs in ((110, (190, 256, 322)), (150, (120, 200, 312, 392)), (362, (120, 200, 312, 392)), (402, (190, 256, 322))):
+        for x in xs:
+            d.ellipse([x - 9, y - 9, x + 9, y + 9], fill=(235, 242, 250, 255))
+    t = mask()
+    text_center(ImageDraw.Draw(t), (256, 258), "WWW", font(140), 255)
+    soft_shadow(img, t, (0, 5), 5, 90)
+    img.paste(vgrad((255, 255, 255), (176, 190, 206)), (0, 0), t)
     return img
 
 
 def trophies():
-    """A gold cup on navy."""
-    img = rgrad((40, 64, 140), (8, 16, 60))
+    """A gold cup on black glass."""
+    img = rgrad((50, 50, 56), (0, 0, 0))
     cup = mask()
     c = ImageDraw.Draw(cup)
-    c.pieslice([146, 40, 366, 330], 0, 180, fill=255)
-    c.rectangle([146, 110, 366, 186], fill=255)
-    c.arc([96, 120, 196, 250], 90, 270, fill=255, width=22)
-    c.arc([316, 120, 416, 250], 270, 90, fill=255, width=22)
-    c.rectangle([236, 300, 276, 380], fill=255)
-    c.rounded_rectangle([170, 376, 342, 430], radius=10, fill=255)
-    soft_shadow(img, cup, (0, 8), 10, 110)
-    img.paste(vgrad((255, 226, 120), (200, 140, 30)), (0, 0), cup)
+    c.pieslice([136, 70, 376, 330], 0, 180, fill=255)
+    c.rectangle([136, 70, 376, 200], fill=255)
+    c.arc([66, 96, 196, 256], 90, 270, fill=255, width=30)
+    c.arc([316, 96, 446, 256], 270, 90, fill=255, width=30)
+    c.rectangle([226, 300, 286, 380], fill=255)
+    c.rounded_rectangle([156, 372, 356, 440], radius=12, fill=255)
+    img.paste(vgrad((255, 232, 120), (196, 150, 20)), (0, 0), cup)
+    d = ImageDraw.Draw(img)
+    d.ellipse([170, 96, 214, 140], fill=(255, 250, 220, 160))
     return img
 
 
 def friends():
-    """Two smiling faces on warm orange."""
-    img = rgrad((255, 200, 70), (236, 128, 20))
-    d = ImageDraw.Draw(img)
-    for (x, y, s) in ((150, 190, 170), (290, 250, 190)):
-        d.rounded_rectangle([x - s // 2, y - s // 2, x + s // 2, y + s // 2], radius=s // 4, fill=(255, 255, 255, 255))
-        d.ellipse([x - s // 4 - 10, y - s // 8 - 10, x - s // 4 + 10, y - s // 8 + 10], fill=(236, 128, 20, 255))
-        d.ellipse([x + s // 4 - 10, y - s // 8 - 10, x + s // 4 + 10, y - s // 8 + 10], fill=(236, 128, 20, 255))
-        d.arc([x - s // 4, y - s // 8, x + s // 4, y + s // 4], 20, 160, fill=(236, 128, 20, 255), width=10)
+    """Two face tiles on white: red behind, blue in front."""
+    img = rgrad((255, 255, 255), (214, 222, 236))
+    for (x, y, top, bottom) in ((300, 190, (236, 70, 70), (170, 20, 24)), (200, 300, (80, 120, 230), (30, 60, 170))):
+        tile = mask()
+        ImageDraw.Draw(tile).rounded_rectangle([x - 100, y - 100, x + 100, y + 100], radius=34, fill=255)
+        soft_shadow(img, tile, (0, 8), 10, 90)
+        img.paste(vgrad(top, bottom), (0, 0), tile)
+        d = ImageDraw.Draw(img)
+        d.ellipse([x - 48, y - 34, x - 24, y - 10], fill=(255, 255, 255, 230))
+        d.ellipse([x + 24, y - 34, x + 48, y - 10], fill=(255, 255, 255, 230))
+        d.arc([x - 50, y - 20, x + 50, y + 54], 20, 160, fill=(255, 255, 255, 230), width=12)
     return img
 
 
 def messages():
-    """Two white speech bubbles on fresh green."""
-    img = rgrad((150, 220, 90), (60, 150, 30))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([70, 110, 300, 270], radius=60, fill=(255, 255, 255, 255))
-    d.polygon([(110, 250), (100, 330), (170, 262)], fill=(255, 255, 255, 255))
-    d.rounded_rectangle([220, 220, 446, 370], radius=56, fill=(236, 248, 228, 255))
-    d.polygon([(400, 350), (420, 420), (350, 360)], fill=(236, 248, 228, 255))
+    """A glossy white speech bubble on deep blue."""
+    img = rgrad((70, 60, 210), (14, 10, 110))
+    b = mask()
+    bd = ImageDraw.Draw(b)
+    bd.rounded_rectangle([86, 120, 426, 320], radius=96, fill=255)
+    bd.polygon([(170, 300), (150, 420), (250, 310)], fill=255)
+    soft_shadow(img, b, (0, 10), 12, 110)
+    img.paste(vgrad((255, 255, 255), (206, 214, 232)), (0, 0), b)
     return img
 
 
 def party():
-    """A headset on violet."""
-    img = rgrad((190, 120, 240), (90, 40, 160))
+    """A cheerful headset-wearing figure with two friends behind, on white."""
+    img = rgrad((255, 255, 255), (220, 228, 240))
     d = ImageDraw.Draw(img)
-    d.arc([120, 90, 392, 380], 180, 360, fill=(255, 255, 255, 255), width=30)
-    d.rounded_rectangle([96, 220, 170, 340], radius=28, fill=(255, 255, 255, 255))
-    d.rounded_rectangle([342, 220, 416, 340], radius=28, fill=(255, 255, 255, 255))
-    d.arc([140, 280, 340, 420], 20, 110, fill=(255, 255, 255, 255), width=14)
-    d.ellipse([200, 388, 240, 428], fill=(255, 255, 255, 255))
+    d.pieslice([-40, -60, 552, 300], 180, 360, fill=(220, 50, 50, 255))           # red top
+    for x, col in ((60, (100, 140, 80)), (452, (90, 120, 200))):                     # friends behind
+        d.ellipse([x - 90, 150, x + 90, 330], fill=col + (255,))
+        d.ellipse([x - 60, 190, x + 60, 300], fill=(240, 220, 190, 255))
+    d.ellipse([140, 330, 372, 560], fill=(250, 210, 40, 255))                        # yellow body
+    d.ellipse([150, 90, 362, 330], fill=(250, 238, 222, 255))                        # face
+    d.pieslice([140, 70, 372, 260], 180, 360, fill=(30, 30, 34, 255))                 # hair
+    d.polygon([(226, 120), (286, 120), (256, 190)], fill=(250, 238, 222, 255))      # parting
+    d.ellipse([200, 196, 226, 228], fill=(60, 40, 30, 255))
+    d.ellipse([286, 196, 312, 228], fill=(60, 40, 30, 255))
+    d.chord([212, 236, 300, 296], 0, 180, fill=(200, 60, 60, 255))                 # mouth
+    d.arc([120, 60, 392, 330], 190, 350, fill=(30, 30, 34, 255), width=22)           # headset band
+    d.rounded_rectangle([110, 190, 160, 290], radius=20, fill=(30, 30, 34, 255))
+    d.rounded_rectangle([352, 190, 402, 290], radius=20, fill=(30, 30, 34, 255))
+    d.line([(380, 280), (330, 380), (290, 400)], fill=(30, 30, 34, 255), width=18, joint="curve")  # mic
     return img
-
 
 def ps4_link():
     """A blue controller outline with link dots, on black glass."""
