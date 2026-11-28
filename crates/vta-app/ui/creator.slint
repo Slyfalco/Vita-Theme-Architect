@@ -291,7 +291,7 @@ component AssetRow inherits Rectangle {
                 spacing: 8px;
                 SpecChip { text: root.slot.spec; }
                 Text {
-                    text: root.slot.auto ? "Automatic: made from the simulator when you save"
+                    text: root.slot.auto ? (root.slot.id == "preview_thumbnail.png" ? "Automatic: home page 1 with your icons, made when you save" : "Automatic: made from the simulator when you save")
                         : root.slot.file != "" ? root.slot.file + (root.slot.info != "" && !Density.narrow ? "  (" + root.slot.info + ")" : "") : "Not set — " + (root.slot.required ? "required" : "optional");
                     color: Palette.text-mid;
                     font-size: Type.body-sm;

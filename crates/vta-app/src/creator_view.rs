@@ -28,6 +28,9 @@ const DEFAULT_COLORS: [(&str, &str, &str, &str); 9] = [
 
 /// What a theme must have before it can be built: its title, author, a valid version,
 /// the lock wallpaper and home page 1 (the previews are made automatically).
+/// Previews always made from the simulator on save (not listed, not replaceable).
+const FULLY_AUTO: [&str; 2] = ["preview_livearea.png", "preview_lockscreen.png"];
+
 const REQUIRED_TOTAL: usize = 5;
 
 /// The theme title, author and version, as the build checks them.
@@ -391,6 +394,15 @@ const SIM_MIN_PAGES: usize = 2;
 /// The console's default icon look for an app (original stand-ins, see
 /// scripts/gen_sim_default_icons.py), shown for icons a theme leaves unset.
 fn default_icon(id: &str) -> Option<Image> {
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    }
+    let bytes = default_icon_bytes(id)?;
+    Some(CACHE.with(|c| c.borrow_mut().entry(id.to_string()).or_insert_with(|| image_from_png(bytes)).clone()))
+}
+
+/// The PNG bytes of an app's default-look stand-in.
+fn default_icon_bytes(id: &str) -> Option<&'static [u8]> {
     macro_rules! defaults {
         ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../../Assets/SimIcons/", $name)) as &[u8])),*] };
     }
@@ -400,11 +412,7 @@ fn default_icon(id: &str) -> Option<Image> {
         "icon_trophy.png", "icon_friend.png", "icon_message.png", "icon_party.png", "icon_ps4link.png",
         "icon_parental.png", "icon_power.png"
     );
-    thread_local! {
-        static CACHE: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
-    }
-    let bytes = DEFAULTS.iter().find(|(n, _)| *n == id)?.1;
-    Some(CACHE.with(|c| c.borrow_mut().entry(id.to_string()).or_insert_with(|| image_from_png(bytes)).clone()))
+    DEFAULTS.iter().find(|(n, _)| *n == id).map(|(_, b)| *b)
 }
 
 fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
@@ -714,7 +722,11 @@ fn refresh(app: &AppWindow) {
         }
         // Only the lock wallpaper and home page 1 are required: the previews are
         // made from the simulator unless the user sets their own.
-        let main: Vec<AssetSlot> = MAIN_SLOTS.iter().map(|(id, l, sp)| slot(st, id, l, sp, !crate::previews::is_preview(id), "")).collect();
+        let main: Vec<AssetSlot> = MAIN_SLOTS
+            .iter()
+            .filter(|(id, ..)| !FULLY_AUTO.contains(id))
+            .map(|(id, l, sp)| slot(st, id, l, sp, !crate::previews::is_preview(id), ""))
+            .collect();
         let ready = set_required(&c, &main);
         let ui: Vec<AssetSlot> = UI_SLOTS.iter().map(|(id, l, sp)| slot(st, id, l, sp, false, "")).collect();
         let icons: Vec<AssetSlot> = ICON_INFO.iter().map(|(id, l, g)| slot(st, id, l, "128x128", false, g)).collect();
@@ -863,7 +875,7 @@ pub fn edit_theme(app: &AppWindow, theme: &LibraryTheme) {
             } else if crate::previews::is_preview(id) {
                 // The user's own preview stays; one made from the simulator (or
                 // that came with an imported theme) is remade on the next save.
-                if crate::previews::is_custom(Path::new(&full)) {
+                if !FULLY_AUTO.contains(&id.as_str()) && crate::previews::is_custom(Path::new(&full)) {
                     st.custom_previews.insert(id.clone());
                     st.sources.insert(id.clone(), full);
                 } else {
@@ -920,10 +932,7 @@ fn pick_image(title: &str) -> Option<String> {
 
 fn build(app: &AppWindow, library: &SharedLibrary) {
     // Previews without the user's own image are made from the simulator first.
-    let (page1_wave, custom) = STATE.with(|s| (s.borrow().page1_wave, s.borrow().custom_previews.clone()));
-    if crate::previews::PREVIEW_IDS.iter().all(|id| custom.contains(*id)) {
-        return build_with(app, library, None);
-    }
+    let page1_wave = STATE.with(|s| s.borrow().page1_wave);
     let (weak, library) = (app.as_weak(), library.clone());
     crate::previews::render(app, page1_wave, move |result| {
         let Some(app) = weak.upgrade() else { return };
@@ -936,6 +945,7 @@ fn build(app: &AppWindow, library: &SharedLibrary) {
 
 fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::previews::Rendered>) {
     let c = app.global::<Creator>();
+    let mut thumb_err: Option<String> = None;
     let input = STATE.with(|s| {
         let st = s.borrow();
         let mut input = BuildInput {
@@ -950,11 +960,26 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
             ..Default::default()
         };
         if let Some(r) = &rendered {
-            for id in crate::previews::PREVIEW_IDS {
-                if !st.custom_previews.contains(id) {
-                    let src = if id == "preview_lockscreen.png" { &r.lock } else { &r.home };
-                    input.sources.insert(id.to_string(), src.to_string_lossy().into_owned());
+            for (id, src) in [("preview_livearea.png", &r.home), ("preview_lockscreen.png", &r.lock)] {
+                input.sources.insert(id.to_string(), src.to_string_lossy().into_owned());
+            }
+        }
+        // The thumbnail: home page 1 with six of the theme's icons (its own
+        // where set, else the default look).
+        if !st.custom_previews.contains("preview_thumbnail.png") {
+            let icons: Vec<image::DynamicImage> = crate::previews::THUMB_ICONS
+                .iter()
+                .filter_map(|id| match st.sources.get(*id).filter(|p| !p.is_empty()) {
+                    Some(p) => image::open(p).ok(),
+                    None => default_icon_bytes(id).and_then(|b| image::load_from_memory(b).ok()),
+                })
+                .collect();
+            let wall = st.sources.get("br1.png").filter(|p| !p.is_empty()).map(PathBuf::from);
+            match crate::previews::thumbnail(wall.as_deref(), &icons) {
+                Ok(t) => {
+                    input.sources.insert("preview_thumbnail.png".into(), t.to_string_lossy().into_owned());
                 }
+                Err(e) => thumb_err = Some(e),
             }
         }
         input.page_waves.insert(1, st.page1_wave.to_string());
@@ -966,6 +991,9 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
         }
         input
     });
+    if let Some(e) = thumb_err {
+        return dialogs::message(app, DialogIcon::Error, "Build Error", &e);
+    }
     let errors = build::validate(&input);
     if !errors.is_empty() {
         return dialogs::message(app, DialogIcon::Warning, "Validation Error", &errors.join("\n\n"));

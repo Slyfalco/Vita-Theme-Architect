@@ -121,6 +121,68 @@ pub fn render(app: &AppWindow, page1_wave: i32, done: impl FnOnce(Result<Rendere
     });
 }
 
+// ---- the thumbnail
+
+/// Icons shown on the automatic thumbnail, in order (the theme's own where set).
+pub const THUMB_ICONS: [&str; 6] = ["icon_photos.png", "icon_trophy.png", "icon_near.png", "icon_calendar.png", "icon_music.png", "icon_friend.png"];
+
+/// The automatic package thumbnail, in the style many themes use: home page 1's
+/// wallpaper with six of the theme's icons as round bubbles in two rows on the
+/// left. Drawn at twice 226x128; the build scales and converts it.
+pub fn thumbnail(wallpaper: Option<&Path>, icons: &[image::DynamicImage]) -> Result<PathBuf, String> {
+    use image::{imageops, Rgba, RgbaImage};
+    let (w, h) = (452u32, 256u32);
+    let mut canvas = match wallpaper.and_then(|p| image::open(p).ok()) {
+        Some(img) => img.resize_to_fill(w, h, imageops::FilterType::Lanczos3).to_rgba8(),
+        None => RgbaImage::from_fn(w, h, |_, y| {
+            let k = y as f32 / h as f32;
+            Rgba([(20.0 + 30.0 * k) as u8, (40.0 + 60.0 * k) as u8, (120.0 + 80.0 * k) as u8, 255])
+        }),
+    };
+    let d = 66u32;
+    let r = d as f32 / 2.0;
+    for (i, icon) in icons.iter().take(6).enumerate() {
+        let (cx, cy) = (62 + (i as u32 % 3) * 76, 86 + (i as u32 / 3) * 80);
+        let (x0, y0) = (cx - d / 2, cy - d / 2);
+        let icon = icon.resize_to_fill(d, d, imageops::FilterType::Lanczos3).to_rgba8();
+        for yy in 0..d + 8 {
+            for xx in 0..d + 8 {
+                let (px, py) = (x0 + xx, y0 + yy);
+                if px >= w || py >= h {
+                    continue;
+                }
+                let (fx, fy) = (xx as f32 + 0.5 - r, yy as f32 + 0.5 - r);
+                // Soft shadow, down and to the right.
+                let sd = ((fx - 3.0).powi(2) + (fy - 4.0).powi(2)).sqrt();
+                let shadow = ((r + 3.0 - sd) / 5.0).clamp(0.0, 1.0) * 0.5;
+                let dist = (fx * fx + fy * fy).sqrt();
+                let inside = (r - dist + 0.5).clamp(0.0, 1.0);
+                let rim = (1.0 - ((dist - (r - 1.5)).abs() / 1.5)).clamp(0.0, 1.0) * inside;
+                let base = *canvas.get_pixel(px, py);
+                let mut out = [base[0] as f32, base[1] as f32, base[2] as f32];
+                for c in 0..3 {
+                    out[c] *= 1.0 - shadow * (1.0 - inside);
+                }
+                if inside > 0.0 && xx < d && yy < d {
+                    let p = icon.get_pixel(xx, yy);
+                    let a = p[3] as f32 / 255.0;
+                    for c in 0..3 {
+                        let ic = p[c] as f32 * a + 236.0 * (1.0 - a);
+                        out[c] = out[c] * (1.0 - inside) + ic * inside;
+                        out[c] = out[c] * (1.0 - rim * 0.6) + 20.0 * rim * 0.6;
+                    }
+                }
+                canvas.put_pixel(px, py, Rgba([out[0] as u8, out[1] as u8, out[2] as u8, 255]));
+            }
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("vta_previews_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("thumb.png");
+    image::DynamicImage::ImageRgba8(canvas).to_rgb8().save(&path).map_err(|e| format!("Could not save the thumbnail: {e}"))?;
+    Ok(path)
+}
+
 // ---- which preview files are the user's own
 
 fn registry() -> Option<PathBuf> {
