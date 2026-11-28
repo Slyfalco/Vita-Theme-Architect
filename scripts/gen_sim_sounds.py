@@ -172,6 +172,24 @@ def open_chime():
     return fade_edges(x * fade)
 
 
+def notify():
+    """Shaped after the console's notification sound (measured, not copied): a
+    short bright whoosh of high noise, then a quick rising sparkle of bell
+    notes (~50 ms apart), 0.43 s in all."""
+    own = np.random.default_rng(4300)
+    t = t_axis(433)
+    n = len(t)
+    whoosh = biquad(own.standard_normal(n), "hp", 5000) * np.interp(t, [0, 0.04, 0.09, 0.13, 0.17], [0.05, 0.25, 1.0, 0.3, 0.0])
+    x = 0.55 * whoosh
+    for k, (start, f) in enumerate([(0.15, 880.0), (0.19, 1318.5), (0.24, 1760.0), (0.29, 2217.5), (0.34, 2637.0)]):
+        tt = np.clip(t - start, 0, None)
+        on = (t >= start).astype(float)
+        e = on * np.minimum(1.0, tt / 0.003) * np.exp(-tt / 0.25)
+        x += (0.07 + 0.025 * k) * e * (np.sin(2 * math.pi * f * tt) + 0.15 * np.sin(2 * math.pi * 2 * f * tt))
+    x *= np.interp(t, [0, 0.38, 0.433], [1.0, 1.0, 0.0])
+    return fade_edges(x, ms=1)
+
+
 if __name__ == "__main__":
     # Levels (peak dBFS) set so each sound's perceived loudness (ITU-R BS.1770
     # K-weighted, over its audible part) matches the console's own sound for
@@ -182,4 +200,5 @@ if __name__ == "__main__":
     save("swipe.wav", swipe(), -12.2)
     save("peel.wav", peel(), -15.9)
     save("open.wav", open_chime(), -19.8)
+    save("notify.wav", notify(), -10.4)
     print("wrote", os.path.abspath(OUT))

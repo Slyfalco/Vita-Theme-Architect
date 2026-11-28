@@ -2304,7 +2304,7 @@ component SimPanel inherits Panel {
                 tooltip: "Send a sample notification";
                 clicked => {
                     Creator.sim-notifications = min(9, Creator.sim-notifications + 1);
-                    Creator.sim-sound("tap");
+                    Creator.sim-sound("notify");
                 }
             }
             IconBtn {
