@@ -454,6 +454,12 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
             sim_bubble(page, slot, icon, label, kind, minis, labels)
         })
         .collect();
+    // The folder's apps, as bubbles on page -1 (never shown on the home screen),
+    // so they can be launched from inside the folder.
+    c.set_sim_folder_first(bubbles.len() as i32);
+    for (j, id) in SIM_FOLDER.iter().enumerate() {
+        bubbles.push(sim_bubble(-1, j as i32, img(id), SIM_FOLDER_LABELS[j], 0, Vec::new(), Vec::new()));
+    }
 
     let col = |st: &State, id: &str, def: &str| parse_argb(st.colors.get(id).map(String::as_str).unwrap_or(def));
     c.set_sim_bar_color(col(st, "m_barColor", "ff000000"));
@@ -502,7 +508,8 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
             3 => store.0.clone(),
             _ => icons.get(*id).cloned().unwrap_or_default(),
         })
-        .chain(std::iter::repeat_n(Image::default(), bubbles.len().saturating_sub(SIM_HOME.len())))
+        .chain(SIM_FOLDER.iter().map(|id| icons.get(*id).cloned().unwrap_or_default()))
+        .chain(std::iter::repeat_n(Image::default(), bubbles.len().saturating_sub(SIM_HOME.len() + SIM_FOLDER.len())))
         .collect();
     // Render every themed bubble's launch spin on a worker thread (only the
     // stock pages; game placeholders spin as plain glass, rendered on demand).
@@ -801,11 +808,11 @@ fn refresh(app: &AppWindow) {
         c.set_bgm_encodes(encodes);
         c.set_bgm_info(
             if st.bgm.is_empty() {
-                format!("Optional: {} or .at9. Encoded to the Vita's AT9 format on build.", build::ENCODABLE_AUDIO_EXTS.join(", "))
+                "Most audio formats or .at9. Converted to AT9 when you build.".to_string()
             } else if encodes {
-                "Will be encoded to AT9 (Vita BGM size limit) when you build.".to_string()
+                "Converted to AT9 when you build.".to_string()
             } else {
-                "AT9 file: copied into the theme as-is.".to_string()
+                "AT9: used as it is.".to_string()
             }
             .into(),
         );
