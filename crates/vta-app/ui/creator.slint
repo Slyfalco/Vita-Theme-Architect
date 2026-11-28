@@ -1907,7 +1907,8 @@ component VitaStage inherits Rectangle {
     property <float> pop-in: clamp(root.pop-k / 220, 0, 1) * (1 - clamp((root.pop-k - 3500) / 260, 0, 1));
     if root.pop-in > 0.001: Rectangle {
         x: root.width * 535 / 960;
-        y: root.height * 36 / 544 - (1 - root.pop-in) * root.height * 70 / 544;
+        // Slides on the home screen; over a LiveArea it fades in and out in place.
+        y: root.height * 36 / 544 - (root.la-index >= 0 && !root.la-home ? 0 : (1 - root.pop-in) * root.height * 70 / 544);
         width: root.width * 409 / 960;
         height: root.height * 56 / 544;
         border-radius: self.height * 0.22;
