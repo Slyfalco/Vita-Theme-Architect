@@ -404,7 +404,7 @@ def render_once(L, R, offset):
                 if name == "verse2" and b % 2 == 1:
                     side, at = (0.0, 11) if b % 4 == 1 else (1.0, 6)
                     for k, st in enumerate(range(at, at + 4)):
-                        stereo(bar_t + st * q, bell(midi(tones[-1 - (k % 3)]), BEAT / 2), side, 0.07, dry=True)
+                        stereo(bar_t + st * q, bell(midi(tones[-1 - (k % 3)]), BEAT / 2), side, 0.035, dry=True)
                 # A rising sweep in the last bar before the chorus; a falling one after.
                 if b == length - 1:
                     stereo(bar_t, sweep(BAR, True), 0.5, 0.05)
@@ -416,12 +416,14 @@ def render_once(L, R, offset):
                 for st in (0, 6, 12):
                     who = ROTA_BARS[b % 16][st // 2]
                     for i, n in enumerate(tones):
-                        stereo(bar_t + st * q, measured(who, midi(n), 0.2), swing_pan(b, st), CHORUS_GAIN[who] * 0.45, grp=who)
+                        for ps, pd in split_at_cuts(bar_t + st * q, 0.2, t0):
+                            stereo(ps, measured(who, midi(n), pd), swing_pan(b, st), CHORUS_GAIN[who] * 0.45, grp=who)
                 # Chiptune arpeggio: 16ths up the chord, two octaves up, following the swing.
                 for st in range(16):
                     n = tones[(st % 4) % len(tones)] + 24 - (12 if st >= 8 else 0)
                     who = ROTA_BARS[b % 16][st // 2]
-                    stereo(bar_t + st * q, measured(who, midi(n), q * 0.9), swing_pan(b, st), CHORUS_GAIN[who] * 0.3, grp=who)
+                    for ps, pd in split_at_cuts(bar_t + st * q, q * 0.9, t0):
+                        stereo(ps, measured(who, midi(n), pd), swing_pan(b, st), CHORUS_GAIN[who] * 0.3, grp=who)
                 # Percussion as measured: a 16th roll through the first beat and a
                 # bit, then sparser hits, with a deeper thud.
                 hits = {0: 0.84, 1: 0.92, 2: 0.79, 3: 1.0, 4: 0.95, 6: 0.5, 7: 0.63, 8: 0.47, 9: 0.18, 10: 0.71, 11: 0.53, 12: 0.47, 13: 0.16, 15: 0.37}
@@ -442,7 +444,7 @@ def render_once(L, R, offset):
                     # beats and the long held ones.
                     if name == "verse" and not (beat % 4 == 0 or beats >= 2):
                         continue
-                    stereo(base + beat * BEAT, measured(vg, midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.14, grp=vg)
+                    stereo(base + beat * BEAT, measured(vg, midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.14 if name == "verse" else 0.06, grp=vg)
         if name == "chorus":
             for k, (bt, blen) in enumerate(BEEPS):
                 bar_in = int(bt / BAR)
@@ -467,7 +469,8 @@ def render_once(L, R, offset):
                     bar_in = int((t_abs - t0) / BAR)
                     who = ROTA_BARS[bar_in % 16][half % 8]
                     slot = int(round(((t_abs - t0) - bar_in * BAR) / q)) % 16
-                    stereo(t_abs, measured(who, midi(note - 12), beats * BEAT * 0.92), swing_pan(bar_in, slot), CHORUS_GAIN[who], grp=who)
+                    for ps, pd in split_at_cuts(t_abs, beats * BEAT * 0.92, t0):
+                        stereo(ps, measured(who, midi(note - 12), pd), swing_pan(bar_in, slot), CHORUS_GAIN[who], grp=who)
 
 def match_tone(left, right, group):
     """Shape a group's track so its long-term frequency balance follows the
@@ -522,6 +525,47 @@ def beep(freq, dur):
 BEEPS = [(0.72, 0.22), (1.5, 0.33), (2.13, 0.17), (2.54, 0.15), (2.72, 0.2), (2.93, 0.31), (3.62, 0.17), (4.72, 0.19), (6.42, 0.4), (8.72, 0.21), (9.99, 0.33), (10.4, 0.25), (10.75, 0.3), (11.42, 0.46), (12.09, 0.14), (12.42, 0.2), (12.7, 0.23), (16.72, 0.43), (17.18, 0.14), (17.49, 0.33), (18.14, 0.16), (18.49, 0.31), (20.75, 0.4), (21.44, 0.44), (22.44, 0.17), (23.96, 0.21), (24.74, 0.4), (25.18, 0.14), (25.5, 0.29), (25.87, 0.29), (26.24, 0.15), (26.53, 0.13), (26.83, 0.28), (27.15, 0.33), (27.55, 0.32), (28.08, 0.16), (28.43, 0.19), (28.69, 0.44), (29.17, 0.22), (30.7, 0.2)]
 
 
+def chorus_cuts(bar):
+    """The chorus stutter points within a bar (start, length) in bars: a 16th
+    just after beat 1 every bar, a 32nd around beat 3 every other bar."""
+    cuts = [(8 / 32, 2 / 32)]
+    if bar % 2:
+        cuts.append((20 / 32, 1 / 32))
+    return cuts
+
+
+def split_at_cuts(start, dur, t0):
+    """Split a chorus note (start/dur in seconds, chorus starting at t0) at the
+    stutter points: [(start, dur), ...] - each piece is played as a new note."""
+    pieces = []
+    t, end = start, start + dur
+    while t < end - 1e-4:
+        bar = int(math.floor((t - t0) / BAR + 1e-9))  # (robust at bar lines)
+        cut_at = None
+        for c0, cl in chorus_cuts(bar):
+            a, b = t0 + (bar + c0) * BAR, t0 + (bar + c0 + cl) * BAR
+            if a <= t < b:
+                t = b            # inside a cut: resume after it
+                cut_at = None
+                break
+            if t < a < end and (cut_at is None or a < cut_at[0]):
+                cut_at = (a, b)
+        else:
+            if cut_at is None:
+                nb = t0 + (bar + 1) * BAR
+                if nb <= t + 1e-9:
+                    nb = t0 + (bar + 2) * BAR
+                if nb < end:
+                    pieces.append((t, nb - t))
+                    t = nb
+                    continue
+                pieces.append((t, end - t))
+                break
+            pieces.append((t, cut_at[0] - t))
+            t = cut_at[1]
+    return [(a, d) for a, d in pieces if d > 0.02]
+
+
 def reverb(x):
     """A soft hall: convolution with ~3 s of decaying, smoothed noise."""
     n = int(3.0 * SR)
@@ -572,9 +616,6 @@ def main():
                     chop[i:i + int(BAR / 32 * SR)] = 0.0
     chop = np.convolve(chop, np.ones(ramp) / ramp, "same")
     for grp, (gl_, gr_, dry_) in GROUPS.items():
-        if grp in ("A", "C", "D", "F"):
-            gl_ *= chop
-            gr_ *= chop
         tl, tr = match_tone(gl_, gr_, grp.rstrip("p"))
         if dry_:
             DRY[0] += tl
@@ -643,7 +684,7 @@ def main():
     lvl = np.ones(len(L3))
     for pass_ in range(2):
         for name, first, length in SECTIONS:
-            g = {"verse": 0.95, "chorus": 1.25, "verse2": 1.2}.get(name, 1.0)
+            g = {"verse": 0.85, "chorus": 1.03, "verse2": 1.15}.get(name, 1.0)
             i, j = int((pass_ * LOOP + first * BAR) * SR), int((pass_ * LOOP + (first + length) * BAR) * SR)
             lvl[i:j] = g
     lvl = np.convolve(lvl, np.ones(int(0.05 * SR)) / int(0.05 * SR), "same")
