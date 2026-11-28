@@ -32,6 +32,11 @@ pub fn recommend_on_first_run(app: &AppWindow, ctx: Rc<SettingsCtx>) {
     if !forced && ctx.settings.borrow().flag("library_location_prompted", false) {
         return;
     }
+    // A portable copy keeps its themes beside the app on purpose (they travel
+    // with it, not in a hidden app-data folder), so there's nothing to recommend.
+    if !forced && ctx.dirs.is_portable() {
+        return;
+    }
     let current = ctx.library.borrow().root.clone();
     // Already pointing somewhere the user chose → nothing to recommend; just stop asking.
     if !forced && !same_path(&current, &ctx.dirs.default_themes_path()) {
