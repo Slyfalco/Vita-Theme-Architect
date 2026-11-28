@@ -201,7 +201,7 @@ thread_local! {
     static SIM_LOOP_EDIT: RefCell<(String, std::time::Instant)> = RefCell::new((String::new(), std::time::Instant::now()));
     /// The temporary AT9 made for a non-AT9 BGM (deleted when replaced).
     static SIM_TEMP_AT9: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    static WAVE_FADE: RefCell<(i32, i32, Option<std::time::Instant>)> = const { RefCell::new((12, 12, None)) };
+    static WAVE_FADE: RefCell<(i32, i32, Option<std::time::Instant>)> = const { RefCell::new((DEFAULT_WAVE, DEFAULT_WAVE, None)) };
 }
 
 fn image_from_png(bytes: &[u8]) -> Image {
@@ -1237,14 +1237,15 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
     wave_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
         let Some(app) = a.upgrade() else { return };
         sync_sim_bgm(&app);
-        if app.global::<Shell>().get_page() != crate::Page::Creator {
-            return;
-        }
         let c = app.global::<Creator>();
-        if c.get_sim_locked() {
+        let target = SIM_WAVES.with(|w| w.borrow().get(c.get_sim_page().max(0) as usize).copied().unwrap_or(DEFAULT_WAVE));
+        if app.global::<Shell>().get_page() != crate::Page::Creator || c.get_sim_locked() {
+            // Behind the lock screen (or away from the creator) the home wave is
+            // simply the page's wave: unlocking or coming back shows it as it
+            // is, not morphing in from another one.
+            WAVE_FADE.with(|f| *f.borrow_mut() = (target, target, None));
             return;
         }
-        let target = SIM_WAVES.with(|w| w.borrow().get(c.get_sim_page().max(0) as usize).copied().unwrap_or(DEFAULT_WAVE));
         let (from, to, fade) = WAVE_FADE.with(|f| {
             let mut f = f.borrow_mut();
             if f.1 != target {
