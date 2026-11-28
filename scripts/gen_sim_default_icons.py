@@ -259,7 +259,115 @@ def settings():
     return img
 
 
+# ---- from the stock look as remembered (not in the reference recording)
+
+
+def browser():
+    """A blue globe with light grid lines and a white "www"."""
+    img = rgrad((90, 170, 250), (16, 64, 170), cx=200, cy=180)
+    d = ImageDraw.Draw(img)
+    for r in (120, 200):
+        d.ellipse([256 - r, 256 - 230, 256 + r, 256 + 230], outline=(170, 215, 255, 150), width=6)
+    for y in (130, 256, 382):
+        d.line([(30, y), (482, y)], fill=(170, 215, 255, 150), width=6)
+    text_center(d, (256, 256), "www", font(150), (255, 255, 255, 255))
+    return img
+
+
+def trophies():
+    """A gold cup on navy."""
+    img = rgrad((40, 64, 140), (8, 16, 60))
+    cup = mask()
+    c = ImageDraw.Draw(cup)
+    c.pieslice([146, 40, 366, 330], 0, 180, fill=255)
+    c.rectangle([146, 110, 366, 186], fill=255)
+    c.arc([96, 120, 196, 250], 90, 270, fill=255, width=22)
+    c.arc([316, 120, 416, 250], 270, 90, fill=255, width=22)
+    c.rectangle([236, 300, 276, 380], fill=255)
+    c.rounded_rectangle([170, 376, 342, 430], radius=10, fill=255)
+    soft_shadow(img, cup, (0, 8), 10, 110)
+    img.paste(vgrad((255, 226, 120), (200, 140, 30)), (0, 0), cup)
+    return img
+
+
+def friends():
+    """Two smiling faces on warm orange."""
+    img = rgrad((255, 200, 70), (236, 128, 20))
+    d = ImageDraw.Draw(img)
+    for (x, y, s) in ((150, 190, 170), (290, 250, 190)):
+        d.rounded_rectangle([x - s // 2, y - s // 2, x + s // 2, y + s // 2], radius=s // 4, fill=(255, 255, 255, 255))
+        d.ellipse([x - s // 4 - 10, y - s // 8 - 10, x - s // 4 + 10, y - s // 8 + 10], fill=(236, 128, 20, 255))
+        d.ellipse([x + s // 4 - 10, y - s // 8 - 10, x + s // 4 + 10, y - s // 8 + 10], fill=(236, 128, 20, 255))
+        d.arc([x - s // 4, y - s // 8, x + s // 4, y + s // 4], 20, 160, fill=(236, 128, 20, 255), width=10)
+    return img
+
+
+def messages():
+    """Two white speech bubbles on fresh green."""
+    img = rgrad((150, 220, 90), (60, 150, 30))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([70, 110, 300, 270], radius=60, fill=(255, 255, 255, 255))
+    d.polygon([(110, 250), (100, 330), (170, 262)], fill=(255, 255, 255, 255))
+    d.rounded_rectangle([220, 220, 446, 370], radius=56, fill=(236, 248, 228, 255))
+    d.polygon([(400, 350), (420, 420), (350, 360)], fill=(236, 248, 228, 255))
+    return img
+
+
+def party():
+    """A headset on violet."""
+    img = rgrad((190, 120, 240), (90, 40, 160))
+    d = ImageDraw.Draw(img)
+    d.arc([120, 90, 392, 380], 180, 360, fill=(255, 255, 255, 255), width=30)
+    d.rounded_rectangle([96, 220, 170, 340], radius=28, fill=(255, 255, 255, 255))
+    d.rounded_rectangle([342, 220, 416, 340], radius=28, fill=(255, 255, 255, 255))
+    d.arc([140, 280, 340, 420], 20, 110, fill=(255, 255, 255, 255), width=14)
+    d.ellipse([200, 388, 240, 428], fill=(255, 255, 255, 255))
+    return img
+
+
+def ps4_link():
+    """A blue controller outline with link dots, on black glass."""
+    img = rgrad((40, 44, 56), (4, 4, 8))
+    d = ImageDraw.Draw(img)
+    for y in (90, 130, 170):
+        d.ellipse([246, y, 266, y + 20], fill=(90, 170, 255, 255))
+    pad = [(120, 250), (392, 250), (440, 400), (390, 430), (330, 360), (182, 360), (122, 430), (72, 400)]
+    d.line(pad + [pad[0]], fill=(90, 170, 255, 255), width=18, joint="curve")
+    return img
+
+
+def parental():
+    """A white shield with a keyhole, on teal."""
+    img = rgrad((80, 200, 200), (20, 110, 120))
+    sh = mask()
+    s = ImageDraw.Draw(sh)
+    s.polygon([(256, 70), (410, 130), (390, 310), (256, 440), (122, 310), (102, 130)], fill=255)
+    soft_shadow(img, sh, (0, 8), 10, 90)
+    fill(img, sh, (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    d.ellipse([222, 190, 290, 258], fill=(20, 110, 120, 255))
+    d.polygon([(240, 240), (272, 240), (284, 330), (228, 330)], fill=(20, 110, 120, 255))
+    return img
+
+
+def power():
+    """A white power symbol on deep red."""
+    img = rgrad((236, 70, 60), (150, 16, 16))
+    d = ImageDraw.Draw(img)
+    d.arc([126, 126, 386, 386], -60, 240, fill=(255, 255, 255, 255), width=34)
+    d.rounded_rectangle([239, 86, 273, 250], radius=16, fill=(255, 255, 255, 255))
+    return img
+
+
 ICONS = {
+    "icon_web.png": browser,
+    "icon_trophy.png": trophies,
+    "icon_friend.png": friends,
+    "icon_message.png": messages,
+    "icon_party.png": party,
+    "icon_ps4link.png": ps4_link,
+    "icon_parental.png": parental,
+    "icon_power.png": power,
     "icon_video.png": videos,
     "icon_music.png": music,
     "icon_photos.png": photos,
