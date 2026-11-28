@@ -66,6 +66,9 @@ export global Creator {
     in-out property <string> title;
     in-out property <string> author;
     in-out property <string> version: "01.00";
+    // Longest title / author the creator accepts (characters).
+    in property <int> title-limit: 80;
+    in property <int> author-limit: 64;
     in property <bool> editing: false;
     in property <bool> dirty: false;
     in property <string> target;
@@ -88,7 +91,11 @@ export global Creator {
     in-out property <string> loop-start: "0";
     // Preview + validation
     in property <int> required-ready: 0;
-    in property <int> required-total: 2;
+    in property <int> required-total: 4;
+    // The essentials checklist: title, version and the required images.
+    in property <[AssetSlot]> required-list;
+    in property <int> images-ready: 0;        // the required images alone (Main tab assets badge)
+    in property <int> images-total: 2;
     // Validation Engine panel.
     in property <string> contrast-ratio;     // e.g. "4.8:1"
     in property <string> contrast-level;     // AAA / AA / AA Large / Low
@@ -436,6 +443,7 @@ component MainTab inherits VerticalLayout {
         FormRow {
             label: "THEME TITLE";
             required: true;
+            note: Creator.title.character-count + " / " + Creator.title-limit;
             Field {
                 text <=> Creator.title;
                 edited => { Creator.edited(); }
@@ -445,6 +453,8 @@ component MainTab inherits VerticalLayout {
             spacing: 14px;
             FormRow {
                 label: "AUTHOR / PROVIDER";
+                required: true;
+                note: Creator.author.character-count + " / " + Creator.author-limit;
                 horizontal-stretch: 2;
                 Field {
                     text <=> Creator.author;
@@ -468,7 +478,7 @@ component MainTab inherits VerticalLayout {
         title: "Master Image & Media Assets";
         subtitle: "Images are resized to the Vita sizes and converted to 8-bit indexed PNG when you build.";
         icon: Icons.wallpaper;
-        badge: Creator.required-ready + " of " + Creator.required-total + " Ready";
+        badge: Creator.images-ready + " of " + Creator.images-total + " Ready";
         for s in Creator.main-slots: AssetRow {
             slot: s;
         }
@@ -2393,13 +2403,13 @@ component PreviewColumn inherits VerticalLayout {
                     animate width { duration: 200ms; }
                 }
             }
-            for s in Creator.main-slots: HorizontalLayout {
+            for s in Creator.required-list: HorizontalLayout {
                 spacing: 8px;
                 Rectangle {
                     width: 8px;
                     height: 8px;
                     border-radius: 4px;
-                    background: s.file != "" || s.auto ? Palette.success : s.required ? Palette.danger : Palette.text-lo;
+                    background: s.file != "" ? Palette.success : Palette.danger;
                 }
                 Text {
                     text: s.label;
@@ -2408,14 +2418,14 @@ component PreviewColumn inherits VerticalLayout {
                     horizontal-stretch: 1;
                 }
                 Text {
-                    text: s.auto ? "auto" : s.spec;
+                    text: s.spec;
                     color: Palette.text-lo;
                     font-family: Palette.mono-font;
                     font-size: Type.label-sm;
                 }
             }
             Text {
-                text: "BGM, extra pages, icons and UI images are optional. theme.xml is generated on build.";
+                text: "The previews are made from the simulator when you save. BGM, extra pages, icons and UI images are optional. theme.xml is generated on build.";
                 color: Palette.text-lo;
                 font-size: Type.body-sm;
                 wrap: word-wrap;

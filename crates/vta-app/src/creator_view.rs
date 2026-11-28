@@ -26,8 +26,72 @@ const DEFAULT_COLORS: [(&str, &str, &str, &str); 9] = [
     ("m_fontColor", "Global Font Color", "Home", "ffffffff"),
 ];
 
-/// Main-tab assets the user must set (the lock wallpaper and home page 1).
-const REQUIRED_TOTAL: usize = 2;
+/// What a theme must have before it can be built: its title, author, a valid version,
+/// the lock wallpaper and home page 1 (the previews are made automatically).
+const REQUIRED_TOTAL: usize = 5;
+
+/// The theme title, author and version, as the build checks them.
+fn meta_ok(c: &Creator) -> (bool, bool, bool) {
+    let v = c.get_version();
+    let b = v.as_bytes();
+    let version_ok = b.len() == 5 && b[2] == b'.' && b.iter().enumerate().all(|(i, ch)| i == 2 || ch.is_ascii_digit());
+    (!c.get_title().trim().is_empty(), !c.get_author().trim().is_empty(), version_ok)
+}
+
+/// Keep the title and author within the character limit, and free of
+/// characters the Vita can't show, as they are typed.
+fn clamp_names(c: &Creator) {
+    let title = build::clean_name(&c.get_title());
+    if title != c.get_title().as_str() {
+        c.set_title(title.into());
+    }
+    let author = build::clean_name(&c.get_author());
+    if author != c.get_author().as_str() {
+        c.set_author(author.into());
+    }
+    let title = c.get_title();
+    if title.chars().count() > build::TITLE_LIMIT {
+        c.set_title(title.chars().take(build::TITLE_LIMIT).collect::<String>().into());
+    }
+    let author = c.get_author();
+    if author.chars().count() > build::AUTHOR_LIMIT {
+        c.set_author(author.chars().take(build::AUTHOR_LIMIT).collect::<String>().into());
+    }
+}
+
+/// The essentials checklist (Required Assets Validation): title, version and
+/// the required images; automatic previews aren't listed.
+fn set_required(c: &Creator, images: &[AssetSlot]) -> usize {
+    let (title_ok, author_ok, version_ok) = meta_ok(c);
+    let text = |id: &str, label: &str, spec: &str, ok: bool| AssetSlot {
+        id: id.into(),
+        label: label.into(),
+        spec: spec.into(),
+        required: true,
+        auto: false,
+        file: if ok { "set".into() } else { "".into() },
+        info: "".into(),
+        thumb: Image::default(),
+        has_thumb: false,
+        group: "".into(),
+    };
+    let mut list = vec![
+        text("title", "Theme Title", "text", title_ok),
+        text("author", "Author / Provider", "text", author_ok),
+        text("version", "Version", "01.00", version_ok),
+    ];
+    let required: Vec<AssetSlot> = images.iter().filter(|s| s.required).cloned().collect();
+    c.set_images_ready(required.iter().filter(|s| !s.file.is_empty()).count() as i32);
+    c.set_images_total(required.len() as i32);
+    list.extend(required);
+    let ready = list.iter().filter(|s| !s.file.is_empty()).count();
+    c.set_required_list(ModelRc::new(VecModel::from(list)));
+    c.set_required_ready(ready as i32);
+    c.set_required_total(REQUIRED_TOTAL as i32);
+    c.set_title_limit(build::TITLE_LIMIT as i32);
+    c.set_author_limit(build::AUTHOR_LIMIT as i32);
+    ready
+}
 
 const MAIN_SLOTS: [(&str, &str, &str); 5] = [
     ("lockpaper.png", "Lock Screen", "960x512"),
@@ -607,7 +671,7 @@ fn refresh(app: &AppWindow) {
         // Only the lock wallpaper and home page 1 are required: the previews are
         // made from the simulator unless the user sets their own.
         let main: Vec<AssetSlot> = MAIN_SLOTS.iter().map(|(id, l, sp)| slot(st, id, l, sp, !crate::previews::is_preview(id), "")).collect();
-        let ready = main.iter().filter(|s| s.required && !s.file.is_empty()).count();
+        let ready = set_required(&c, &main);
         let ui: Vec<AssetSlot> = UI_SLOTS.iter().map(|(id, l, sp)| slot(st, id, l, sp, false, "")).collect();
         let icons: Vec<AssetSlot> = ICON_INFO.iter().map(|(id, l, g)| slot(st, id, l, "128x128", false, g)).collect();
         let custom = icons.iter().filter(|s| !s.file.is_empty()).count();
@@ -658,8 +722,7 @@ fn refresh(app: &AppWindow) {
         let font = st.colors.get("m_fontColor").cloned().unwrap_or_else(|| "ffffffff".into());
 
         c.set_main_slots(ModelRc::new(VecModel::from(main)));
-        c.set_required_ready(ready as i32);
-        c.set_required_total(REQUIRED_TOTAL as i32);
+
         c.set_ui_slots(ModelRc::new(VecModel::from(ui)));
         c.set_icons_custom(custom as i32);
         let icon_imgs: HashMap<String, Image> = icons.iter().map(|s| (s.id.to_string(), s.thumb.clone())).collect();
@@ -1014,7 +1077,16 @@ fn picker_hex(app: &AppWindow) -> String {
 pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings) {
     let c = app.global::<Creator>();
     let a = app.as_weak();
-    c.on_edited(move || mark_dirty(&a.unwrap()));
+    c.on_edited(move || {
+        let app = a.unwrap();
+        mark_dirty(&app);
+        // Title, author and version count toward the essentials as they are typed.
+        let c = app.global::<Creator>();
+        clamp_names(&c);
+        let main: Vec<AssetSlot> = c.get_main_slots().iter().collect();
+        let ready = set_required(&c, &main);
+        STATE.with(|s| set_validation(&c, &s.borrow(), ready));
+    });
 
     let a = app.as_weak();
     c.on_sim_sound(move |name| {
