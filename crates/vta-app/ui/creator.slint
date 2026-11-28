@@ -2533,6 +2533,8 @@ component PreviewColumn inherits VerticalLayout {
                         font-weight: 600;
                     }
                 }
+                // Same height as the progress bar opposite, so the rows line up.
+                Rectangle { height: 4px; }
                 HorizontalLayout {
                     spacing: 6px;
                     Rectangle { width: 6px; height: 6px; y: (parent.height - self.height) / 2; border-radius: 3px; background: Creator.contrast-pass ? Palette.success : Palette.warning; }
@@ -2545,6 +2547,8 @@ component PreviewColumn inherits VerticalLayout {
                     Text { text: "Home pages"; color: Palette.text-mid; font-size: Type.label-sm; horizontal-stretch: 1; overflow: elide; }
                     Text { text: Creator.chrome-ready + "/" + Creator.chrome-total; color: Palette.text-hi; font-size: Type.label-sm; font-weight: 600; }
                 }
+                // The note sits at the bottom of the card.
+                Rectangle { vertical-stretch: 1; }
                 Text {
                     text: "Previews are made from the simulator on save.";
                     color: Palette.text-lo;
