@@ -32,6 +32,7 @@ BAR = LOOP / BARS
 BEAT = BAR / 4
 RNG = np.random.default_rng(80)
 DRY = []  # the dry rhythm buffers (left, right), filled while rendering
+GROUPS = {}  # per measured instrument group: [left, right, dry]
 SECTIONS = [("intro", 0, 2), ("verse", 2, 16), ("chorus", 18, 16), ("verse2", 34, 16), ("chorus", 50, 16), ("turn", 66, 1)]
 
 
@@ -227,6 +228,40 @@ def sweep(dur, rise=True):
     return out * (k ** 1.5 if rise else (1 - t / dur) ** 2) * 2
 
 
+# ---- instruments built from measured recipes ------------------------------
+# scripts/sim_bgm_instruments.json holds, per instrument group of a stock
+# home-screen loop (measured from its separated synth stem): the relative level
+# of the first 12 harmonics and the note envelope (attack, decay). Each group
+# is rebuilt here by additive synthesis - the same sound character, nothing of
+# the original recording, and none of its tunes.
+import json as _json
+import os as _os
+RECIPES = _json.load(open(_os.path.join(_os.path.dirname(__file__), "sim_bgm_instruments.json")))
+
+
+def measured(group, freq, dur, bright=1.0):
+    r = RECIPES[group]
+    h = r["harmonics"]
+    att = max(0.002, r["attack_ms"] / 1000)
+    tau = max(0.03, r["decay_to_25pct_ms"] / 1000 / 1.386)
+    n = int((dur + 4 * tau + 0.05) * SR)
+    t = np.arange(n) / SR
+    s = np.zeros(n)
+    for k, amp in enumerate(h, start=1):
+        if amp < 0.01 or freq * k > SR / 2 - 500:
+            continue
+        # upper partials die a little faster, as real tones do
+        s += amp * (bright ** (k - 1)) * np.sin(2 * math.pi * freq * k * t + 0.3 * k) * np.exp(-t * (k - 1) * 0.6)
+    e = np.minimum(1.0, t / att) * np.exp(-np.maximum(0, t - att) / tau)
+    # held notes keep sounding (gently) until released
+    hold = np.where(t < dur, np.maximum(e, 0.35 * np.exp(-t / (dur + tau))), e * np.exp(-(t - dur) / 0.06))
+    return s * hold / max(1e-9, sum(h))
+
+
+CHORUS_ROTA = "AACCFDFF" + "FFDDCCAA"   # which group plays each half-beat (original rotation)
+CHORUS_GAIN = {"A": 0.22, "C": 0.16, "D": 0.2, "F": 0.16}
+
+
 def bass_pluck(freq):
     """One short note of the pulsing 16th-note bass line."""
     n = int(0.22 * SR)
@@ -298,9 +333,15 @@ def swing_pan(bar, slot):
 
 
 def render_once(L, R, offset):
-    def stereo(t, sig, pan=0.5, gain=1.0, dry=False):
-        # dry: rhythmic parts that keep their attack (little echo, no hall)
-        bl, br = (DRY[0], DRY[1]) if dry else (L, R)
+    def stereo(t, sig, pan=0.5, gain=1.0, dry=False, grp=None):
+        # dry: rhythmic parts that keep their attack (little echo, no hall);
+        # grp: a measured instrument group, tone-shaped to its group later
+        if grp:
+            if grp not in GROUPS:
+                GROUPS[grp] = [np.zeros(len(L)), np.zeros(len(L)), dry]
+            bl, br = GROUPS[grp][0], GROUPS[grp][1]
+        else:
+            bl, br = (DRY[0], DRY[1]) if dry else (L, R)
         add(bl, t, sig * gain * (1 - pan) * 1.4)
         add(br, t, sig * gain * pan * 1.4)
 
@@ -324,20 +365,28 @@ def render_once(L, R, offset):
                         stereo(bar_t, pad_voice(midi(n), BAR * length + 1.0, det, attack=1.5), side, 0.03)
             # ---- verse: e-piano chords, mallet pulse, pulsing bass, hats, sparse bells.
             if name in ("intro", "verse", "verse2", "turn"):
+                # The low pulse: in the verses it is part of the verse instrument
+                # (a synth, as measured), elsewhere a plain soft pluck.
                 steps = [0, 0, 12, 0, 0, 7, 0, 12, 0, 0, 12, 0, 7, 0, 12, 0]
+                g_low = "E" if name in ("intro", "verse") else "B" if name == "verse2" else None
                 for st in range(32):
                     accent = 1.0 if st % 8 == 0 else 0.8 if st % 2 == 0 else 0.55
-                    stereo(bar_t + st * BEAT / 8, bass_pluck(midi(root + steps[st // 2])), 0.5, 0.09 * accent * (0.6 if name == "turn" else 1.6 if name == "verse2" else 1), dry=True)
+                    f = midi(root + 12 + steps[st // 2])
+                    if g_low:
+                        stereo(bar_t + st * BEAT / 8, measured(g_low, f, BEAT / 8), 0.5, 0.22 * accent, dry=True, grp=g_low + "p")
+                    else:
+                        stereo(bar_t + st * BEAT / 8, bass_pluck(midi(root + steps[st // 2])), 0.5, 0.06 * accent, dry=True)
             if verse:
                 lift = 1.15 if name == "verse2" else 1.0
-                # E-piano: chord on beat 1, a re-strike on the "and" of 2.
+                # Verse 1 plays group E, verse 2 group B (measured instruments).
+                grp = "E" if name == "verse" else "B"
                 for hit, dur in ((0, 1.4 * BEAT), (2.5, 1.4 * BEAT)):
                     for i, n in enumerate(tones):
-                        stereo(bar_t + hit * BEAT, epiano(midi(n), dur), 0.3 + 0.4 * (i % 2), 0.05 * lift)
+                        stereo(bar_t + hit * BEAT + i * 0.008, measured(grp, midi(n), dur), 0.25 + 0.5 * (i % 2), 0.16, grp=grp)
                 # Mallet pulse in eighths.
                 for e in range(8):
                     n = tones[[0, 2, 1, 3, 2, 1, 3, 2][e] % len(tones)] + 12
-                    stereo(bar_t + e * 2 * q, pluck(midi(n), 0.16), 0.15 if e % 2 else 0.85, 0.05 * lift * (1.0 if e % 2 == 0 else 0.7), dry=True)
+                    stereo(bar_t + e * 2 * q, measured(grp, midi(n), 0.12), 0.15 if e % 2 else 0.85, 0.12 * lift * (1.0 if e % 2 == 0 else 0.7), dry=True, grp=grp + 'p')
                 # Percussion, on the patterns measured in the stock loop: verse 1
                 # ticks every eighth (strong on the beats); verse 2 rolls through
                 # the middle of the bar and leaves beat 3 empty.
@@ -348,7 +397,7 @@ def render_once(L, R, offset):
                     hits = {0: 0.5, 2: 0.5, 3: 0.9, 4: 1.0, 5: 1.0, 6: 0.9, 10: 0.6, 11: 0.6, 12: 0.6, 13: 0.5, 14: 0.5, 15: 0.6}
                     low = 86
                 for st, acc in hits.items():
-                    stereo(bar_t + st * q, perc(low, acc), 0.4 + 0.2 * (st % 2), 0.09, dry=True)
+                    stereo(bar_t + st * q, perc(low, acc), 0.4 + 0.2 * (st % 2), 0.09 if name == "verse" else 0.26, dry=True)
                 # Second verse: panned bell fills.
                 if name == "verse2" and b % 2 == 1:
                     side, at = (0.0, 11) if b % 4 == 1 else (1.0, 6)
@@ -363,17 +412,19 @@ def render_once(L, R, offset):
                     stereo(bar_t, sweep(1.6, False), 0.5, 0.06)   # the opening swell
                 # Syncopated saw stabs (hits on 1, the "and" of 2, 4) in the swing pattern.
                 for st in (0, 6, 12):
+                    who = CHORUS_ROTA[((b % 2) * 8 + st // 2) % 16]
                     for i, n in enumerate(tones):
-                        stereo(bar_t + st * q, saw_stab(midi(n), 0.18), swing_pan(b, st), 0.045)
+                        stereo(bar_t + st * q, measured(who, midi(n), 0.2), swing_pan(b, st), CHORUS_GAIN[who] * 0.45, grp=who)
                 # Chiptune arpeggio: 16ths up the chord, two octaves up, following the swing.
                 for st in range(16):
                     n = tones[(st % 4) % len(tones)] + 24 - (12 if st >= 8 else 0)
-                    stereo(bar_t + st * q, square_arp(midi(n), q * 1.2), swing_pan(b, st), 0.03, dry=True)
+                    who = CHORUS_ROTA[((b % 2) * 8 + st // 2) % 16]
+                    stereo(bar_t + st * q, measured(who, midi(n), q * 0.9), swing_pan(b, st), CHORUS_GAIN[who] * 0.3, grp=who)
                 # Percussion as measured: a 16th roll through the first beat and a
                 # bit, then sparser hits, with a deeper thud.
                 hits = {0: 1.0, 1: 0.8, 2: 0.9, 3: 0.8, 4: 1.0, 6: 0.6, 7: 0.7, 10: 0.8, 11: 0.6, 12: 0.6, 15: 0.5}
                 for st, acc in hits.items():
-                    stereo(bar_t + st * q, perc(86, acc), swing_pan(b, st), 0.1, dry=True)
+                    stereo(bar_t + st * q, perc(86, acc), swing_pan(b, st), 0.2, dry=True)
                 if b in (3, 11, 13):
                     stereo(bar_t, thump(0.7), 0.5, 0.3)
                     stereo(bar_t, bass(midi(root), 0.85 * BAR), 0.5, 0.18)
@@ -383,22 +434,43 @@ def render_once(L, R, offset):
         if verse:
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
+                vg = "E" if name == "verse" else "B"
                 for beat, note, beats in VERSE_BELLS[ph % 4]:
-                    stereo(base + beat * BEAT, bell(midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.06)
+                    stereo(base + beat * BEAT, measured(vg, midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.14, grp=vg)
         if name == "chorus":
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
-                prev = None
                 for beat, note, beats in CHORUS_TUNE[ph % 4]:
-                    f = midi(note - 12)
-                    stereo(base + beat * BEAT, square_lead(f, beats * BEAT * 0.92, prev), 0.5, 0.09)
-                    # The high pure line two octaves above, on the held notes.
-                    if beats >= 1:
-                        stereo(base + beat * BEAT, whistle(midi(note + 12), beats * BEAT * 0.9), 0.5, 0.025)
-                    prev = f
-                    # The stabs answer the long notes of the hook, an octave up.
-                    if beats >= 1.5:
-                        stereo(base + (beat + beats * 0.75) * BEAT, saw_stab(midi(note), 0.12), 0.2 if note % 2 else 0.8, 0.05)
+                    t_abs = base + beat * BEAT
+                    half = int(round((t_abs - t0) / (BEAT / 2)))
+                    who = CHORUS_ROTA[half % 16]
+                    bar_in = int((t_abs - t0) / BAR)
+                    slot = int(round(((t_abs - t0) - bar_in * BAR) / q)) % 16
+                    stereo(t_abs, measured(who, midi(note - 12), beats * BEAT * 0.92), swing_pan(bar_in, slot), CHORUS_GAIN[who], grp=who)
+
+def match_tone(left, right, group):
+    """Shape a group's track so its long-term frequency balance follows the
+    measured curve for that group (24 log bands, 80 Hz - 12 kHz)."""
+    target = np.array(RECIPES[group]["bands_db"])
+    edges = np.array(RECIPES["band_edges_hz"])
+    mono = left + right
+    if np.abs(mono).max() < 1e-9:
+        return left, right
+    size = 1 << int(np.ceil(np.log2(len(mono))))
+    F = np.fft.rfftfreq(size, 1 / SR)
+    M = np.abs(np.fft.rfft(mono, size)) ** 2
+    cur = np.array([M[(F >= edges[i]) & (F < edges[i + 1])].sum() for i in range(24)])
+    cur = 10 * np.log10(cur + 1e-20)
+    cur -= cur.max()
+    gain = np.clip(target - cur, -30, 14)
+    centres = np.sqrt(edges[:-1] * edges[1:])
+    g = np.interp(np.log(np.maximum(F, 20)), np.log(centres), gain, left=gain[0] - 12, right=gain[-1] - 12)
+    G = 10 ** (g / 20)
+    out = [np.fft.irfft(np.fft.rfft(ch, size) * G, size)[: len(ch)] for ch in (left, right)]
+    # keep the group's overall level
+    k = np.sqrt((left ** 2 + right ** 2).mean() / max(1e-20, (out[0] ** 2 + out[1] ** 2).mean()))
+    return out[0] * k, out[1] * k
+
 
 def reverb(x):
     """A soft hall: convolution with ~3 s of decaying, smoothed noise."""
@@ -429,8 +501,17 @@ def main():
     R = np.zeros(total)
     DRY.clear()
     DRY.extend([np.zeros(total), np.zeros(total)])
+    GROUPS.clear()
     for pass_ in range(2):
         render_once(L, R, pass_ * LOOP)
+    for grp, (gl_, gr_, dry_) in GROUPS.items():
+        tl, tr = match_tone(gl_, gr_, grp.rstrip("p"))
+        if dry_:
+            DRY[0] += tl
+            DRY[1] += tr
+        else:
+            L += tl
+            R += tr
     # Ping-pong echo on the whole mix (subtle), then the hall.
     L2 = echo(L, 1.5, 0.35, 0.3) + 0.12 * echo(R, 0.75, 0.35, 0.25)
     R2 = echo(R, 1.5, 0.35, 0.3) + 0.12 * echo(L, 0.75, 0.35, 0.25)
@@ -494,7 +575,7 @@ def main():
     lvl = np.ones(len(L3))
     for pass_ in range(2):
         for name, first, length in SECTIONS:
-            g = {"verse": 1.0, "chorus": 1.35, "verse2": 1.0}.get(name, 1.0)
+            g = {"verse": 0.8, "chorus": 1.75, "verse2": 0.8}.get(name, 1.0)
             i, j = int((pass_ * LOOP + first * BAR) * SR), int((pass_ * LOOP + (first + length) * BAR) * SR)
             lvl[i:j] = g
     lvl = np.convolve(lvl, np.ones(int(0.05 * SR)) / int(0.05 * SR), "same")
