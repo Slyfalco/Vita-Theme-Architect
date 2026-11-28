@@ -61,7 +61,7 @@ export component AppWindow inherits Window {
 
     property <string> page-title: Shell.page == Page.library ? "Theme Library"
         : Shell.page == Page.creator ? "Theme Creator"
-        : Shell.page == Page.icongen ? "AI Icon Generator"
+        : Shell.page == Page.icongen ? "AI Icons"
         : Shell.page == Page.community ? "Community Browser" : "Settings";
 
     keys := FocusScope {
@@ -114,6 +114,9 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     Breadcrumb {
                         current: root.page-title;
+                        parent-page: Shell.page == Page.icongen ? "Theme Creator" : "";
+                        // (the generator's own close: stops a run and tidies up first)
+                        parent-clicked => { IconGen.close(); }
                     }
                     Rectangle {
                         vertical-stretch: 1;
