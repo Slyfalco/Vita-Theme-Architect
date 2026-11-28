@@ -39,7 +39,10 @@ fn run_with_progress<T: Send + 'static>(
 ) {
     let cancel = dialogs::progress_start(app, title, cancelable);
     let weak = app.as_weak();
+    // (closing the app asks while this runs, see tasks)
+    let busy = crate::tasks::begin(title.trim_end_matches(['.', '…']).to_string());
     std::thread::spawn(move || {
+        let _busy = busy;
         let result = work(weak.clone(), cancel);
         let _ = weak.upgrade_in_event_loop(move |app| {
             dialogs::progress_close(&app);
@@ -149,7 +152,8 @@ pub fn delete(app: &AppWindow, state: &SharedLibrary, index: i32) {
         true,
         move |app| {
             crate::bgm_view::stop(app);
-            match std::fs::remove_dir_all(&path) {
+            // (moved aside first, so it's never left half-deleted in the list)
+            match vta_core::txn::delete(&path) {
                 Ok(()) => {
                     with_state(|st| rescan(app, st));
                     crate::show_toast(app, &format!("Theme '{name}' has been deleted."), false);
@@ -278,15 +282,39 @@ fn upload(app: &AppWindow, ip: String, port: u16, theme: vta_core::library::Libr
     let title = theme.title().to_string();
     let dir = theme.path.clone();
     let folder2 = folder.clone();
+    // What's been put on the Vita is recorded as it goes, so a send cut off by
+    // the app being killed can be removed again at the next start (tasks).
+    let support = crate::DATA_DIRS.with(|d| d.borrow().as_ref().map(|d| d.app_support.clone()));
+    let log = support.map(|s| crate::tasks::SendLog::new(&s, &ip, port, &title));
     run_with_progress(
         app,
         &format!("Transferring '{title}' to {folder}"),
         true,
         move |weak, cancel| {
-            vita::upload_theme(&ip, port, &dir, &folder, overwrite, &cancel, |done, total, file| {
-                let v = if total == 0 { 1.0 } else { done as f32 / total as f32 };
-                dialogs::progress_update(&weak, v, if file.is_empty() { String::new() } else { format!("Uploading {file}...") });
-            })
+            // Cancel takes effect after the file being sent, then removes what
+            // this send put on the Vita (and nothing else).
+            vita::upload_theme(
+                &ip,
+                port,
+                &dir,
+                &folder,
+                overwrite,
+                &cancel,
+                |done, total, file| {
+                    let v = if total == 0 { 1.0 } else { done as f32 / total as f32 };
+                    let label = match file {
+                        "" => String::new(),
+                        f if f.ends_with('…') => f.to_string(),
+                        f => format!("Uploading {f}..."),
+                    };
+                    dialogs::progress_update(&weak, v, label);
+                },
+                |record| {
+                    if let Some(log) = &log {
+                        log.note(record);
+                    }
+                },
+            )
         },
         move |app, result| match result {
             Ok(true) => dialogs::message(
@@ -339,11 +367,7 @@ pub fn import_from_vita(app: &AppWindow, state: &SharedLibrary, settings: &Share
                             "Importing themes from Vita...",
                             true,
                             move |weak, cancel| {
-                                vita::download_themes(&ip2, port, &picked, |_| {
-                                    let p = import::unique_theme_path(&lib);
-                                    let _ = std::fs::create_dir_all(&p);
-                                    p
-                                }, &cancel, |done, total, label| {
+                                vita::download_themes(&ip2, port, &picked, &lib, &cancel, |done, total, label| {
                                     let v = if total == 0 { 1.0 } else { done as f32 / total as f32 };
                                     dialogs::progress_update(&weak, v, label.to_string());
                                 })

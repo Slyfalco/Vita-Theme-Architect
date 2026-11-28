@@ -12,6 +12,7 @@ pub fn theme_folder_names(dir: &Path) -> Vec<String> {
         .flatten()
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !crate::txn::is_work_dir(n))
         .collect();
     names.sort();
     names
@@ -46,7 +47,17 @@ pub fn move_themes(old_dir: &Path, new_dir: &Path) -> Vec<String> {
         }
         if let Err(e) = std::fs::rename(old_dir.join(&name), &target) {
             // rename fails across volumes; fall back to a recursive copy + remove.
-            match copy_dir_all(&old_dir.join(&name), &target).and_then(|_| std::fs::remove_dir_all(old_dir.join(&name))) {
+            // The copy goes into a working folder and is renamed into place only
+            // once complete, and the original is removed only after that, so a
+            // move cut off part-way leaves no half theme (see txn).
+            let moved = crate::txn::new_dir(new_dir).and_then(|work| {
+                let r = copy_dir_all(&old_dir.join(&name), &work).and_then(|_| std::fs::rename(&work, &target));
+                if r.is_err() {
+                    crate::txn::discard(&work);
+                }
+                r
+            });
+            match moved.and_then(|_| crate::txn::delete(&old_dir.join(&name))) {
                 Ok(()) => {}
                 Err(_) => failed.push(format!("{name}: {e}")),
             }
@@ -202,7 +213,13 @@ pub fn scan(library: &Path) -> (Vec<LibraryTheme>, Vec<ThemeProblem>) {
     let mut themes = Vec::new();
     let mut problems = Vec::new();
     let Ok(entries) = std::fs::read_dir(library) else { return (themes, problems) };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    // (working folders of saves/imports in progress, see `txn`, aren't themes)
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| !crate::txn::is_work_dir(&e.file_name().to_string_lossy()))
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
     dirs.sort();
     for path in dirs {
         let xml = path.join("theme.xml");
