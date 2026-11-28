@@ -393,10 +393,10 @@ def render_once(L, R, offset):
                 # ticks every eighth (strong on the beats); verse 2 rolls through
                 # the middle of the bar and leaves beat 3 empty.
                 if name == "verse":
-                    hits = {0: 1.0, 2: 0.6, 4: 1.0, 6: 0.6, 8: 1.0, 10: 0.6, 12: 1.0}
+                    hits = {0: 0.55, 2: 0.66, 4: 1.0, 6: 0.37, 8: 0.71, 10: 0.5, 12: 0.87}
                     low = 108
                 else:
-                    hits = {0: 0.5, 2: 0.5, 3: 0.9, 4: 1.0, 5: 1.0, 6: 0.9, 10: 0.6, 11: 0.6, 12: 0.6, 13: 0.5, 14: 0.5, 15: 0.6}
+                    hits = {0: 0.19, 1: 0.14, 2: 0.22, 3: 0.74, 4: 0.53, 5: 1.0, 6: 0.67, 7: 0.21, 10: 0.22, 11: 0.27, 12: 0.23, 13: 0.15, 14: 0.15, 15: 0.26}
                     low = 86
                 for st, acc in hits.items():
                     stereo(bar_t + st * q, perc(low, acc), 0.4 + 0.2 * (st % 2), 0.09 if name == "verse" else 0.26, dry=True)
@@ -424,7 +424,7 @@ def render_once(L, R, offset):
                     stereo(bar_t + st * q, measured(who, midi(n), q * 0.9), swing_pan(b, st), CHORUS_GAIN[who] * 0.3, grp=who)
                 # Percussion as measured: a 16th roll through the first beat and a
                 # bit, then sparser hits, with a deeper thud.
-                hits = {0: 1.0, 1: 0.8, 2: 0.9, 3: 0.8, 4: 1.0, 6: 0.6, 7: 0.7, 10: 0.8, 11: 0.6, 12: 0.6, 15: 0.5}
+                hits = {0: 0.84, 1: 0.92, 2: 0.79, 3: 1.0, 4: 0.95, 6: 0.5, 7: 0.63, 8: 0.47, 9: 0.18, 10: 0.71, 11: 0.53, 12: 0.47, 13: 0.16, 15: 0.37}
                 for st, acc in hits.items():
                     stereo(bar_t + st * q, perc(86, acc), swing_pan(b, st), 0.2, dry=True)
                 if b in (3, 11, 13):
@@ -437,8 +437,12 @@ def render_once(L, R, offset):
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
                 vg = "E" if name == "verse" else "B"
-                for beat, note, beats in VERSE_BELLS[ph % 4]:
-                    stereo(base + beat * BEAT, measured(vg, midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.14, grp=vg)
+                # The opening tune moves at half speed (a phrase every 8 bars).
+                slow = 2 if name == "verse" else 1
+                if slow == 2 and ph % 2 == 1:
+                    continue
+                for beat, note, beats in VERSE_BELLS[(ph // slow) % 4]:
+                    stereo(base + beat * slow * BEAT, measured(vg, midi(note), beats * slow * BEAT), 0.5 + 0.25 * math.sin(note), 0.14, grp=vg)
         if name == "chorus":
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
@@ -537,8 +541,7 @@ def main():
                     gate[i:i + ramp] = np.minimum(gate[i:i + ramp], np.linspace(1, 0, len(gate[i:i + ramp])))
                     k = min(len(gate), j + ramp)
                     gate[j:k] = np.minimum(gate[j:k], np.linspace(0, 1, k - j))
-    L3 *= gate
-    R3 *= gate
+    # (no whole-mix stutter: it made the music dip)
     # The speaker play, bar by bar (1/16 slots): in each chorus bar the sound
     # starts centred, swings hard left, then hard right, staying right into the
     # start of the next bar (some bars add a left phrase); the last bar sits on
@@ -571,8 +574,7 @@ def main():
     ker = np.ones(k) / k
     gl = np.convolve(gl, ker, "same")
     gr = np.convolve(gr, ker, "same")
-    L3 *= gl
-    R3 *= gr
+    # (the speaker play is in the chorus instruments' own panning, not the whole mix)
     # Section levels, as measured: the chorus ~2.5 dB above the first verse.
     lvl = np.ones(len(L3))
     for pass_ in range(2):
@@ -583,16 +585,16 @@ def main():
     lvl = np.convolve(lvl, np.ones(int(0.05 * SR)) / int(0.05 * SR), "same")
     L3 *= lvl
     R3 *= lvl
-    gl = gl * lvl
-    gr = gr * lvl
+    gl = lvl
+    gr = lvl
     # Warmth: keep the bed mostly below ~2.5 kHz, like the reference mood.
     L3 = lowpass(L3, 3600)
     R3 = lowpass(R3, 3600)
     # The dry rhythm layer on top (crisp attacks), with a touch of short echo.
     DL = DRY[0]
     DR = DRY[1]
-    L3 += 1.7 * lowpass(DL, 7000) * gate * gl
-    R3 += 1.7 * lowpass(DR, 7000) * gate * gr
+    L3 += 1.7 * lowpass(DL, 7000) * lvl
+    R3 += 1.7 * lowpass(DR, 7000) * lvl
     # The second pass: everything from the first pass's tail is already in it.
     a, b = int(LOOP * SR), int(2 * LOOP * SR)
     st = np.stack([L3[a:b], R3[a:b]], axis=1)
