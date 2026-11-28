@@ -11,12 +11,17 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 pub const W: u32 = 192;
 pub const H: u32 = 109;
 
+/// How lively the sheets move (measured against the console's wave).
+const SPEED: f32 = 5.5;
+
 /// Rows (fractions of the height) where the five palette colours sit.
 const STOPS: [f32; 5] = [0.03, 0.25, 0.5, 0.72, 0.97];
 
 /// (top..bottom colours, sheet colour, sheet height) per wave type 0-30.
 const PALETTES: [([u32; 5], u32, f32); 31] = [
-    ([0x0a1b85, 0x1937ad, 0x195bf8, 0x93d9ff, 0x57b8fe], 0xd6ffff, 0.83),
+    // (type 0's lower colours from 30 s of console footage: the bright band
+    // comes from the swelling light, over a deeper blue)
+    ([0x0a1b85, 0x1937ad, 0x195bf8, 0x5a9ef6, 0x509ef2], 0xd6ffff, 0.83),
     ([0xb8c8e1, 0xa9b9e1, 0x92a2e1, 0xe3f3ff, 0xcad4f8], 0xf7feff, 0.75),
     ([0xff6049, 0xff4835, 0xff3a2a, 0xffc2c3, 0xfe5337], 0xffe0e5, 0.73),
     ([0xc82321, 0xb81828, 0xb70c33, 0xff4958, 0xd40f40], 0xff585e, 0.72),
@@ -131,14 +136,21 @@ pub fn frame(from: i32, to: i32, fade: f32, secs: f32) -> Image {
             let u = x as f32 / (W - 1) as f32;
             let mut light = 0.0;
             for (off, thick, strength, freq, speed, phase) in shapes {
+                // Motion measured over 10 s of a console recording (100 frames):
+                // the sheets undulate up and down in place (no sideways drift)
+                // about five times livelier than a slow sway, and the light
+                // swells brighter and dimmer over ~7 s.
+                let t = secs * SPEED;
                 // Sheets slant gently upward to the right, as on the console.
                 let centre = p.glow_y + off - slant * (u - 0.5)
-                    + 0.045 * (tau * freq * u + secs * speed * tau * 0.25 + phase).sin()
-                    + 0.02 * (tau * freq * 2.3 * u - secs * speed * tau * 0.4 + phase * 2.0).sin();
+                    + 0.045 * (tau * freq * u + t * speed * tau * 0.25 + phase).sin()
+                    + 0.02 * (tau * freq * 2.3 * u - t * speed * tau * 0.4 + phase * 2.0).sin();
                 let d = (v - centre) / thick;
                 // Brighter where the sheet faces the viewer (across the middle).
                 let face = 0.65 + 0.35 * (std::f32::consts::PI * u).sin();
-                light += strength * face * (-d * d).exp();
+                // (measured over 30 s: deep swells on ~10 s and ~15 s cycles)
+                let swell = (0.72 + 0.5 * (tau * secs / 10.0 + 2.2 * u + phase).sin() + 0.2 * (tau * secs / 15.0 + 1.3 * u + phase * 1.7).sin()).max(0.0);
+                light += strength * face * swell * (-d * d).exp();
             }
             let c = lerp3(base, p.glow, light.min(1.0));
             let i = (y * W + x) as usize;
@@ -150,6 +162,24 @@ pub fn frame(from: i32, to: i32, fade: f32, secs: f32) -> Image {
 
 #[cfg(test)]
 mod tests {
+    /// Writes 10 s of a wave type at 10 fps as raw RGB to $VTA_WAVE_FRAMES
+    /// (type from $VTA_WAVE_TYPE), to compare its motion with the console (dev aid).
+    #[test]
+    #[ignore = "writes frames"]
+    fn wave_frames() {
+        let Ok(out) = std::env::var("VTA_WAVE_FRAMES") else { return };
+        let kind: i32 = std::env::var("VTA_WAVE_TYPE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let count: u32 = std::env::var("VTA_WAVE_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+        let mut raw = Vec::new();
+        for i in 0..count {
+            let buf = super::frame(kind, kind, 1.0, i as f32 * 0.1).to_rgba8().unwrap();
+            for p in buf.as_slice() {
+                raw.extend_from_slice(&[p.r, p.g, p.b]);
+            }
+        }
+        std::fs::write(out, raw).unwrap();
+    }
+
     /// Writes a contact sheet of every wave type to $VTA_WAVE_SHEET (dev aid).
     #[test]
     #[ignore = "writes a preview image"]
