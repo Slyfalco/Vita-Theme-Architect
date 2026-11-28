@@ -7,7 +7,7 @@ use crate::library_view::{rescan, select, SharedLibrary};
 use crate::{AppWindow, AssetSlot, ColorPicker, ColorSlot, Creator, DialogIcon, IconGroup, Library, PageSlot, Shell, SimBubble};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use vta_core::build::{self, BuildInput};
 use vta_core::library::LibraryTheme;
@@ -25,6 +25,9 @@ const DEFAULT_COLORS: [(&str, &str, &str, &str); 9] = [
     ("m_noticeGlowColor", "Notice Glow Color", "Info Bar", "ffca0000"),
     ("m_fontColor", "Global Font Color", "Home", "ffffffff"),
 ];
+
+/// Main-tab assets the user must set (the lock wallpaper and home page 1).
+const REQUIRED_TOTAL: usize = 2;
 
 const MAIN_SLOTS: [(&str, &str, &str); 5] = [
     ("lockpaper.png", "Lock Screen", "960x512"),
@@ -93,6 +96,12 @@ struct State {
     use_global: bool,
     dirty: bool,
     picking: Option<String>,
+    /// Preview slots the user set their own image for (the rest are made from
+    /// the simulator on save).
+    custom_previews: BTreeSet<String>,
+    /// The theme's current automatic previews (shown in their slots until the
+    /// next save remakes them).
+    auto_existing: HashMap<String, String>,
     thumbs: HashMap<String, (Image, String)>,
     templates: HashMap<String, Image>,
 }
@@ -175,6 +184,23 @@ fn normalise_hex(hex: &str) -> String {
 }
 
 fn slot(st: &mut State, id: &str, label: &str, spec: &str, required: bool, group: &str) -> AssetSlot {
+    // A preview without the user's own image is made from the simulator on save.
+    if crate::previews::is_preview(id) && !st.custom_previews.contains(id) {
+        let shown = st.auto_existing.get(id).cloned().unwrap_or_default();
+        let (thumb_img, has) = if shown.is_empty() { (Image::default(), false) } else { (thumb(st, &shown).0, true) };
+        return AssetSlot {
+            id: id.into(),
+            label: label.into(),
+            spec: spec.into(),
+            required: false,
+            auto: true,
+            file: "".into(),
+            info: "".into(),
+            thumb: thumb_img,
+            has_thumb: has,
+            group: group.into(),
+        };
+    }
     let path = st.sources.get(id).cloned().unwrap_or_default();
     let (img, info, has) = if path.is_empty() {
         match st.templates.get(id) {
@@ -190,6 +216,7 @@ fn slot(st: &mut State, id: &str, label: &str, spec: &str, required: bool, group
         label: label.into(),
         spec: spec.into(),
         required,
+        auto: false,
         file: file_name(&path).into(),
         info: info.into(),
         thumb: img,
@@ -234,7 +261,7 @@ fn set_validation(c: &Creator, st: &State, required_ready: usize) {
     c.set_vram_budget(crate::library_view::format_size(VRAM_BUDGET).into());
     c.set_vram_fraction(bytes as f32 / VRAM_BUDGET as f32);
 
-    c.set_validation_pass(required_ready == 5 && contrast_pass && bytes <= VRAM_BUDGET);
+    c.set_validation_pass(required_ready == REQUIRED_TOTAL && contrast_pass && bytes <= VRAM_BUDGET);
 }
 
 /// The console's stock home layout: page 1 as shown in Sony's PS Vita User's
@@ -577,8 +604,10 @@ fn refresh(app: &AppWindow) {
                 st.templates.insert(name.to_string(), image_from_png(bytes));
             }
         }
-        let main: Vec<AssetSlot> = MAIN_SLOTS.iter().map(|(id, l, sp)| slot(st, id, l, sp, true, "")).collect();
-        let ready = main.iter().filter(|s| !s.file.is_empty()).count();
+        // Only the lock wallpaper and home page 1 are required: the previews are
+        // made from the simulator unless the user sets their own.
+        let main: Vec<AssetSlot> = MAIN_SLOTS.iter().map(|(id, l, sp)| slot(st, id, l, sp, !crate::previews::is_preview(id), "")).collect();
+        let ready = main.iter().filter(|s| s.required && !s.file.is_empty()).count();
         let ui: Vec<AssetSlot> = UI_SLOTS.iter().map(|(id, l, sp)| slot(st, id, l, sp, false, "")).collect();
         let icons: Vec<AssetSlot> = ICON_INFO.iter().map(|(id, l, g)| slot(st, id, l, "128x128", false, g)).collect();
         let custom = icons.iter().filter(|s| !s.file.is_empty()).count();
@@ -630,6 +659,7 @@ fn refresh(app: &AppWindow) {
 
         c.set_main_slots(ModelRc::new(VecModel::from(main)));
         c.set_required_ready(ready as i32);
+        c.set_required_total(REQUIRED_TOTAL as i32);
         c.set_ui_slots(ModelRc::new(VecModel::from(ui)));
         c.set_icons_custom(custom as i32);
         let icon_imgs: HashMap<String, Image> = icons.iter().map(|s| (s.id.to_string(), s.thumb.clone())).collect();
@@ -723,6 +753,15 @@ pub fn edit_theme(app: &AppWindow, theme: &LibraryTheme) {
             let full = full.to_string_lossy().into_owned();
             if id == "bgm.at9" {
                 st.bgm = full;
+            } else if crate::previews::is_preview(id) {
+                // The user's own preview stays; one made from the simulator (or
+                // that came with an imported theme) is remade on the next save.
+                if crate::previews::is_custom(Path::new(&full)) {
+                    st.custom_previews.insert(id.clone());
+                    st.sources.insert(id.clone(), full);
+                } else {
+                    st.auto_existing.insert(id.clone(), full);
+                }
             } else if !id.starts_with("tbr") && !(id.starts_with("br") && id != "br1.png") {
                 st.sources.insert(id.clone(), full);
             }
@@ -773,6 +812,22 @@ fn pick_image(title: &str) -> Option<String> {
 }
 
 fn build(app: &AppWindow, library: &SharedLibrary) {
+    // Previews without the user's own image are made from the simulator first.
+    let (page1_wave, custom) = STATE.with(|s| (s.borrow().page1_wave, s.borrow().custom_previews.clone()));
+    if crate::previews::PREVIEW_IDS.iter().all(|id| custom.contains(*id)) {
+        return build_with(app, library, None);
+    }
+    let (weak, library) = (app.as_weak(), library.clone());
+    crate::previews::render(app, page1_wave, move |result| {
+        let Some(app) = weak.upgrade() else { return };
+        match result {
+            Ok(r) => build_with(&app, &library, Some(r)),
+            Err(e) => dialogs::message(&app, DialogIcon::Error, "Build Error", &e),
+        }
+    });
+}
+
+fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::previews::Rendered>) {
     let c = app.global::<Creator>();
     let input = STATE.with(|s| {
         let st = s.borrow();
@@ -787,6 +842,14 @@ fn build(app: &AppWindow, library: &SharedLibrary) {
             use_global_font_color: st.use_global,
             ..Default::default()
         };
+        if let Some(r) = &rendered {
+            for id in crate::previews::PREVIEW_IDS {
+                if !st.custom_previews.contains(id) {
+                    let src = if id == "preview_lockscreen.png" { &r.lock } else { &r.home };
+                    input.sources.insert(id.to_string(), src.to_string_lossy().into_owned());
+                }
+            }
+        }
         input.page_waves.insert(1, st.page1_wave.to_string());
         for (i, p) in st.pages.iter().enumerate() {
             let n = i as u32 + 2;
@@ -822,6 +885,12 @@ fn build(app: &AppWindow, library: &SharedLibrary) {
                         st.dirty = false;
                         st.editing = Some(dest.clone());
                         st.thumbs.clear();
+                        crate::previews::record(&dest, &st.custom_previews);
+                        for id in crate::previews::PREVIEW_IDS {
+                            if !st.custom_previews.contains(id) {
+                                st.auto_existing.insert(id.to_string(), dest.join(id).to_string_lossy().into_owned());
+                            }
+                        }
                     });
                     crate::library_actions::with_state(|lib| {
                         rescan(&app, lib);
@@ -1037,7 +1106,14 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
     c.on_browse(move |id| {
         let app = a.unwrap();
         if let Some(p) = pick_image(&format!("Select {id}")) {
-            STATE.with(|s| s.borrow_mut().sources.insert(id.to_string(), p));
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                // A preview the user picks is theirs: it is kept, not remade.
+                if crate::previews::is_preview(&id) {
+                    st.custom_previews.insert(id.to_string());
+                }
+                st.sources.insert(id.to_string(), p);
+            });
             show_in_simulator(&app.global::<Creator>(), &id);
             mark_dirty(&app);
             refresh(&app);
@@ -1046,7 +1122,12 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
     let a = app.as_weak();
     c.on_clear(move |id| {
         let app = a.unwrap();
-        STATE.with(|s| s.borrow_mut().sources.remove(id.as_str()));
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.sources.remove(id.as_str());
+            // Clearing a preview hands it back to the simulator.
+            st.custom_previews.remove(id.as_str());
+        });
         mark_dirty(&app);
         refresh(&app);
     });
