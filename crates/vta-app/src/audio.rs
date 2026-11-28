@@ -572,12 +572,14 @@ pub fn play_sim_sound(name: &str) {
     static SWIPE: &[u8] = include_bytes!("../../../Assets/Sounds/sim/swipe.wav");
     static PEEL: &[u8] = include_bytes!("../../../Assets/Sounds/sim/peel.wav");
     static OPEN: &[u8] = include_bytes!("../../../Assets/Sounds/sim/open.wav");
+    static NOTIFY: &[u8] = include_bytes!("../../../Assets/Sounds/sim/notify.wav");
     let wav = match name {
         "tap" => TAP,
         "back" => BACK,
         "swipe" => SWIPE,
         "peel" => PEEL,
         "open" => OPEN,
+        "notify" => NOTIFY,
         _ => return,
     };
     let Some(track) = parse_wav16(wav) else { return };
@@ -607,6 +609,7 @@ mod tests {
     const BACK_FNV: u64 = 0x28be_2a40_e3b8_9681;
     const SWIPE_FNV: u64 = 0xa87a_e91d_8c74_d444;
     const PEEL_FNV: u64 = 0x0e86_41b0_e03d_17e2;
+    const NOTIFY_FNV: u64 = 0xd411_e705_0220_d317;
     const OPEN_FNV: u64 = 0x222b_23b2_cb81_8f6f;
 
     #[test]
@@ -614,12 +617,13 @@ mod tests {
         fn fnv(b: &[u8]) -> u64 {
             b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x0100_0000_01b3))
         }
-        let files: [(&str, &[u8], u64); 5] = [
+        let files: [(&str, &[u8], u64); 6] = [
             ("tap.wav", include_bytes!("../../../Assets/Sounds/sim/tap.wav"), TAP_FNV),
             ("back.wav", include_bytes!("../../../Assets/Sounds/sim/back.wav"), BACK_FNV),
             ("swipe.wav", include_bytes!("../../../Assets/Sounds/sim/swipe.wav"), SWIPE_FNV),
             ("peel.wav", include_bytes!("../../../Assets/Sounds/sim/peel.wav"), PEEL_FNV),
             ("open.wav", include_bytes!("../../../Assets/Sounds/sim/open.wav"), OPEN_FNV),
+            ("notify.wav", include_bytes!("../../../Assets/Sounds/sim/notify.wav"), NOTIFY_FNV),
         ];
         for (name, bytes, want) in files {
             assert_eq!(fnv(bytes), want, "{name} changed: the simulator sounds are final");
