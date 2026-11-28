@@ -625,7 +625,10 @@ fn sync_sim_bgm(app: &AppWindow) {
     let c = app.global::<Creator>();
     // The theme's BGM, or the simulator's default music when it has none.
     let bgm = STATE.with(|s| s.borrow().bgm.clone());
-    let bgm = if bgm.is_empty() { default_bgm_path() } else { bgm };
+    // No theme BGM: the user's chosen simulator music (Settings), else the built-in piece.
+    let own = app.global::<crate::SettingsState>().get_sim_music_path().trim().to_string();
+    let fallback = if !own.is_empty() && Path::new(&own).is_file() { own } else { default_bgm_path() };
+    let bgm = if bgm.is_empty() { fallback } else { bgm };
     let is_at9 = Path::new(&bgm).extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"));
     // The loop start only matters when the BGM still has to be encoded; wait
     // until it has been stable briefly so typing a number doesn't re-encode

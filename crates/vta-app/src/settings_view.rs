@@ -55,6 +55,7 @@ pub fn load(app: &AppWindow, ctx: &SettingsCtx) {
         ctx.dirs.load_path(&s.str_or("extras_library_path", ""), &ctx.dirs.default_extras_path()).to_string_lossy().as_ref().into(),
     );
     st.set_auto_update_check(s.flag("auto_update_check", true));
+    st.set_sim_music_path(s.str_or("sim_music_path", "").into());
     st.set_vita_ip(s.str_or("vita_ip", "").into());
     let port = match s.values.get("vita_port") {
         Some(serde_json::Value::Number(n)) => n.to_string(),
@@ -103,6 +104,7 @@ fn save(app: &AppWindow, ctx: &SettingsCtx) -> Result<(), String> {
         s.set("default_author", st.get_default_author().to_string());
         s.set("theme_library_path", ctx.dirs.store_path(&theme_path));
         s.set("extras_library_path", ctx.dirs.store_path(&extras_path));
+        s.set("sim_music_path", st.get_sim_music_path().trim().to_string());
         s.set("vita_ip", st.get_vita_ip().to_string());
         s.set("vita_port", st.get_vita_port().to_string());
         s.set("auto_update_check", st.get_auto_update_check());
@@ -161,6 +163,16 @@ pub fn wire(app: &AppWindow, ctx: Rc<SettingsCtx>) {
         let st = app.global::<SettingsState>();
         if let Some(p) = pick_folder("Select Extras Library Folder", &st.get_extras_library_path()) {
             st.set_extras_library_path(p.into());
+        }
+    });
+    let a = app.as_weak();
+    st.on_browse_sim_music(move || {
+        let app = a.unwrap();
+        let st = app.global::<SettingsState>();
+        let mut exts: Vec<&str> = vta_core::build::ENCODABLE_AUDIO_EXTS.iter().map(|e| e.trim_start_matches('.')).collect();
+        exts.push("at9");
+        if let Some(p) = rfd::FileDialog::new().set_title("Select Simulator Music").add_filter("Audio", &exts).pick_file() {
+            st.set_sim_music_path(p.to_string_lossy().as_ref().into());
         }
     });
     let a = app.as_weak();
