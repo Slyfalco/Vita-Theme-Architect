@@ -561,7 +561,10 @@ def main():
             if name != "chorus":
                 continue
             for b in range(length):
-                row = RECIPES["chorus_silences_by_bar"][b % 16]
+                # Fixed points (the most common in the stock loop's chorus): a
+                # short cut just after beat 1 every bar, and a shorter one
+                # around beat 3 every other bar.
+                row = "########__######" + ("####_###########" if b % 2 else "################")
                 for k, ch in enumerate(row):
                     if ch != "_":
                         continue
