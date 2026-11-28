@@ -5,6 +5,7 @@
 slint::include_modules!();
 
 mod app_theme;
+mod previews;
 mod audio;
 mod bgm_view;
 mod community_view;
