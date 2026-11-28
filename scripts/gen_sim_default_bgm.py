@@ -168,12 +168,30 @@ VERSE_BELLS = [
     [(0, 78, 2), (2, 76, 2), (4, 71, 4), (10, 74, 1), (11, 76, 1), (12, 78, 4)],
     [(0, 81, 1), (1, 83, 1), (2, 86, 2), (6, 83, 2), (8, 78, 4), (12, 74, 4)],
 ]
+# The chorus hook: a syncopated four-note figure that keeps coming back, with a
+# different ending each time (original).
+_HOOK = [(0, 74, 0.5), (0.75, 78, 0.5), (1.5, 81, 0.5), (2, 83, 1.5), (4, 81, 0.5), (4.75, 78, 0.5), (5.5, 76, 0.5), (6, 78, 2),
+         (8, 74, 0.5), (8.75, 78, 0.5), (9.5, 81, 0.5)]
 CHORUS_TUNE = [
-    [(0, 74, 1), (1, 76, 1), (2, 78, 2), (4, 81, 3), (7, 78, 1), (8, 76, 2), (10, 74, 2), (12, 76, 4)],
-    [(0, 78, 1), (1, 81, 1), (2, 83, 2), (4, 81, 2), (6, 78, 2), (8, 83, 3), (11, 81, 1), (12, 78, 4)],
-    [(0, 74, 1), (1, 76, 1), (2, 78, 2), (4, 81, 3), (7, 83, 1), (8, 86, 2), (10, 83, 2), (12, 81, 4)],
-    [(0, 83, 1), (1, 81, 1), (2, 78, 2), (4, 76, 2), (6, 78, 2), (8, 74, 6), (14, 76, 1), (15, 78, 1)],
-]
+    _HOOK + [(10, 86, 1.5), (12, 83, 1), (13, 81, 1), (14, 78, 2)],
+    _HOOK + [(10, 83, 1), (11, 81, 1), (12, 76, 4)],
+    _HOOK + [(10, 86, 1.5), (12, 88, 1), (13, 86, 1), (14, 83, 2)],
+    _HOOK + [(10, 86, 1), (11, 88, 1), (12, 86, 4)],]
+
+
+def swing_pan(bar, slot):
+    """The chorus speaker swing (0 = left, 1 = right), per 1/16 slot over two
+    bars: centre, then left, then right, then back to the centre."""
+    s = (bar % 2) * 16 + slot
+    if s < 6:
+        return 0.5
+    if s < 12:
+        return 0.05 if s < 8 else 0.2
+    if s < 20:
+        return 0.95
+    if s < 24:
+        return 0.8
+    return 0.5
 
 
 def render_once(L, R, offset):
@@ -183,7 +201,7 @@ def render_once(L, R, offset):
 
     for name, first, length in SECTIONS:
         t0 = offset + first * BAR
-        loud = {"intro": 0.8, "verse": 0.85, "verse2": 1.0, "chorus": 1.15, "turn": 0.7}[name]
+        loud = {"intro": 0.75, "verse": 0.8, "verse2": 0.95, "chorus": 1.35, "turn": 0.35}[name]
         prog = CHORUS if name == "chorus" else VERSE
         for b in range(length):
             bar_t = t0 + b * BAR
@@ -197,7 +215,7 @@ def render_once(L, R, offset):
                 dur = (2 if name not in ("intro", "turn") else length) * BAR + 1.2
                 for i, n in enumerate(notes):
                     up = 12 if name == "chorus" and i >= len(notes) - 2 else 0
-                    for side, det in ((0.15, -0.0025), (0.85, 0.0025)):
+                    for side, det in ((0.0, -0.004), (1.0, 0.004)):
                         stereo(bar_t, pad_voice(midi(n + up), dur, det * (1 + 0.15 * i)), side, 0.075 * loud)
             # Bass: verse only (the chorus floats without it, as the reference does).
             if name in ("intro", "verse", "verse2", "turn") and b % 2 == 0:
@@ -211,7 +229,8 @@ def render_once(L, R, offset):
                 for e in range(8):
                     n = tones[pattern[e] % len(tones)]
                     vel = (1.0 if e % 2 == 0 else 0.7) * (0.9 + 0.1 * math.sin(b + e))
-                    stereo(bar_t + e * BEAT / 2, pluck(midi(n)), 0.35 + 0.3 * (e % 2), 0.05 * vel * loud)
+                    pan = swing_pan(b, e * 2) if name == "chorus" else (0.1 if e % 2 else 0.9)
+                    stereo(bar_t + e * BEAT / 2, pluck(midi(n)), pan, 0.085 * vel * loud)
         # The "tech" layer, bar by bar.
         for b in range(length):
             bar_t = t0 + b * BAR
@@ -221,13 +240,30 @@ def render_once(L, R, offset):
                 # A fast, quiet 16th-note shimmer high up, and a tick on each beat.
                 for st in range(16):
                     n = notes[(st * 3) % len(notes)] + 12
-                    stereo(bar_t + st * BEAT / 4, pluck(midi(n), 0.12), 0.2 + 0.6 * (st % 2), 0.018 * loud)
+                    stereo(bar_t + st * BEAT / 4, pluck(midi(n), 0.12), 0.0 if st % 2 else 1.0, 0.04 * loud)
                 for beat in range(4):
                     stereo(bar_t + beat * BEAT, tick(), 0.5 + 0.3 * (1 if beat % 2 else -1), 0.05 * loud)
+            if name == "chorus" and b in (3, 11, 13):
+                # A big low hit on these chorus bars.
+                stereo(bar_t, thump(0.7), 0.5, 0.35 * loud)
+                stereo(bar_t, bass(midi(prog[idx][1]), 0.85 * BAR), 0.5, 0.2 * loud)
+            if name == "verse2" and b % 2 == 1:
+                # Short hard-panned fills at the ends of some bars.
+                fill_side, fill_at = (0.0, 11) if b % 4 == 1 else (1.0, 6)
+                for k2, st in enumerate(range(fill_at, fill_at + 4)):
+                    stereo(bar_t + st * BEAT / 4, bell(midi(notes[-1 - (k2 % 3)] + 12), BEAT / 2), fill_side, 0.16 * loud)
             if name == "chorus":
                 # Soft sub thumps on beats 1 and 3, a chirp every two bars.
                 for beat in (0, 2):
                     stereo(bar_t + beat * BEAT, thump(), 0.5, 0.28 * loud)
+                # Call and response across the speakers: a bright answer figure
+                # hard left, then hard right, every two bars.
+                if b % 2 == 0:
+                    for st, n, side in ((6, notes[-1] + 12, 0.0), (7, notes[-2] + 12, 0.0), (12, notes[-1] + 12, 1.0), (13, notes[-3] + 12, 1.0)):
+                        stereo(bar_t + st * BEAT / 4, bell(midi(n), BEAT / 2), side, 0.06 * loud)
+                else:
+                    for st, n, side in ((0, notes[-2] + 12, 1.0), (2, notes[-1] + 12, 1.0)):
+                        stereo(bar_t + st * BEAT / 4, bell(midi(n), BEAT / 2), side, 0.05 * loud)
                 if b % 2 == 1:
                     up = midi(notes[-1])
                     stereo(bar_t + 3.5 * BEAT, blip(up, up * 2), 0.7, 0.05 * loud)
@@ -241,8 +277,8 @@ def render_once(L, R, offset):
                 base = t0 + ph * 4 * BAR
                 for beat, note, beats in tunes[ph % 4]:
                     if name == "chorus":
-                        stereo(base + beat * BEAT, lead(midi(note - 12), beats * BEAT * 0.95), 0.5, 0.075 * loud)
-                        stereo(base + beat * BEAT, bell(midi(note), beats * BEAT), 0.6, 0.025 * loud)
+                        stereo(base + beat * BEAT, lead(midi(note - 12), beats * BEAT * 0.95), 0.5, 0.085 * loud)
+                        stereo(base + beat * BEAT, bell(midi(note), beats * BEAT), 0.5, 0.04 * loud)
                     else:
                         stereo(base + beat * BEAT, bell(midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.09 * loud)
 
@@ -282,7 +318,7 @@ def main():
     R3 = R2 * 0.8 + 0.4 * reverb(R2)
     # The chorus stutters: the whole sound cuts out on a rhythmic pattern.
     gate = np.ones(len(L3))
-    patterns = [[1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0]]
+    patterns = [[1] * 16, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0]]
     ramp = int(0.003 * SR)
     for pass_ in range(2):
         for name, first, length in SECTIONS:
@@ -300,6 +336,40 @@ def main():
                     gate[j:k] = np.minimum(gate[j:k], np.linspace(0, 1, k - j))
     L3 *= gate
     R3 *= gate
+    # The speaker play, bar by bar (1/16 slots): in each chorus bar the sound
+    # starts centred, swings hard left, then hard right, staying right into the
+    # start of the next bar (some bars add a left phrase); the last bar sits on
+    # the right and the final one fades there, back into the intro.
+    gl = np.ones(len(L3))
+    gr = np.ones(len(L3))
+    side = 10 ** (-14 / 20)
+    def span(t0, t1, l, r):
+        i, j = int(t0 * SR), int(t1 * SR)
+        gl[i:j] = l
+        gr[i:j] = r
+    for pass_ in range(2):
+        base = pass_ * LOOP
+        for name, first, length in SECTIONS:
+            if name != "chorus":
+                continue
+            for b in range(length):
+                t = base + (first + b) * BAR
+                q = BAR / 16
+                if b % 2 == 0:
+                    span(t + 5 * q, t + 11 * q, 1.0, side)
+                    span(t + 11 * q, t + 16 * q, side, 1.0)
+                else:
+                    span(t, t + 3 * q, side, 1.0)
+                    if (b // 2) % 2 == 1:
+                        span(t + 5 * q, t + 10 * q, 1.0, side)
+        span(base + 65 * BAR, base + 67 * BAR, side, 1.0)
+    # Smooth the switches (a few ms) so they never click.
+    k = int(0.006 * SR)
+    ker = np.ones(k) / k
+    gl = np.convolve(gl, ker, "same")
+    gr = np.convolve(gr, ker, "same")
+    L3 *= gl
+    R3 *= gr
     # Warmth: keep it mostly below ~2.5 kHz, like the reference mood.
     L3 = lowpass(L3, 3600)
     R3 = lowpass(R3, 3600)
