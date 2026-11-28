@@ -983,8 +983,8 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
     }
     // Folder (measured from a console recording): a clear glass bubble - see-
     // through in the middle, a bright rim and a soft highlight at the top - with
-    // its apps as small glossy bubbles in a row across the middle, the outer
-    // ones running past the rim and cut off by it.
+    // its apps as small glossy bubbles laid out like the open folder (rows of
+    // three), the outer ones running past the rim and cut off by it.
     property <length> mini: round(self.width * 0.27 / 1phx) * 1phx;
     property <length> step: round(self.width * 0.31 / 1phx) * 1phx;
     if root.b.kind == 1: Rectangle {
@@ -998,8 +998,10 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
             source: m;
             width: root.mini;
             height: root.mini;
-            x: parent.width / 2 + (j - (root.b.minis.length - 1) / 2) * root.step - root.mini / 2;
-            y: parent.height * 0.55 - root.mini / 2;
+            // The open folder's layout in miniature: rows of three (left,
+            // centre, right), the first row above the middle, the next below.
+            x: parent.width / 2 + (mod(j, 3) - 1) * root.step - root.mini / 2;
+            y: parent.height * (0.5 + (j < 3 ? -0.197 : 0.054)) - root.mini / 2;
             image-fit: contain;
         }
         // The highlight across the top of the glass.
