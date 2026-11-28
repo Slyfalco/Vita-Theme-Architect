@@ -611,18 +611,11 @@ fn tick_clock(c: &Creator) {
 ///   loops the whole song; when the loop start is changed (and has stopped
 ///   changing for a moment) it is re-encoded with the new loop and restarts.
 /// The simulator's own home-screen music (an original piece, see
-/// scripts/gen_sim_default_bgm.py), for themes without BGM. Never built into a theme.
-fn default_bgm_path() -> String {
-    static BGM: &[u8] = include_bytes!("../../../Assets/Sounds/sim/default_bgm.at9");
-    // Named by a fingerprint of the content: a new build's music never reuses an
-    // older copy left in the temp folder (every version encodes to the same size).
-    let h = BGM.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
-    let path = std::env::temp_dir().join(format!("vta-sim-default-bgm-{h:016x}.at9"));
-    if !path.is_file() {
-        let _ = std::fs::write(&path, BGM);
-    }
-    path.to_string_lossy().into_owned()
-}
+/// scripts/gen_sim_default_bgm.py), for themes without BGM: AT9 built into the
+/// app and played straight from memory. Never built into a theme.
+static DEFAULT_BGM: &[u8] = include_bytes!("../../../Assets/Sounds/sim/default_bgm.at9");
+/// Stands for the built-in music in the simulator's BGM key.
+const DEFAULT_BGM_KEY: &str = "<built-in>";
 
 fn sync_sim_bgm(app: &AppWindow) {
     let c = app.global::<Creator>();
@@ -630,9 +623,9 @@ fn sync_sim_bgm(app: &AppWindow) {
     let bgm = STATE.with(|s| s.borrow().bgm.clone());
     // No theme BGM: the user's chosen simulator music (Settings), else the built-in piece.
     let own = app.global::<crate::SettingsState>().get_sim_music_path().trim().to_string();
-    let fallback = if !own.is_empty() && Path::new(&own).is_file() { own } else { default_bgm_path() };
+    let fallback = if !own.is_empty() && Path::new(&own).is_file() { own } else { DEFAULT_BGM_KEY.to_string() };
     let bgm = if bgm.is_empty() { fallback } else { bgm };
-    let is_at9 = Path::new(&bgm).extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"));
+    let is_at9 = bgm == DEFAULT_BGM_KEY || Path::new(&bgm).extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"));
     // The loop start only matters when the BGM still has to be encoded; wait
     // until it has been stable briefly so typing a number doesn't re-encode
     // on every keystroke.
@@ -665,7 +658,8 @@ fn sync_sim_bgm(app: &AppWindow) {
     let weak = app.as_weak();
     std::thread::spawn(move || {
         let src = std::path::PathBuf::from(&bgm);
-        let is_at9 = src.extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"));
+        let builtin = bgm == DEFAULT_BGM_KEY;
+        let is_at9 = builtin || src.extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"));
         let path = if is_at9 {
             Ok(src)
         } else {
@@ -680,7 +674,9 @@ fn sync_sim_bgm(app: &AppWindow) {
             }
         };
         let temp = if is_at9 { None } else { path.as_ref().ok().cloned() };
-        let track = path.and_then(|p| crate::audio::decode_file(&p));
+        // AT9 plays as it is (the built-in music straight from memory); only other
+        // formats are encoded to a temporary AT9 first, to hear its looping.
+        let track = if builtin { crate::audio::decode_bytes(DEFAULT_BGM.to_vec()) } else { path.and_then(|p| crate::audio::decode_file(&p)) };
         let _ = slint::invoke_from_event_loop(move || {
             let Some(_app) = weak.upgrade() else { return };
             SIM_BGM.with(|s| {

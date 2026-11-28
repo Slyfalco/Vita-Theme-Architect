@@ -122,6 +122,11 @@ fn trim_khz(rate: u32) -> String {
 /// via [`Track::compute_waveform`].
 pub fn decode_file(path: &Path) -> Result<Track, String> {
     let buf = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    decode_bytes(buf)
+}
+
+/// An AT9 track held in memory (e.g. built into the app), played directly.
+pub fn decode_bytes(buf: Vec<u8>) -> Result<Track, String> {
     let container = at9codec::parse(&buf).map_err(|e| format!("Not a valid AT9 file: {e}"))?;
     let loop_region = container.loop_info.as_ref().and_then(|l| if l.is_whole { None } else { Some((l.start as u64, l.end as u64)) });
     Ok(Track {
