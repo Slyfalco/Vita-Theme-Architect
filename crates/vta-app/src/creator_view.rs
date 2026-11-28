@@ -413,9 +413,11 @@ fn default_icon(id: &str) -> Option<Image> {
     macro_rules! defaults {
         ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../../Assets/SimIcons/", $name)) as &[u8])),*] };
     }
-    const DEFAULTS: [(&str, &[u8]); 9] = defaults!(
+    const DEFAULTS: [(&str, &[u8]); 17] = defaults!(
         "icon_video.png", "icon_music.png", "icon_photos.png", "icon_email.png", "icon_calendar.png",
-        "icon_cma.png", "icon_near.png", "icon_ps3link.png", "icon_settings.png"
+        "icon_cma.png", "icon_near.png", "icon_ps3link.png", "icon_settings.png", "icon_web.png",
+        "icon_trophy.png", "icon_friend.png", "icon_message.png", "icon_party.png", "icon_ps4link.png",
+        "icon_parental.png", "icon_power.png"
     );
     thread_local! {
         static CACHE: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
