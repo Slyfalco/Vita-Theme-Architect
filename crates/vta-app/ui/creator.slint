@@ -1062,7 +1062,7 @@ component VitaStage inherits Rectangle {
         if self.notifications > 0 {
             self.had-notice = true;
         }
-        if self.notifications > self.seen-notifications && !self.locked {
+        if self.notifications > self.seen-notifications {
             self.pop-at = self.t;
         }
         self.seen-notifications = self.notifications;
@@ -1217,6 +1217,12 @@ component VitaStage inherits Rectangle {
             self.away-at = -1;
         } else {
             self.intro-at = self.t;
+        }
+    }
+    // A banner that arrived on the lock screen is gone once unlocked.
+    changed unlocking => {
+        if self.unlocking && self.pop-at > -100000 {
+            self.pop-at = -100000;
         }
     }
     changed unlock-request => {
@@ -1898,49 +1904,6 @@ component VitaStage inherits Rectangle {
             font-size: parent.fs;
         }
     }
-    // ---- the notification banner, on top of everything but the lock screen
-    // (measured from a console screenshot): a
-    // light, slightly see-through panel under the info bar on the right, with
-    // the app's bubble and two lines of grey text; it slides in, stays ~3.5 s
-    // and slides away.
-    property <float> pop-k: root.t - root.pop-at;
-    property <float> pop-in: clamp(root.pop-k / 220, 0, 1) * (1 - clamp((root.pop-k - 3500) / 260, 0, 1));
-    if root.pop-in > 0.001: Rectangle {
-        x: root.width * 535 / 960;
-        // Slides on the home screen; over a LiveArea it fades in and out in place.
-        y: root.height * 36 / 544 - (root.la-index >= 0 && !root.la-home ? 0 : (1 - root.pop-in) * root.height * 70 / 544);
-        width: root.width * 409 / 960;
-        height: root.height * 56 / 544;
-        border-radius: self.height * 0.22;
-        background: @linear-gradient(180deg, #e4e4e2e6 0%, #d3d2d2e0 100%);
-        border-width: max(1px, root.height / 544);
-        border-color: #f4f4f2c0;
-        opacity: root.pop-in;
-        drop-shadow-blur: root.height * 4 / 544;
-        drop-shadow-color: #00000040;
-        Image {
-            x: root.width * 10 / 960;
-            y: (parent.height - self.height) / 2;
-            width: root.height * 42 / 544;
-            height: self.width;
-            source: root.friend-icon;
-            image-fit: contain;
-        }
-        Text {
-            x: root.width * 58 / 960;
-            y: parent.height * 0.1;
-            text: "Friends";
-            color: #858585;
-            font-size: root.height * 22 / 544;
-        }
-        Text {
-            x: root.width * 58 / 960;
-            y: parent.height * 0.54;
-            text: "You have Friend requests.";
-            color: #8c8c8c;
-            font-size: root.height * 17 / 544;
-        }
-    }
     // ---- lock screen
     if root.locked: Rectangle {
         width: root.width;
@@ -1998,9 +1961,13 @@ component VitaStage inherits Rectangle {
             width: root.width * 0.726;
             height: root.height * 0.14;
             border-radius: root.height * 0.022;
-            background: root.notify-bg;   // exactly as given (alpha included)
+            // A theme's colours exactly as given; the stock defaults (white box,
+            // grey border) are drawn as the console does: a dark see-through box
+            // with a faint light edge (measured from a stock lock screen).
+            property <bool> stock: root.notify-bg == #ffffff && root.notify-border == #cccccc;
+            background: self.stock ? #ffffff2e : root.notify-bg;
             border-width: max(1px, root.height / 272);
-            border-color: root.notify-border;
+            border-color: self.stock ? #ffffff40 : root.notify-border;
             opacity: parent.clock-fade;
             SimAvatar {
                 x: root.width * 0.028;
@@ -2137,6 +2104,49 @@ component VitaStage inherits Rectangle {
             clock: root.clock;
             ampm: root.ampm;
             home: false;
+        }
+    }
+    // ---- the notification banner, on top of everything, the lock screen too
+    // (measured from a console screenshot): a
+    // light, slightly see-through panel under the info bar on the right, with
+    // the app's bubble and two lines of grey text; it slides in, stays ~3.5 s
+    // and slides away.
+    property <float> pop-k: root.t - root.pop-at;
+    property <float> pop-in: clamp(root.pop-k / 220, 0, 1) * (1 - clamp((root.pop-k - 3500) / 260, 0, 1));
+    if root.pop-in > 0.001: Rectangle {
+        x: root.width * 535 / 960;
+        // Slides on the home screen; on the lock screen and over a LiveArea it fades in and out in place.
+        y: root.height * 36 / 544 - (root.locked || (root.la-index >= 0 && !root.la-home) ? 0 : (1 - root.pop-in) * root.height * 70 / 544);
+        width: root.width * 409 / 960;
+        height: root.height * 56 / 544;
+        border-radius: self.height * 0.22;
+        background: @linear-gradient(180deg, #e4e4e2e6 0%, #d3d2d2e0 100%);
+        border-width: max(1px, root.height / 544);
+        border-color: #f4f4f2c0;
+        opacity: root.pop-in;
+        drop-shadow-blur: root.height * 4 / 544;
+        drop-shadow-color: #00000040;
+        Image {
+            x: root.width * 10 / 960;
+            y: (parent.height - self.height) / 2;
+            width: root.height * 42 / 544;
+            height: self.width;
+            source: root.friend-icon;
+            image-fit: contain;
+        }
+        Text {
+            x: root.width * 58 / 960;
+            y: parent.height * 0.1;
+            text: "Friends";
+            color: #858585;
+            font-size: root.height * 22 / 544;
+        }
+        Text {
+            x: root.width * 58 / 960;
+            y: parent.height * 0.54;
+            text: "You have Friend requests.";
+            color: #8c8c8c;
+            font-size: root.height * 17 / 544;
         }
     }
     // The whole unlock sequence takes ~1 s; then the home screen comes in.
