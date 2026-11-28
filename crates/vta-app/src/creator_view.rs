@@ -407,7 +407,35 @@ const SIM_MIN_PAGES: usize = 2;
 
 /// Feed the Vita simulator: wallpapers, bubbles, label/bar/date colours and the
 /// lock-screen + indicator images, all from the theme being edited.
+/// The console's default icon look for an app (original stand-ins, see
+/// scripts/gen_sim_default_icons.py), shown for icons a theme leaves unset.
+fn default_icon(id: &str) -> Option<Image> {
+    macro_rules! defaults {
+        ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../../Assets/SimIcons/", $name)) as &[u8])),*] };
+    }
+    const DEFAULTS: [(&str, &[u8]); 9] = defaults!(
+        "icon_video.png", "icon_music.png", "icon_photos.png", "icon_email.png", "icon_calendar.png",
+        "icon_cma.png", "icon_near.png", "icon_ps3link.png", "icon_settings.png"
+    );
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    }
+    let bytes = DEFAULTS.iter().find(|(n, _)| *n == id)?.1;
+    Some(CACHE.with(|c| c.borrow_mut().entry(id.to_string()).or_insert_with(|| image_from_png(bytes)).clone()))
+}
+
 fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
+    // Icons the theme leaves unset show the console's default look (as a Vita
+    // does), where there is a stand-in for it; otherwise the template.
+    let icons: HashMap<String, Image> = icons
+        .iter()
+        .map(|(id, img)| {
+            let unset = st.sources.get(id).is_none_or(|p| p.is_empty());
+            let img = if unset { default_icon(id).unwrap_or_else(|| img.clone()) } else { img.clone() };
+            (id.clone(), img)
+        })
+        .collect();
+    let icons = &icons;
     // The bubbles are drawn as the console draws them: wrapped round a glossy
     // sphere (only in the simulator; the built theme keeps the flat icons).
     let spheres: HashMap<&str, Image> = SIM_HOME
