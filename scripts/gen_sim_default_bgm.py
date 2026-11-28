@@ -705,7 +705,7 @@ def main():
     st = np.stack([L3[a:b], R3[a:b]], axis=1)
     # Loudness: about -35 dBFS RMS as mono (a quiet home-screen bed).
     rms = np.sqrt(np.mean(st ** 2))
-    st *= 10 ** (-32.5 / 20) / max(rms, 1e-9)
+    st *= 10 ** (-33.8 / 20) / max(rms, 1e-9)
     st = np.clip(st, -0.98, 0.98)
     with wave.open(out, "wb") as w:
         w.setnchannels(2)
