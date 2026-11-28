@@ -219,6 +219,10 @@ export component NavRail inherits Rectangle {
 
 export component Breadcrumb inherits Rectangle {
     in property <string> current;
+    // A page shown inside another (AI Icons inside the Theme Creator): its parent,
+    // clickable to go back.
+    in property <string> parent-page;
+    callback parent-clicked();
     height: Density.compact ? 56px : 72px;
     HorizontalLayout {
         padding-left: 28px;
@@ -231,6 +235,21 @@ export component Breadcrumb inherits Rectangle {
             vertical-alignment: center;
         }
         Icon {
+            source: Icons.chevron-right;
+            size: 16px;
+            tint: Palette.text-lo;
+        }
+        if root.parent-page != "": Text {
+            text: root.parent-page;
+            color: parent-touch.has-hover ? Palette.text-hi : Palette.text-mid;
+            font-size: Type.body-md;
+            vertical-alignment: center;
+            parent-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.parent-clicked(); }
+            }
+        }
+        if root.parent-page != "": Icon {
             source: Icons.chevron-right;
             size: 16px;
             tint: Palette.text-lo;
