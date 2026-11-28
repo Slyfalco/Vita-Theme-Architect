@@ -300,8 +300,11 @@ fn safe_name(title: &str) -> String {
 fn download(app: &AppWindow, url: String, label: String, name: String, done: impl FnOnce(&AppWindow, PathBuf) + Send + 'static) {
     let cancel = dialogs::progress_start(app, &label, true);
     let weak = app.as_weak();
+    let busy = crate::tasks::begin(label.trim_end_matches('.').to_string());
     std::thread::spawn(move || {
-        let dest = std::env::temp_dir().join(format!("{name}.download"));
+        let _busy = busy;
+        // (a file left by a run that was killed is cleaned up at the next start)
+        let dest = std::env::temp_dir().join(format!("{}{name}.download", crate::tasks::DOWNLOAD_PREFIX));
         let result = (|| -> Result<Option<PathBuf>, String> {
             let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(600))).build().into();
             let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;

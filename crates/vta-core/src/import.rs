@@ -64,24 +64,40 @@ fn title_of(dir: &Path) -> String {
         .unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
+/// Copy a theme folder into a new library folder: into a working folder first,
+/// added to the library only once complete (see `txn`).
+fn add_copy(library: &Path, src: &Path) -> Result<PathBuf, String> {
+    let work = crate::txn::new_dir(library).map_err(|e| e.to_string())?;
+    if let Err(e) = copy_dir(src, &work) {
+        crate::txn::discard(&work);
+        return Err(e.to_string());
+    }
+    crate::txn::commit_new(library, &work).inspect_err(|_| crate::txn::discard(&work))
+}
+
 /// v2 `import_zip_from_path`: extract into a new library folder, then validate
-/// (removing it again if invalid).
+/// (removing it again if invalid). Extracted into a working folder, so an
+/// interrupted import never leaves a half theme in the library.
 pub fn import_zip(library: &Path, zip: &Path) -> ImportResult {
-    let target = unique_theme_path(library);
-    if let Err(e) = extract_zip(zip, &target) {
-        let _ = std::fs::remove_dir_all(&target);
-        return Err(("Import Error".into(), format!("Failed to import zip: {e}")));
+    let work = crate::txn::new_dir(library).map_err(|e| ("Import Error".to_string(), format!("Failed to import zip: {e}")))?;
+    let fail = |e: (String, String)| -> ImportResult {
+        crate::txn::discard(&work);
+        Err(e)
+    };
+    if let Err(e) = extract_zip(zip, &work) {
+        return fail(("Import Error".into(), format!("Failed to import zip: {e}")));
     }
-    if !target.join("theme.xml").exists() {
-        let _ = std::fs::remove_dir_all(&target);
-        return Err(("Import Error".into(), "Theme is missing theme.xml.".into()));
+    if !work.join("theme.xml").exists() {
+        return fail(("Import Error".into(), "Theme is missing theme.xml.".into()));
     }
-    let data = parse_theme_xml(&target.join("theme.xml"));
-    if let Some(p) = find_theme_problem(&target, &data) {
-        let _ = std::fs::remove_dir_all(&target);
-        return Err((p.title, p.message));
+    let data = parse_theme_xml(&work.join("theme.xml"));
+    if let Some(p) = find_theme_problem(&work, &data) {
+        return fail((p.title, p.message));
     }
-    Ok(title_of(&target))
+    match crate::txn::commit_new(library, &work) {
+        Ok(target) => Ok(title_of(&target)),
+        Err(e) => fail(("Import Error".into(), e)),
+    }
 }
 
 /// v2 `import_folder`: validate in place, then copy into a new library folder.
@@ -93,8 +109,7 @@ pub fn import_folder(library: &Path, src: &Path) -> ImportResult {
     if let Some(p) = find_theme_problem(src, &data) {
         return Err((p.title, p.message));
     }
-    let target = unique_theme_path(library);
-    copy_dir(src, &target).map_err(|e| ("Import Error".to_string(), format!("Failed to copy folder: {e}")))?;
+    let target = add_copy(library, src).map_err(|e| ("Import Error".to_string(), format!("Failed to copy folder: {e}")))?;
     Ok(title_of(&target))
 }
 
@@ -219,8 +234,8 @@ pub fn bulk_import(
             report.errors.push(format!("{label}: {}", p.message));
             continue;
         }
-        match copy_dir(dir, &unique_theme_path(library)) {
-            Ok(()) => report.imported.push(data.title.clone().unwrap_or_else(|| label.clone())),
+        match add_copy(library, dir) {
+            Ok(_) => report.imported.push(data.title.clone().unwrap_or_else(|| label.clone())),
             Err(e) => report.errors.push(format!("{label}: {e}")),
         }
     }

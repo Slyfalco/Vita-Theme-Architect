@@ -11,6 +11,7 @@ pub mod migrations;
 pub mod paths;
 pub mod settings;
 pub mod theme;
+pub mod txn;
 pub mod updater;
 pub mod validation;
 pub mod vita;

@@ -1018,22 +1018,41 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
         return dialogs::message(app, DialogIcon::Warning, "Validation Error", &errors.join("\n\n"));
     }
     let editing = STATE.with(|s| s.borrow().editing.clone());
-    let dest = editing.clone().unwrap_or_else(|| vta_core::import::unique_theme_path(&library.borrow().root));
+    let root = library.borrow().root.clone();
     let title = input.title.clone();
     let cancel = dialogs::progress_start(app, &format!("Building '{title}'…"), false);
     let _ = cancel;
     let weak = app.as_weak();
-    let dest2 = dest.clone();
+    let busy = crate::tasks::begin(format!("Saving '{title}'"));
     std::thread::spawn(move || {
+        let _busy = busy;
         let w2 = weak.clone();
         let progress = move |done: usize, total: usize, label: &str| {
             dialogs::progress_update(&w2, done as f32 / total.max(1) as f32, label.to_string());
         };
-        let result = build::build_theme(&dest2, &input, &progress);
+        // Written into a working folder and only then put in place (vta_core::txn),
+        // so a save cut off part-way never leaves a half-written theme: the
+        // theme stays as it was before, or the next start finishes the save.
+        let result = (|| -> Result<(Vec<String>, PathBuf), String> {
+            match &editing {
+                Some(dest) => {
+                    let stage = vta_core::txn::begin_replace(dest)?;
+                    let warnings = build::build_theme(&stage, &input, &progress).inspect_err(|_| vta_core::txn::discard(&stage))?;
+                    vta_core::txn::commit_replace(dest, &stage)?;
+                    Ok((warnings, dest.clone()))
+                }
+                None => {
+                    let work = vta_core::txn::new_dir(&root).map_err(|e| e.to_string())?;
+                    let warnings = build::build_theme(&work, &input, &progress).inspect_err(|_| vta_core::txn::discard(&work))?;
+                    let dest = vta_core::txn::commit_new(&root, &work).inspect_err(|_| vta_core::txn::discard(&work))?;
+                    Ok((warnings, dest))
+                }
+            }
+        })();
         let _ = weak.upgrade_in_event_loop(move |app| {
             dialogs::progress_close(&app);
             match result {
-                Ok(warnings) => {
+                Ok((warnings, dest)) => {
                     STATE.with(|s| {
                         let mut st = s.borrow_mut();
                         st.dirty = false;

@@ -172,7 +172,9 @@ fn store_sim_music(app: &AppWindow, ctx: &SettingsCtx) {
     let stored_str = ctx.dirs.store_path(&stored.to_string_lossy());
     // (settings.json is re-read on every save, so writing the file directly is safe)
     let settings_file = ctx.settings.borrow().path().to_path_buf();
+    let busy = crate::tasks::begin("Converting the simulator music");
     std::thread::spawn(move || {
+        let _busy = busy;
         let part = stored.with_extension("at9.part");
         let result = vta_core::build::convert_to_at9(&src, &part, None, &|_, _| {})
             .and_then(|_| std::fs::rename(&part, &stored).map_err(|e| e.to_string()));

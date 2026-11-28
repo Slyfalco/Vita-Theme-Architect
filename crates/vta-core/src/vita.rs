@@ -146,9 +146,57 @@ pub fn probe_destination(ip: &str, port: u16, local: &ThemeData, start: u32) -> 
     Ok((result, slot))
 }
 
-/// Upload a theme folder's files into `ux0:customtheme/<folder>`. With `overwrite`,
-/// files already in the folder are deleted first. `progress(done, total, file)`;
-/// returns `Ok(false)` if cancelled.
+/// What an upload has put on the Vita so far, reported as it goes so an
+/// interrupted send (the app killed) can be cleaned up later with [`clean_up_send`].
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SendRecord {
+    /// The folder (in `ux0:customtheme`) being written.
+    pub folder: String,
+    /// True if this send created that folder (so it may be removed again).
+    pub created: bool,
+    /// Files sent into it so far.
+    pub files: Vec<String>,
+}
+
+/// Name of the temporary folder an overwrite is sent into before it replaces
+/// the theme in `folder`.
+fn upload_folder(folder: &str) -> String {
+    format!("{folder}_vta_upload")
+}
+
+/// Remove what a send put on the Vita: exactly the files it sent, then the
+/// folder only if the send created it. Removing a folder over FTP only works
+/// when it's empty, so nothing else is ever deleted.
+pub fn remove_sent(ftp: &mut FtpStream, record: &SendRecord) {
+    if ftp.cwd(REMOTE_BASE).is_err() || ftp.cwd(&record.folder).is_err() {
+        return;
+    }
+    for name in &record.files {
+        let _ = ftp.rm(name);
+    }
+    let _ = ftp.cwd("..");
+    if record.created {
+        let _ = ftp.rmdir(&record.folder);
+    }
+}
+
+/// Clean up after a send the app didn't finish (see [`SendRecord`]).
+pub fn clean_up_send(ip: &str, port: u16, record: &SendRecord) -> Result<()> {
+    let mut ftp = connect(ip, port, Duration::from_secs(20))?;
+    remove_sent(&mut ftp, record);
+    let _ = ftp.quit();
+    Ok(())
+}
+
+/// Upload a theme folder's files into `ux0:customtheme/<folder>`.
+///
+/// `progress(done, total, file)`; `record` gets what's on the Vita after each
+/// step. Cancelling (polled between files, so the file being sent finishes)
+/// removes what this send put there and returns `Ok(false)`: the files it sent
+/// and the folder if it made it. With `overwrite` the new files go into a
+/// temporary folder first and replace the old theme only once all are sent, so
+/// a cancelled or failed overwrite leaves the theme that was there as it was.
+#[allow(clippy::too_many_arguments)]
 pub fn upload_theme(
     ip: &str,
     port: u16,
@@ -157,6 +205,7 @@ pub fn upload_theme(
     overwrite: bool,
     cancel: &AtomicBool,
     mut progress: impl FnMut(usize, usize, &str),
+    mut record: impl FnMut(Option<&SendRecord>),
 ) -> Result<bool> {
     let mut files: Vec<_> = std::fs::read_dir(local_dir)
         .map_err(err)?
@@ -170,28 +219,100 @@ pub fn upload_theme(
         ftp.mkdir(REMOTE_BASE).map_err(err)?;
         ftp.cwd(REMOTE_BASE).map_err(err)?;
     }
-    if ftp.cwd(folder).is_err() {
-        ftp.mkdir(folder).map_err(err)?;
-        ftp.cwd(folder).map_err(err)?;
-    } else if overwrite {
-        for name in list_names(&mut ftp).unwrap_or_default() {
-            let _ = ftp.rm(&name); // directories are left alone, as in v2
-        }
+    let existing = list_names(&mut ftp)?;
+    let replacing = overwrite && existing.iter().any(|n| n == folder);
+    let target = if replacing { upload_folder(folder) } else { folder.to_string() };
+    let mut sent = SendRecord { folder: target.clone(), created: false, files: Vec::new() };
+    if ftp.cwd(&target).is_err() {
+        ftp.mkdir(&target).map_err(err)?;
+        sent.created = true;
+        record(Some(&sent));
+        ftp.cwd(&target).map_err(err)?;
     }
     let total = files.len();
-    for (i, path) in files.iter().enumerate() {
-        if cancel.load(Ordering::SeqCst) {
-            let _ = ftp.quit();
-            return Ok(false);
+    let outcome: Result<bool> = (|| {
+        for (i, path) in files.iter().enumerate() {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            progress(i, total, &name);
+            let mut f = std::fs::File::open(path).map_err(err)?;
+            // (recorded before sending: a send cut off mid-file is cleaned up too)
+            if !sent.files.contains(&name) {
+                sent.files.push(name.clone());
+                record(Some(&sent));
+            }
+            ftp.put_file(&name, &mut f).map_err(|e| format!("Uploading {name} failed: {e}"))?;
         }
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        progress(i, total, &name);
-        let mut f = std::fs::File::open(path).map_err(err)?;
-        ftp.put_file(&name, &mut f).map_err(|e| format!("Uploading {name} failed: {e}"))?;
+        Ok(true)
+    })();
+    match outcome {
+        Ok(true) => {}
+        Ok(false) | Err(_) => {
+            progress(total, total, "Removing the files sent…");
+            remove_sent(&mut ftp, &sent);
+            record(None);
+            let _ = ftp.quit();
+            return outcome;
+        }
     }
+    if replacing {
+        progress(total, total, "Replacing the old theme…");
+        if let Err(e) = replace_folder(&mut ftp, folder, &sent) {
+            remove_sent(&mut ftp, &sent);
+            record(None);
+            let _ = ftp.quit();
+            return Err(e);
+        }
+    }
+    record(None);
     progress(total, total, "");
     let _ = ftp.quit();
     Ok(true)
+}
+
+/// Swap the fully sent upload folder in for the theme in `folder` (then delete
+/// the old theme's files, which the user chose to overwrite). If the Vita can't
+/// rename folders, the files are written over the old ones instead.
+fn replace_folder(ftp: &mut FtpStream, folder: &str, sent: &SendRecord) -> Result<()> {
+    ftp.cwd(REMOTE_BASE).map_err(err)?;
+    let old = format!("{folder}_vta_old");
+    if ftp.rename(folder, old.as_str()).is_ok() {
+        if ftp.rename(sent.folder.as_str(), folder).is_ok() {
+            if ftp.cwd(&old).is_ok() {
+                for name in list_names(ftp).unwrap_or_default() {
+                    let _ = ftp.rm(&name);
+                }
+                let _ = ftp.cwd("..");
+            }
+            let _ = ftp.rmdir(&old);
+            return Ok(());
+        }
+        // (put the old theme back and fall through to copying)
+        ftp.rename(old.as_str(), folder).map_err(err)?;
+    }
+    // Copy each sent file across on the Vita (download from the upload folder,
+    // write into the theme folder), then remove the upload folder.
+    for name in &sent.files {
+        ftp.cwd(REMOTE_BASE).map_err(err)?;
+        ftp.cwd(&sent.folder).map_err(err)?;
+        let data = ftp.retr_as_buffer(name).map_err(|e| format!("{name}: {e}"))?.into_inner();
+        ftp.cwd("..").map_err(err)?;
+        ftp.cwd(folder).map_err(err)?;
+        ftp.put_file(name, &mut std::io::Cursor::new(data)).map_err(|e| format!("Writing {name} failed: {e}"))?;
+    }
+    // Old files the new version doesn't have (as v2's overwrite cleared them).
+    ftp.cwd(REMOTE_BASE).map_err(err)?;
+    ftp.cwd(folder).map_err(err)?;
+    for name in list_names(ftp).unwrap_or_default() {
+        if !sent.files.contains(&name) {
+            let _ = ftp.rm(&name);
+        }
+    }
+    let _ = ftp.cwd("..");
+    remove_sent(ftp, sent);
+    Ok(())
 }
 
 /// Theme folder names in `ux0:customtheme`.
@@ -204,14 +325,16 @@ pub fn list_remote_themes(ip: &str, port: u16) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Download remote theme folders into new library folders (`dest_for(name)` picks
-/// each local folder). `progress(done, total, label)`. Returns the folders imported
-/// and per-theme errors; stops early if cancelled.
+/// Download remote theme folders into new library folders: each into a working
+/// folder in `library`, added to the library only once all its files arrived
+/// (a theme cut off by an error or Cancel is thrown away, never left half there).
+/// `progress(done, total, label)`. Returns the folders imported and per-theme
+/// errors; stops early if cancelled.
 pub fn download_themes(
     ip: &str,
     port: u16,
     names: &[String],
-    mut dest_for: impl FnMut(&str) -> std::path::PathBuf,
+    library: &Path,
     cancel: &AtomicBool,
     mut progress: impl FnMut(usize, usize, &str),
 ) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
@@ -233,12 +356,19 @@ pub fn download_themes(
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        let local = dest_for(&name);
+        let local = match crate::txn::new_dir(library) {
+            Ok(d) => d,
+            Err(e) => {
+                errors.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let mut cancelled = false;
         let result: Result<()> = (|| {
-            std::fs::create_dir_all(&local).map_err(err)?;
             ftp.cwd(&name).map_err(err)?;
             for file in &files {
                 if cancel.load(Ordering::SeqCst) {
+                    cancelled = true;
                     break;
                 }
                 progress(done, total, &format!("Importing '{name}'…"));
@@ -250,8 +380,19 @@ pub fn download_themes(
             Ok(())
         })();
         match result {
-            Ok(()) => imported.push(local),
+            Ok(()) if cancelled => {
+                crate::txn::discard(&local);
+                break;
+            }
+            Ok(()) => match crate::txn::commit_new(library, &local) {
+                Ok(dir) => imported.push(dir),
+                Err(e) => {
+                    crate::txn::discard(&local);
+                    errors.push(format!("{name}: {e}"));
+                }
+            },
             Err(e) => {
+                crate::txn::discard(&local);
                 errors.push(format!("{name}: {e}"));
                 let _ = ftp.cwd(REMOTE_BASE);
             }

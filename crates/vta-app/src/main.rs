@@ -20,6 +20,7 @@ mod library_view;
 mod platform;
 mod settings_view;
 mod submit_view;
+mod tasks;
 mod updater_view;
 mod wave;
 mod sim_art;
@@ -119,13 +120,22 @@ fn wire_shell(app: &App, ctx: Rc<settings_view::SettingsCtx>) {
             app.global::<Shell>().set_maximized(max);
         }
     });
-    shell.on_close(|| {
-        let _ = slint::quit_event_loop();
+    // While a theme is being saved, imported, downloaded or sent, closing asks
+    // first (tasks::may_close; Alt+F4 forces it).
+    let w = app.window.as_weak();
+    shell.on_close(move || {
+        if w.upgrade().is_some_and(|app| tasks::may_close(&app)) {
+            let _ = slint::quit_event_loop();
+        }
     });
     // Closing the window any other way (Alt+F4, the taskbar) must end the app
     // too: by default Slint only hides the window and keeps running, so the
     // simulator's music played on with no window.
-    app.window.window().on_close_requested(|| {
+    let w = app.window.as_weak();
+    app.window.window().on_close_requested(move || {
+        if w.upgrade().is_some_and(|app| !tasks::may_close(&app)) {
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
         let _ = slint::quit_event_loop();
         slint::CloseRequestResponse::HideWindow
     });
@@ -463,6 +473,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 DATA_DIRS.with(|d| *d.borrow_mut() = Some(app.dirs.clone()));
                 icongen_view::wire(&app.window);
                 ai_storage_view::wire(&app.window, &app.dirs);
+                // Saves/imports a previous run didn't finish, before listing.
+                tasks::recover_library(&app.library.borrow().root.clone());
                 library_view::rescan(&app.window, &app.library);
                 let problems = app.library.borrow().problems.len();
                 (problems > 0).then(|| format!("{problems} theme folder(s) skipped (invalid theme.xml or missing files)"))
@@ -550,6 +562,13 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     });
                 }
+                // What startup recovery sorted out, and a cut-off Vita send.
+                let (w, support) = (app.window.as_weak(), app.dirs.app_support.clone());
+                Timer::single_shot(Duration::from_millis(900), move || {
+                    if let Some(app) = w.upgrade() {
+                        tasks::report(&app, support);
+                    }
+                });
                 // Silent startup update check (official builds, if enabled).
                 if settings_view::official_build() && app.settings.borrow().flag("auto_update_check", true) {
                     let w = app.window.as_weak();
