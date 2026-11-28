@@ -386,6 +386,10 @@ fn stock_icons() -> ((Image, Image), (Image, Image)) {
 /// Frames in a launch spin (60 over the 450 ms flight: smooth at 120+ fps).
 const SPIN_FRAMES: usize = 60;
 
+/// The wave a new theme's pages start with: 0, the console's own stock look
+/// (deep blue with the bright band low down).
+const DEFAULT_WAVE: i32 = 0;
+
 /// A stock console always has at least this many home pages.
 const SIM_MIN_PAGES: usize = 2;
 
@@ -489,7 +493,7 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     fonts.truncate(10);
     c.set_page1_wave(st.page1_wave);
     let mut waves: Vec<i32> = std::iter::once(st.page1_wave).chain(st.pages.iter().map(|p| p.wave)).take(10).collect();
-    waves.resize(waves.len().max(SIM_MIN_PAGES), 12);
+    waves.resize(waves.len().max(SIM_MIN_PAGES), DEFAULT_WAVE);
     SIM_WAVES.with(|w| *w.borrow_mut() = waves);
     let pages: Vec<Image> = srcs.iter().map(|p| if p.is_empty() { Image::default() } else { thumb(st, p).0 }).collect();
     let count = pages.len() as i32;
@@ -843,7 +847,7 @@ fn reset(app: &AppWindow) {
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         let templates = std::mem::take(&mut st.templates);
-        *st = State { use_global: true, page1_wave: 12, templates, ..Default::default() };
+        *st = State { use_global: true, page1_wave: DEFAULT_WAVE, templates, ..Default::default() };
         st.colors = DEFAULT_COLORS.iter().map(|(id, _, _, v)| (id.to_string(), v.to_string())).collect();
     });
     let c = app.global::<Creator>();
@@ -1240,7 +1244,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         if c.get_sim_locked() {
             return;
         }
-        let target = SIM_WAVES.with(|w| w.borrow().get(c.get_sim_page().max(0) as usize).copied().unwrap_or(12));
+        let target = SIM_WAVES.with(|w| w.borrow().get(c.get_sim_page().max(0) as usize).copied().unwrap_or(DEFAULT_WAVE));
         let (from, to, fade) = WAVE_FADE.with(|f| {
             let mut f = f.borrow_mut();
             if f.1 != target {
@@ -1310,7 +1314,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 let color = st.colors.get("m_fontColor").cloned().unwrap_or_else(|| "ffffffff".into());
-                st.pages.push(Page { src: p, wave: 12, color });
+                st.pages.push(Page { src: p, wave: DEFAULT_WAVE, color });
             });
             app.global::<Creator>().set_selected_page(n as i32 - 2);
             mark_dirty(&app);
