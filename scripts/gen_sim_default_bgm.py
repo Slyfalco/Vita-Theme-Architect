@@ -437,12 +437,12 @@ def render_once(L, R, offset):
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
                 vg = "E" if name == "verse" else "B"
-                # The opening tune moves at half speed (a phrase every 8 bars).
-                slow = 2 if name == "verse" else 1
-                if slow == 2 and ph % 2 == 1:
-                    continue
-                for beat, note, beats in VERSE_BELLS[(ph // slow) % 4]:
-                    stereo(base + beat * slow * BEAT, measured(vg, midi(note), beats * slow * BEAT), 0.5 + 0.25 * math.sin(note), 0.14, grp=vg)
+                for beat, note, beats in VERSE_BELLS[ph % 4]:
+                    # The opening tune is sparse: only the notes on the main
+                    # beats and the long held ones.
+                    if name == "verse" and not (beat % 4 == 0 or beats >= 2):
+                        continue
+                    stereo(base + beat * BEAT, measured(vg, midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.14, grp=vg)
         if name == "chorus":
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
