@@ -1798,7 +1798,9 @@ component VitaStage inherits Rectangle {
         ink: root.indicator-color;
         clock: root.clock;
         ampm: root.ampm;
-        reserve: root.width * 120 / 960 * 0.95;
+        // Room for the notice image: a theme's own (120 px wide), or the stock
+        // circle, which sits further right (battery ends at 90.6% on the console).
+        reserve: root.stock-notice ? root.width * 0.086 : root.width * 120 / 960 * 0.95;
     }
     // Open apps: a small icon each, to the right of the home icon (tap to go
     // back to that app).
