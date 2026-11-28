@@ -67,6 +67,7 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         key-pressed(event) => {
             if (Dialog.open || Dialog.progress-open || Dialog.picker-open || ColorPicker.open) { return accept; }
+            if (Shell.page == Page.icongen && event.text == Key.Escape) { IconGen.close(); return accept; }
             if (Shell.page == Page.icongen && event.text == Key.F5 && IconGen.can-generate && !IconGen.busy) { IconGen.generate(); return accept; }
             if (event.modifiers.control) {
                 if (Shell.page == Page.settings && (event.text == "s" || event.text == "S")) { SettingsState.save(); return accept; }

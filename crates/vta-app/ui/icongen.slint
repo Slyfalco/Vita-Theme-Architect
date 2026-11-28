@@ -492,6 +492,14 @@ export component IconGenPage inherits Rectangle {
                     font-size: Type.body-sm;
                 }
             }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: "Back to Theme Creator";
+                    kind: ButtonKind.ghost;
+                    clicked => { IconGen.close(); }
+                }
+            }
             if IconGen.gpu-line != "": VerticalLayout {
                 alignment: center;
                 StatusPill {
