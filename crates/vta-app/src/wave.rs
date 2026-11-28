@@ -109,6 +109,19 @@ fn slant_of(kind: i32) -> f32 {
     0.02 + 0.07 * (((kind.clamp(0, 31) as u32).wrapping_mul(40_503) % 97) as f32 / 96.0)
 }
 
+/// Wave 7 at (u, v) (measured from a console screenshot): the middle goes from
+/// navy at the top to a brighter blue near the bottom; it falls off to black
+/// towards both sides.
+fn wave7(u: f32, v: f32) -> [f32; 3] {
+    const ROWS: [(f32, u32); 5] = [(0.0, 0x071d48), (0.45, 0x09255b), (0.7, 0x0c3078), (0.9, 0x1044a8), (1.0, 0x0c3689)];
+    let i = ROWS.iter().rposition(|(s, _)| v >= *s).unwrap_or(0).min(ROWS.len() - 2);
+    let (s0, c0) = ROWS[i];
+    let (s1, c1) = ROWS[i + 1];
+    let centre = lerp3(rgb(c0), rgb(c1), ((v - s0) / (s1 - s0)).clamp(0.0, 1.0));
+    let side = (-((u - 0.5) / 0.165).powi(2)).exp();
+    lerp3([0.0, 1.0, 3.0], centre, side)
+}
+
 /// One frame of the wave at `secs`, cross-faded from wave `from` to `to` by `fade` (0..1).
 pub fn frame(from: i32, to: i32, fade: f32, secs: f32) -> Image {
     let p = mix(palette(from), palette(to), fade.clamp(0.0, 1.0));
@@ -152,7 +165,13 @@ pub fn frame(from: i32, to: i32, fade: f32, secs: f32) -> Image {
                 let swell = (0.72 + 0.5 * (tau * secs / 10.0 + 2.2 * u + phase).sin() + 0.2 * (tau * secs / 15.0 + 1.3 * u + phase * 1.7).sin()).max(0.0);
                 light += strength * face * swell * (-d * d).exp();
             }
-            let c = lerp3(base, p.glow, light.min(1.0));
+            let mut c = lerp3(base, p.glow, light.min(1.0));
+            // Wave 7 is the one that doesn't move: a still blue glow rising from
+            // the bottom of the screen, black towards the sides.
+            let w7 = if from == 7 { 1.0 - f } else { 0.0 } + if to == 7 { f } else { 0.0 };
+            if w7 > 0.0 {
+                c = lerp3(c, wave7(u, v), w7);
+            }
             let i = (y * W + x) as usize;
             px[i] = Rgba8Pixel { r: c[0] as u8, g: c[1] as u8, b: c[2] as u8, a: 255 };
         }
