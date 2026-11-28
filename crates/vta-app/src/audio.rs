@@ -621,6 +621,17 @@ mod tests {
         }
     }
 
+    /// The simulator's default music decodes and is the full ~134 s loop.
+    #[test]
+    fn default_bgm_decodes() {
+        let path = std::env::temp_dir().join("vta-test-default-bgm.at9");
+        std::fs::write(&path, include_bytes!("../../../Assets/Sounds/sim/default_bgm.at9")).unwrap();
+        let track = decode_file(&path).expect("decodes");
+        let secs = track.total_frames as f64 / track.sample_rate as f64;
+        assert!((secs - 134.15).abs() < 0.5, "length {secs:.2} s");
+        let _ = std::fs::remove_file(path);
+    }
+
     /// Needs an audio output device: a short sound keeps playing until its
     /// queued audio has been heard, not just decoded.
     #[test]
