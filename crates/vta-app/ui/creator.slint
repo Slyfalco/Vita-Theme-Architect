@@ -1377,8 +1377,8 @@ component VitaStage inherits Rectangle {
             // blur text.
             for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
                 opacity: parent.alpha;
-                y: parent.height / 2 + root.height * 0.128 - self.height / 2 + (0.8 + o[1] * 1.1) * root.height / 544;
-                x: (parent.width - self.width) / 2 + (0.6 + o[0] * 1.1) * root.height / 544;
+                y: parent.height / 2 + root.height * 0.128 - self.height / 2 + (o[1] * 1.1) * root.height / 544;
+                x: (parent.width - self.width) / 2 + (o[0] * 1.1) * root.height / 544;
                 width: root.width * 0.24;
                 text: b.label;
                 color: #00000024;
@@ -1611,14 +1611,23 @@ component VitaStage inherits Rectangle {
             // (A circle gradient's 100% is the corner, so the rim is at 70.7%.)
             background: @radial-gradient(circle, #ffffff12 0%, #ffffff16 51%, #ffffff40 62%, #ffffff90 67%, #ffffffc8 69.6%, #ffffff70 70.6%, #ffffff00 70.8%);
         }
-        // The folder's name: from under the bubble up to the top centre.
+        // The folder's name: from under the bubble up to the top centre, with
+        // the same soft shadow as the home labels.
+        property <length> title-fs: root.height * (0.034 + 0.016 * fv.fe);
+        property <length> title-y: (fv.by + fv.d0 / 2 + root.height * 0.005) + (root.height * 0.09 - (fv.by + fv.d0 / 2 + root.height * 0.005)) * fv.fe;
+        for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
+            x: fv.bx + (root.width * 0.5 - fv.bx) * fv.fe - self.width / 2 + o[0] * 1.1 * root.height / 544;
+            y: fv.title-y + o[1] * 1.1 * root.height / 544;
+            text: fv.fold.label;
+            color: #00000024;
+            font-size: fv.title-fs;
+        }
         Text {
-            property <length> fs: root.height * (0.034 + 0.016 * fv.fe);
             x: fv.bx + (root.width * 0.5 - fv.bx) * fv.fe - self.width / 2;
-            y: (fv.by + fv.d0 / 2 + root.height * 0.005) + (root.height * 0.09 - (fv.by + fv.d0 / 2 + root.height * 0.005)) * fv.fe;
+            y: fv.title-y;
             text: fv.fold.label;
             color: #ffffffe8;
-            font-size: self.fs;
+            font-size: fv.title-fs;
         }
         for m[j] in fv.fold.minis: Rectangle {
             property <length> sx: fv.ox0 + mod(j, 3) * fv.s0 + fv.m0 / 2;
@@ -1636,6 +1645,17 @@ component VitaStage inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 image-fit: contain;
+            }
+            for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
+                y: parent.height + root.height * 0.012 + o[1] * 1.1 * root.height / 544;
+                x: (parent.width - self.width) / 2 + o[0] * 1.1 * root.height / 544;
+                width: root.width * 0.2;
+                text: j < fv.fold.mini-labels.length ? fv.fold.mini-labels[j] : "";
+                color: #00000024;
+                font-size: root.height * 0.034;
+                horizontal-alignment: center;
+                overflow: elide;
+                opacity: fv.fe;
             }
             Text {
                 y: parent.height + root.height * 0.012;
@@ -1939,8 +1959,8 @@ component VitaStage inherits Rectangle {
             // as Slint can't blur text); it keeps the text readable even in the
             // box colour.
             for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
-                x: root.width * 0.093 + (0.6 + o[0] * 1.1) * root.height / 544;
-                y: (0.8 + o[1] * 1.1) * root.height / 544;
+                x: root.width * 0.093 + (o[0] * 1.1) * root.height / 544;
+                y: (o[1] * 1.1) * root.height / 544;
                 width: parent.width - root.width * 0.11;
                 height: parent.height;
                 text: "You have Friend requests.";
@@ -1962,24 +1982,24 @@ component VitaStage inherits Rectangle {
         // The date and time carry the console's soft shadow too (a blur right
         // behind the text, a touch down-right; faint copies in a ring).
         for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
-            x: root.width * 0.0625 + (0.8 + o[0] * 1.4) * root.height / 544;
-            y: root.height * 0.6 + (1 + o[1] * 1.4) * root.height / 544;
+            x: root.width * 0.0625 + (o[0] * 1.4) * root.height / 544;
+            y: root.height * 0.6 + (o[1] * 1.4) * root.height / 544;
             text: root.date;
             color: #00000026;
             font-size: root.height * 0.05;
             opacity: parent.clock-fade;
         }
         for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
-            x: lock-time.x + (1.5 + o[0] * 2.4) * root.height / 544;
-            y: lock-time.y + (2 + o[1] * 2.4) * root.height / 544;
+            x: lock-time.x + (o[0] * 2.4) * root.height / 544;
+            y: lock-time.y + (o[1] * 2.4) * root.height / 544;
             text: root.clock;
             color: #00000026;
             font-size: root.height * 0.2;
             opacity: parent.clock-fade;
         }
         for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
-            x: lock-time.x + lock-time.width + root.width * 0.012 + (1 + o[0] * 1.6) * root.height / 544;
-            y: lock-time.y + lock-time.height - self.height - root.height * 0.035 + (1.2 + o[1] * 1.6) * root.height / 544;
+            x: lock-time.x + lock-time.width + root.width * 0.012 + (o[0] * 1.6) * root.height / 544;
+            y: lock-time.y + lock-time.height - self.height - root.height * 0.035 + (o[1] * 1.6) * root.height / 544;
             text: root.ampm;
             color: #00000026;
             font-size: root.height * 0.07;
