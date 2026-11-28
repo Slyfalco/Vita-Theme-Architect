@@ -122,6 +122,13 @@ fn wire_shell(app: &App, ctx: Rc<settings_view::SettingsCtx>) {
     shell.on_close(|| {
         let _ = slint::quit_event_loop();
     });
+    // Closing the window any other way (Alt+F4, the taskbar) must end the app
+    // too: by default Slint only hides the window and keeps running, so the
+    // simulator's music played on with no window.
+    app.window.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
     let w = app.window.as_weak();
     let ctx2 = ctx.clone();
     shell.on_navigate(move |page| {
@@ -148,11 +155,9 @@ fn wire_shell(app: &App, ctx: Rc<settings_view::SettingsCtx>) {
             }
             app.global::<Shell>().set_page(page);
         };
-        if current == Page::Creator {
-            creator_view::leave(&app, go);
-        } else {
-            go(&app);
-        }
+        // Switching pages keeps the creator's work; only New Theme / Edit Theme
+        // (which replace it) ask about unsaved changes.
+        go(&app);
     });
     let w = app.window.as_weak();
     shell.on_new_theme(move || {

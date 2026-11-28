@@ -2716,14 +2716,6 @@ export component CreatorPage inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Btn {
-                    text: "Back to Library";
-                    kind: ButtonKind.ghost;
-                    clicked => { Creator.cancel(); }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                Btn {
                     text: "Build & Save Theme";
                     icon: Icons.check-circle;
                     has-icon: true;

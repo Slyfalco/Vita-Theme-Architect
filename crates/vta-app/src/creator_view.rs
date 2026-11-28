@@ -1064,10 +1064,19 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
     });
 }
 
-/// Leave the creator (asks first when there are unsaved changes).
+/// Before something replaces what is in the creator (New Theme, Edit Theme):
+/// asks first when it has unsaved changes - a new theme in progress, or edits
+/// to an existing theme not yet saved. (Just switching pages keeps the work.)
 pub fn leave(app: &AppWindow, then: impl FnOnce(&AppWindow) + 'static) {
     if STATE.with(|s| s.borrow().dirty) {
-        dialogs::confirm(app, DialogIcon::Warning, "Discard changes?", "This theme has unsaved changes. Leave the Theme Creator and discard them?", "Discard", true, move |app| {
+        let title = app.global::<Creator>().get_title().to_string();
+        let editing = STATE.with(|s| s.borrow().editing.is_some());
+        let text = if editing {
+            format!("Your changes to '{title}' haven't been saved. Continuing will discard them.")
+        } else {
+            format!("The new theme '{title}' hasn't been saved. Continuing will discard it.")
+        };
+        dialogs::confirm(app, DialogIcon::Warning, "Discard unsaved changes?", &text, "Discard", true, move |app| {
             STATE.with(|s| s.borrow_mut().dirty = false);
             then(app);
         });
@@ -1387,7 +1396,8 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
     c.on_build(move || build(&a.unwrap(), &l));
     let a = app.as_weak();
     c.on_cancel(move || {
-        leave(&a.unwrap(), |app| app.global::<Shell>().set_page(crate::Page::Library));
+        // Going back keeps the work in progress (Theme Creator shows it again).
+        a.unwrap().global::<Shell>().set_page(crate::Page::Library);
     });
     let a = app.as_weak();
     c.on_open_icon_generator(move || {
