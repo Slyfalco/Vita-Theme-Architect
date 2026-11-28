@@ -6,7 +6,7 @@ use crate::library_actions::SharedSettings;
 use crate::library_view::SharedLibrary;
 use crate::{app_theme, AppWindow, SettingsState, Shell};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use vta_core::paths::DataDirs;
 use vta_core::CURRENT_VERSION;
@@ -55,7 +55,9 @@ pub fn load(app: &AppWindow, ctx: &SettingsCtx) {
         ctx.dirs.load_path(&s.str_or("extras_library_path", ""), &ctx.dirs.default_extras_path()).to_string_lossy().as_ref().into(),
     );
     st.set_auto_update_check(s.flag("auto_update_check", true));
-    st.set_sim_music_path(s.str_or("sim_music_path", "").into());
+    // (read from the file: the converted copy is recorded there in the background)
+    let sim = vta_core::settings::Settings::load(s.path()).str_or("sim_music_path", "");
+    st.set_sim_music_path(if sim.is_empty() { String::new() } else { ctx.dirs.load_path(&sim, Path::new("")).to_string_lossy().into_owned() }.into());
     st.set_vita_ip(s.str_or("vita_ip", "").into());
     let port = match s.values.get("vita_port") {
         Some(serde_json::Value::Number(n)) => n.to_string(),
@@ -104,7 +106,6 @@ fn save(app: &AppWindow, ctx: &SettingsCtx) -> Result<(), String> {
         s.set("default_author", st.get_default_author().to_string());
         s.set("theme_library_path", ctx.dirs.store_path(&theme_path));
         s.set("extras_library_path", ctx.dirs.store_path(&extras_path));
-        s.set("sim_music_path", st.get_sim_music_path().trim().to_string());
         s.set("vita_ip", st.get_vita_ip().to_string());
         s.set("vita_port", st.get_vita_port().to_string());
         s.set("auto_update_check", st.get_auto_update_check());
@@ -135,7 +136,62 @@ fn save(app: &AppWindow, ctx: &SettingsCtx) -> Result<(), String> {
         crate::library_view::rescan(app, &ctx.library);
     }
     crate::apply_settings(app, &ctx.settings, &ctx.library);
+    store_sim_music(app, ctx);
     Ok(())
+}
+
+/// The simulator music (Settings > General): the chosen file is converted once
+/// to AT9 with a whole-song loop and kept in the shared data folder all installs
+/// use (beside the app when portable), so the simulator plays it directly and it keeps working
+/// if the original is moved. Never put into a theme.
+fn store_sim_music(app: &AppWindow, ctx: &SettingsCtx) {
+    let st = app.global::<SettingsState>();
+    let chosen = st.get_sim_music_path().trim().to_string();
+    // Shared by all installs, like the AI models (beside the app when portable).
+    let stored = ctx.dirs.base_support.join("sim_music.at9");
+    let set = |ctx: &SettingsCtx, value: String| {
+        let mut s = ctx.settings.borrow_mut();
+        s.set("sim_music_path", value);
+        let _ = s.save();
+    };
+    if chosen.is_empty() {
+        let _ = std::fs::remove_file(&stored);
+        set(ctx, String::new());
+        return;
+    }
+    if Path::new(&chosen) == stored.as_path() {
+        return; // already the converted copy
+    }
+    let src = PathBuf::from(&chosen);
+    if !src.is_file() {
+        crate::show_toast(app, "The simulator music file was not found.", true);
+        return;
+    }
+    crate::show_toast(app, "Converting the simulator music to AT9…", false);
+    let weak = app.as_weak();
+    let stored_str = ctx.dirs.store_path(&stored.to_string_lossy());
+    // (settings.json is re-read on every save, so writing the file directly is safe)
+    let settings_file = ctx.settings.borrow().path().to_path_buf();
+    std::thread::spawn(move || {
+        let part = stored.with_extension("at9.part");
+        let result = vta_core::build::convert_to_at9(&src, &part, None, &|_, _| {})
+            .and_then(|_| std::fs::rename(&part, &stored).map_err(|e| e.to_string()));
+        let _ = std::fs::remove_file(&part);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = weak.upgrade() else { return };
+            match result {
+                Ok(()) => {
+                    let mut s = vta_core::settings::Settings::load(&settings_file);
+                    s.set("sim_music_path", stored_str);
+                    let _ = s.save();
+                    app.global::<SettingsState>().set_sim_music_path(stored.to_string_lossy().as_ref().into());
+                    crate::show_toast(&app, "Simulator music ready.", false);
+                }
+                Err(e) => crate::show_toast(&app, &format!("Could not convert the simulator music: {e}"), true),
+            }
+        });
+    });
+    let _ = set;
 }
 
 pub(crate) fn pick_folder(title: &str, start: &str) -> Option<String> {
