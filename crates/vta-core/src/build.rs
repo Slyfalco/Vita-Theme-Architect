@@ -302,6 +302,28 @@ impl BuildInput {
     }
 }
 
+/// Longest theme title / author the creator accepts, in characters. theme.xml
+/// itself sets no limit; these sit above the longest in the community list
+/// (3,932 themes, 2026-11-28: title 74, author 55) so nothing real is cut.
+pub const TITLE_LIMIT: usize = 80;
+pub const AUTHOR_LIMIT: usize = 64;
+
+/// Whether a character can go in a theme title / author. Allowed: letters and
+/// digits in any script (Japanese included), spaces and the punctuation the
+/// 3,932 community themes use. Refused: control characters (line breaks),
+/// emoji and anything else beyond the Basic Multilingual Plane (the console's
+/// font has none of them; the community list shows them turned into "?"),
+/// private-use characters, and < > \ (used by no community theme).
+pub fn name_char_ok(ch: char) -> bool {
+    let cp = ch as u32;
+    !(ch.is_control() || cp > 0xFFFF || (0xE000..=0xF8FF).contains(&cp) || matches!(ch, '<' | '>' | '\\') || (0xFE00..=0xFE0F).contains(&cp) || cp == 0x200D)
+}
+
+/// `s` without the characters a theme name can't use (see [`name_char_ok`]).
+pub fn clean_name(s: &str) -> String {
+    s.chars().filter(|&c| name_char_ok(c)).collect()
+}
+
 /// v2 `validate_assets_on_build`. Returns the problems (empty = OK).
 pub fn validate(input: &BuildInput) -> Vec<String> {
     let mut errors = Vec::new();
@@ -312,8 +334,19 @@ pub fn validate(input: &BuildInput) -> Vec<String> {
     if !version_ok {
         errors.push("Version must be in the '01.00' format.".to_string());
     }
-    if input.title.is_empty() {
+    if input.title.trim().is_empty() {
         errors.push("Theme Title cannot be empty.".into());
+    }
+    if input.author.trim().is_empty() {
+        errors.push("Author / Provider cannot be empty.".into());
+    }
+    for (name, value, limit) in [("Theme Title", &input.title, TITLE_LIMIT), ("Author / Provider", &input.author, AUTHOR_LIMIT)] {
+        if value.chars().count() > limit {
+            errors.push(format!("{name} can be at most {limit} characters."));
+        }
+        if let Some(bad) = value.chars().find(|&c| !name_char_ok(c)) {
+            errors.push(format!("{name} contains a character the PS Vita can't show ({}).", bad.escape_unicode()));
+        }
     }
     let mut check = |id: &str, path: Option<&str>, required: bool, types: Option<&[&str]>| -> bool {
         let Some(p) = path else {
@@ -503,5 +536,29 @@ mod tests {
         assert!(validate(&i).iter().any(|e| e.contains("01.00")));
         i.version = "01.00".into();
         assert!(!validate(&i).iter().any(|e| e.contains("01.00")));
+    }
+
+    #[test]
+    fn author_and_name_limits() {
+        let mut i = BuildInput { title: "T".into(), version: "01.00".into(), ..Default::default() };
+        assert!(validate(&i).iter().any(|e| e.contains("Author")));
+        i.author = "Me".into();
+        assert!(!validate(&i).iter().any(|e| e.contains("Author") || e.contains("Title")));
+        i.title = "x".repeat(TITLE_LIMIT + 1);
+        assert!(validate(&i).iter().any(|e| e.contains("at most")));
+    }
+
+    #[test]
+    fn name_characters() {
+        // What community themes use is fine...
+        for s in ["Persona 4 Theme - Yu & Chie", "Chaos;Head [Sparkle] (v2)!", "『ペルソナ４』・テーマ", "UNCHARTED™ ©", "Touhou \"Theme-01\" #FE ~9999~"] {
+            assert_eq!(clean_name(s), s);
+        }
+        // ...line breaks, emoji, private use and < > \ are not.
+        assert_eq!(clean_name("Forza 6\nTheme"), "Forza 6Theme");
+        assert_eq!(clean_name("Cool 😀 Theme"), "Cool  Theme");
+        assert_eq!(clean_name("a<b>c\\d\u{E000}"), "abcd");
+        let i = BuildInput { title: "Bad 😀".into(), author: "Me".into(), version: "01.00".into(), ..Default::default() };
+        assert!(validate(&i).iter().any(|e| e.contains("can't show")));
     }
 }
