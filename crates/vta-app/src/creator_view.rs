@@ -614,8 +614,11 @@ fn tick_clock(c: &Creator) {
 /// scripts/gen_sim_default_bgm.py), for themes without BGM. Never built into a theme.
 fn default_bgm_path() -> String {
     static BGM: &[u8] = include_bytes!("../../../Assets/Sounds/sim/default_bgm.at9");
-    let path = std::env::temp_dir().join("vta-sim-default-bgm.at9");
-    if std::fs::metadata(&path).map(|m| m.len() as usize) .ok() != Some(BGM.len()) {
+    // Named by a fingerprint of the content: a new build's music never reuses an
+    // older copy left in the temp folder (every version encodes to the same size).
+    let h = BGM.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    let path = std::env::temp_dir().join(format!("vta-sim-default-bgm-{h:016x}.at9"));
+    if !path.is_file() {
         let _ = std::fs::write(&path, BGM);
     }
     path.to_string_lossy().into_owned()
