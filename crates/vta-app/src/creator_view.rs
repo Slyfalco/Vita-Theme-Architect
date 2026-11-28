@@ -610,9 +610,22 @@ fn tick_clock(c: &Creator) {
 ///   so the preview plays what the Vita will play. With no custom loop start it
 ///   loops the whole song; when the loop start is changed (and has stopped
 ///   changing for a moment) it is re-encoded with the new loop and restarts.
+/// The simulator's own home-screen music (an original piece, see
+/// scripts/gen_sim_default_bgm.py), for themes without BGM. Never built into a theme.
+fn default_bgm_path() -> String {
+    static BGM: &[u8] = include_bytes!("../../../Assets/Sounds/sim/default_bgm.at9");
+    let path = std::env::temp_dir().join("vta-sim-default-bgm.at9");
+    if std::fs::metadata(&path).map(|m| m.len() as usize) .ok() != Some(BGM.len()) {
+        let _ = std::fs::write(&path, BGM);
+    }
+    path.to_string_lossy().into_owned()
+}
+
 fn sync_sim_bgm(app: &AppWindow) {
     let c = app.global::<Creator>();
+    // The theme's BGM, or the simulator's default music when it has none.
     let bgm = STATE.with(|s| s.borrow().bgm.clone());
+    let bgm = if bgm.is_empty() { default_bgm_path() } else { bgm };
     let is_at9 = Path::new(&bgm).extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"));
     // The loop start only matters when the BGM still has to be encoded; wait
     // until it has been stable briefly so typing a number doesn't re-encode
