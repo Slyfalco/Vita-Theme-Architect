@@ -307,5 +307,23 @@
   7903.9,
   9738.9,
   12000.0
+ ],
+ "chorus_rotation_by_bar": [
+  "AACFFDFF",
+  "FFFFADAA",
+  "AADFFDAA",
+  "AACCAFDC",
+  "AACFFFDD",
+  "FFDFFDDD",
+  "AADCFDAA",
+  "FFFDFAAA",
+  "CACCFDFF",
+  "FFFFFFAA",
+  "CACCFFCC",
+  "AACCDACC",
+  "AACCFDFC",
+  "FFFDCCDD",
+  "CACCFDFF",
+  "FFFFCCAA"
  ]
 }
