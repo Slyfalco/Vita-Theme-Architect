@@ -167,53 +167,118 @@ fn wave7(u: f32, v: f32) -> [f32; 3] {
     lerp3([0.0, 1.0, 3.0], centre, side)
 }
 
-/// One frame of the wave at `secs`, cross-faded from wave `from` to `to` by `fade` (0..1).
+/// Vertical gradient of a palette at `v`.
+fn base_at(p: &Palette, v: f32) -> [f32; 3] {
+    let seg = STOPS.iter().rposition(|s| v >= *s).unwrap_or(0).min(3);
+    let span = STOPS[seg + 1] - STOPS[seg];
+    let k = ((v - STOPS[seg]) / span).clamp(0.0, 1.0);
+    lerp3(p.stops[seg], p.stops[seg + 1], k * k * (3.0 - 2.0 * k))
+}
+
+fn smooth(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// One frame of the wave at `secs`, morphing from wave `from` to `to` by `fade`
+/// (0..1). A change is a morph, not a cross-fade: the new colours wash in from
+/// the bottom up along a rippling edge; the light sheets surge and ripple while
+/// they travel to their new height, slant and thickness; into the still wave
+/// the dark closes in from the sides (out of it, it opens from the middle).
 pub fn frame(from: i32, to: i32, fade: f32, secs: f32) -> Image {
-    let p = mix(palette(from), palette(to), fade.clamp(0.0, 1.0));
+    let f = fade.clamp(0.0, 1.0);
+    let fe = smooth(f);
+    let (pa, pb) = (palette(from), palette(to));
+    let p = mix(pa, pb, fe);
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(W, H);
     let px = buf.make_mut_slice();
     // Three soft light sheets drifting at different speeds. Each wave type has
     // its own sheet shapes (not just colours); during a change they morph from
     // one type's shapes into the next.
     let (sa, sb) = (sheets(from), sheets(to));
-    let f = fade.clamp(0.0, 1.0);
-    let lerp = |a: f32, b: f32| a + (b - a) * f;
+    let lerp = |a: f32, b: f32| a + (b - a) * fe;
+    // How hard the sheets churn: none at rest, most in the middle of a change.
+    let surge = (std::f32::consts::PI * f).sin();
+    let changing = from != to && f > 0.0 && f < 1.0;
     let shapes: [(f32, f32, f32, f32, f32, f32); 3] = std::array::from_fn(|i| {
         let (a, b) = (sa[i], sb[i]);
         (lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2), lerp(a.3, b.3), lerp(a.4, b.4), lerp(a.5, b.5))
     });
-    let slant = lerp(slant_of(from), slant_of(to));    let tau = std::f32::consts::TAU;
+    let slant = lerp(slant_of(from), slant_of(to));
+    let tau = std::f32::consts::TAU;
+    // The edge the new colours wash in along (bottom to top), rippling.
+    let front = f * 1.6 - 0.3;
+    // Into the still wave the sheets gather into its glow at the bottom middle
+    // (out of it they spread out of it again): how far they are drawn in.
+    let pull = if to == STILL_WAVE && from != STILL_WAVE {
+        fe
+    } else if from == STILL_WAVE && to != STILL_WAVE {
+        1.0 - fe
+    } else {
+        0.0
+    };
+    // Radius of the still wave's edge around its glow (bottom middle): closing
+    // in from the far corners when entering it, opening outwards when leaving.
+    let still_edge = if to == STILL_WAVE { 1.75 - 2.2 * f } else { -0.45 + 2.2 * f };
     for y in 0..H {
         let v = y as f32 / (H - 1) as f32;
-        // Vertical gradient through the five palette stops.
-        let seg = STOPS.iter().rposition(|s| v >= *s).unwrap_or(0).min(3);
-        let span = STOPS[seg + 1] - STOPS[seg];
-        let k = ((v - STOPS[seg]) / span).clamp(0.0, 1.0);
-        let base = lerp3(p.stops[seg], p.stops[seg + 1], k * k * (3.0 - 2.0 * k));
+        // Vertical gradient through the five palette stops, of both waves.
+        let (base_a, base_b) = (base_at(&pa, v), base_at(&pb, v));
         for x in 0..W {
             let u = x as f32 / (W - 1) as f32;
+            // How far the new wave's colours have reached this point.
+            let lf = if !changing {
+                f
+            } else {
+                smooth((front - (1.0 - v) + 0.09 * (tau * 1.1 * u + secs * 2.0).sin() + 0.04 * (tau * 2.7 * u - secs * 3.1).sin()) / 0.45 + 0.5)
+            };
+            let base = lerp3(base_a, base_b, lf);
+            let glow = lerp3(pa.glow, pb.glow, lf);
             let mut light = 0.0;
+            // (sheets drawn in towards the middle and down into the still glow)
+            let us = 0.5 + (u - 0.5) * (1.0 + 2.5 * pull);
+            let face_fade = (1.0 - ((u - 0.5) * 2.0 * pull * 1.6).powi(2)).max(0.0);
             for (off, thick, strength, freq, speed, phase) in shapes {
+                let u = us;
                 // Motion measured over 10 s of a console recording (100 frames):
                 // the sheets undulate up and down in place (no sideways drift)
                 // about five times livelier than a slow sway, and the light
                 // swells brighter and dimmer over ~7 s.
                 let t = secs * SPEED;
                 // Sheets slant gently upward to the right, as on the console.
+                // (during a change the sheets churn harder and a ripple runs
+                // across them as they travel to the new wave's place)
                 let centre = p.glow_y + off - slant * (u - 0.5)
-                    + 0.045 * (tau * freq * u + t * speed * tau * 0.25 + phase).sin()
-                    + 0.02 * (tau * freq * 2.3 * u - t * speed * tau * 0.4 + phase * 2.0).sin();
-                let d = (v - centre) / thick;
+                    + (1.0 + 1.8 * surge) * 0.045 * (tau * freq * u + t * speed * tau * 0.25 + phase).sin()
+                    + 0.02 * (tau * freq * 2.3 * u - t * speed * tau * 0.4 + phase * 2.0).sin()
+                    + surge * 0.06 * (tau * (2.0 * u - secs * 1.2) + phase).sin()
+                    + pull * 0.3;
+                let d = (v - centre) / (thick * (1.0 + 0.6 * surge));
                 // Brighter where the sheet faces the viewer (across the middle).
                 let face = 0.65 + 0.35 * (std::f32::consts::PI * u).sin();
                 // (measured over 30 s: deep swells on ~10 s and ~15 s cycles)
                 let swell = (0.72 + 0.5 * (tau * secs / 10.0 + 2.2 * u + phase).sin() + 0.2 * (tau * secs / 15.0 + 1.3 * u + phase * 1.7).sin()).max(0.0);
-                light += strength * face * swell * (-d * d).exp();
+                light += strength * face * face_fade * swell * (-d * d).exp();
             }
-            let mut c = lerp3(base, p.glow, light.min(1.0));
+            let mut c = lerp3(base, glow, light.min(1.0));
             // The still wave: a blue glow rising from the bottom of the screen,
-            // black towards the sides.
-            let w7 = if from == STILL_WAVE { 1.0 - f } else { 0.0 } + if to == STILL_WAVE { f } else { 0.0 };
+            // black towards the sides. Its edge is a soft, wobbling ring around
+            // the glow: into it the dark closes in from the far corners, out of
+            // it the new wave opens outwards from the glow.
+            let w7 = if from != STILL_WAVE && to != STILL_WAVE {
+                0.0
+            } else if from == to {
+                1.0
+            } else if !changing {
+                if (to == STILL_WAVE) == (f >= 1.0) { 1.0 } else { 0.0 }
+            } else {
+                let (dx, dy) = ((u - 0.5) * 2.0, (1.0 - v) * 0.9);
+                let r = (dx * dx + dy * dy).sqrt();
+                // (no wobble right at the glow's core, where the angle is unsteady)
+                let wobble = (r / 0.35).min(1.0)
+                    * (0.08 * (3.0 * dy.atan2(dx) + secs * 2.0).sin() + 0.05 * (5.0 * dy.atan2(dx) - secs * 2.7).sin());
+                smooth((r + wobble - still_edge) / 0.45 + 0.5)
+            };
             if w7 > 0.0 {
                 c = lerp3(c, wave7(u, v), w7);
             }
@@ -242,6 +307,28 @@ mod tests {
             }
         }
         std::fs::write(out, raw).unwrap();
+    }
+
+    /// Writes a strip of a page change from wave $VTA_MORPH_FROM to
+    /// $VTA_MORPH_TO (fade 0 -> 1 in 7 steps) to $VTA_MORPH_OUT (dev aid).
+    #[test]
+    #[ignore = "writes a preview image"]
+    fn wave_morph() {
+        let Ok(out) = std::env::var("VTA_MORPH_OUT") else { return };
+        let get = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+        let (from, to) = (get("VTA_MORPH_FROM"), get("VTA_MORPH_TO"));
+        let (w, h) = (super::W, super::H);
+        let mut strip = image::RgbaImage::new(w * 7, h);
+        for s in 0..7 {
+            let buf = super::frame(from, to, s as f32 / 6.0, 3.0 + s as f32 / 6.0).to_rgba8().unwrap();
+            for y in 0..h {
+                for x in 0..w {
+                    let p = buf.as_slice()[(y * w + x) as usize];
+                    strip.put_pixel(s * w + x, y, image::Rgba([p.r, p.g, p.b, 255]));
+                }
+            }
+        }
+        strip.save(out).unwrap();
     }
 
     /// Writes a contact sheet of every wave type to $VTA_WAVE_SHEET (dev aid).
