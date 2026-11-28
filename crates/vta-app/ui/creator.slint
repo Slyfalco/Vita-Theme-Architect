@@ -984,7 +984,7 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
     // Folder (measured from a console recording): a clear glass bubble - see-
     // through in the middle, a bright rim and a soft highlight at the top - with
     // its apps as small glossy bubbles laid out like the open folder (rows of
-    // three), the outer ones running past the rim and cut off by it.
+    // 3, 4, 3), the outer ones running past the rim and cut off by it.
     property <length> mini: round(self.width * 0.27 / 1phx) * 1phx;
     property <length> step: round(self.width * 0.31 / 1phx) * 1phx;
     if root.b.kind == 1: Rectangle {
@@ -998,10 +998,10 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
             source: m;
             width: root.mini;
             height: root.mini;
-            // The open folder's layout in miniature: rows of three (left,
-            // centre, right), the first row above the middle, the next below.
-            x: parent.width / 2 + (mod(j, 3) - 1) * root.step - root.mini / 2;
-            y: parent.height * (0.5 + (j < 3 ? -0.197 : 0.054)) - root.mini / 2;
+            // The open folder's layout in miniature: rows of 3, 4, 3, the
+            // first above the middle (the 4-row's ends run past the rim).
+            x: parent.width / 2 + (j < 3 ? j - 1 : j < 7 ? j - 3 - 1.5 : j - 7 - 1) * root.step - root.mini / 2;
+            y: parent.height * (0.5 + (j < 3 ? -0.197 : j < 7 ? 0.054 : 0.305)) - root.mini / 2;
             image-fit: contain;
         }
         // The highlight across the top of the glass.
@@ -1653,8 +1653,11 @@ component VitaStage inherits Rectangle {
             property <length> sx: fv.ox0 + mod(j, 3) * fv.s0 + fv.m0 / 2;
             property <length> sy: fv.oy0 + (j < 3 ? 0px : fv.s0) + fv.m0 / 2;
             // Full-size bubbles in rows of three (console: x 0.29/0.5/0.71, first row at 0.3).
-            property <length> ex: root.width * (0.29 + 0.21 * mod(j, 3));
-            property <length> ey: root.height * (0.3 + 0.3 * floor(j / 3));
+            // Rows of 3, 4, 3 like the home screen (the 4-row half a step out).
+            property <int> frow: j < 3 ? 0 : j < 7 ? 1 : 2;
+            property <int> fcol: j < 3 ? j : j < 7 ? j - 3 : j - 7;
+            property <length> ex: root.width * ((self.frow == 1 ? 0.185 : 0.29) + 0.21 * self.fcol);
+            property <length> ey: root.height * (0.3 + 0.3 * self.frow);
             property <length> md: fv.m0 + (root.diam * 0.98 - fv.m0) * fv.fe;
             x: self.sx + (self.ex - self.sx) * fv.fe - self.md / 2;
             y: self.sy + (self.ey - self.sy) * fv.fe - self.md / 2;
@@ -2281,10 +2284,11 @@ component VitaStage inherits Rectangle {
                     // Tapping an app in the folder opens it; the back button, or
                     // anywhere else, closes the folder.
                     if root.folder-in >= 1 && abs(self.mouse-x - self.pressed-x) < 8px && abs(self.mouse-y - self.pressed-y) < 8px {
-                        let col = clamp(round((self.pressed-x / root.width - 0.29) / 0.21), 0, 2);
-                        let row = clamp(round((self.pressed-y / root.height - 0.3) / 0.3), 0, 1);
-                        let j = row * 3 + col;
-                        let cx = root.width * (0.29 + 0.21 * col);
+                        let row = clamp(round((self.pressed-y / root.height - 0.3) / 0.3), 0, 2);
+                        let x0 = row == 1 ? 0.185 : 0.29;
+                        let col = clamp(round((self.pressed-x / root.width - x0) / 0.21), 0, row == 1 ? 3 : 2);
+                        let j = row == 0 ? col : row == 1 ? 3 + col : 7 + col;
+                        let cx = root.width * (x0 + 0.21 * col);
                         let cy = root.height * (0.3 + 0.3 * row);
                         let fx = (self.pressed-x - cx) / root.diam;
                         let fy = (self.pressed-y - cy) / root.diam;
