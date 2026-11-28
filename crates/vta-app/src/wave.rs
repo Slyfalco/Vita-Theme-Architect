@@ -17,41 +17,78 @@ const SPEED: f32 = 5.5;
 /// Rows (fractions of the height) where the five palette colours sit.
 const STOPS: [f32; 5] = [0.03, 0.25, 0.5, 0.72, 0.97];
 
-/// (top..bottom colours, sheet colour, sheet height) per wave type 0-30.
+/// (top..bottom colours, sheet colour, sheet height) per wave type 0-30, fitted
+/// to the console's own wave pictures (Scrxtchy's PSVita m_waveType gallery)
+/// by rendering each with this module and minimising the difference.
 const PALETTES: [([u32; 5], u32, f32); 31] = [
-    // (type 0's lower colours from 30 s of console footage: the bright band
-    // comes from the swelling light, over a deeper blue)
+    // (type 0 from 30 s of console footage: the bright band comes from the
+    // swelling light, over a deeper blue)
     ([0x0a1b85, 0x1937ad, 0x195bf8, 0x5a9ef6, 0x509ef2], 0xd6ffff, 0.83),
-    ([0xb8c8e1, 0xa9b9e1, 0x92a2e1, 0xe3f3ff, 0xcad4f8], 0xf7feff, 0.75),
-    ([0xff6049, 0xff4835, 0xff3a2a, 0xffc2c3, 0xfe5337], 0xffe0e5, 0.73),
-    ([0xc82321, 0xb81828, 0xb70c33, 0xff4958, 0xd40f40], 0xff585e, 0.72),
-    ([0x002e53, 0x005479, 0x07b0df, 0x3ee4ff, 0x15abe2], 0x4ff0ff, 0.78),
-    ([0x410822, 0x4c0f26, 0x6b1433, 0x89143e, 0x54142e], 0x921445, 0.66),
-    ([0x1a87fb, 0x3450f0, 0x3342f9, 0xc4e6ff, 0x54a6ff], 0xebfeff, 0.78),
-    ([0xc9d7e5, 0x86acd4, 0x659dca, 0xafd9f5, 0xaec8de], 0xc6ebff, 0.75),
-    ([0x030f26, 0x06183c, 0x072050, 0x072051, 0x071e4b], 0x0c3382, 0.90),
-    ([0xde2543, 0xea425d, 0xfa9bae, 0xfff9fd, 0xf1789a], 0xfffeff, 0.74),
-    ([0xdfb600, 0xd8ac02, 0xf3e94c, 0xffc12a, 0xf49f13], 0xfaf667, 0.57),
+    ([0xb5c5e1, 0xa1b0e0, 0x8f9fe1, 0xcfe2ff, 0xc8d2f7], 0xfcffff, 0.82),
+    ([0xff6049, 0xff4835, 0xff3a2a, 0xffc2c3, 0xfe5337], 0xffe0e5, 0.78),
+    ([0xc62222, 0xb5162a, 0xb70b33, 0xfd344a, 0xd30e3f], 0xff5d60, 0.82),
+    ([0x002e53, 0x005479, 0x07b0df, 0x3ee4ff, 0x15abe2], 0x4ff0ff, 0.84),
+    ([0x410822, 0x4b0f25, 0x60142f, 0x7b143a, 0x54142e], 0x961547, 0.62),
+    ([0x1b84fa, 0x354cf0, 0x2b28fa, 0x96baff, 0x429afe], 0xeeffff, 0.80),
+    ([0xc6d5e5, 0x7fa7d2, 0x5d97c7, 0xa5d0eb, 0xacc6dc], 0xcef1ff, 0.74),
+    ([0x030f26, 0x06183c, 0x072050, 0x072051, 0x071e4b], 0x0c3382, 1.00),
+    ([0xde2543, 0xea425d, 0xfa9bae, 0xfff9fd, 0xf1789a], 0xfffeff, 0.82),
+    ([0xdfb600, 0xd6ab02, 0xf1e543, 0xffbe27, 0xf49f13], 0xfcf965, 0.60),
     ([0x000000, 0x000000, 0x000000, 0x000000, 0x000000], 0x000000, 0.50),
-    ([0x1a2041, 0x31438f, 0xdaf0ff, 0x5973d1, 0x2a4093], 0xe4f8ff, 0.49),
-    ([0x000000, 0x060927, 0x1d2d75, 0x152067, 0x06092b], 0x4776c5, 0.55),
-    ([0xf7f2ce, 0xe6d560, 0xea9231, 0xfe7b46, 0xae1329], 0xf9f6dc, 0.70),
-    ([0xfbc9b8, 0xf5a696, 0xf08478, 0xfef2f2, 0xfba892], 0xfff6f7, 0.75),
-    ([0x178375, 0x248c69, 0xb4fee0, 0x6ec0a1, 0x32936a], 0xc7ffef, 0.52),
-    ([0x0091c1, 0x019fce, 0x55ffff, 0x16daff, 0x05b1fc], 0x61ffff, 0.47),
-    ([0x130a37, 0x2c0741, 0x4b025a, 0x7a029c, 0x420764], 0x8a12b1, 0.84),
-    ([0xd3bfb8, 0xbaa39d, 0xb19494, 0xefcec7, 0xeac7c6], 0xfddacf, 0.82),
-    ([0x3e2e21, 0x403427, 0x443a31, 0x704f42, 0x40362d], 0x815b4c, 0.73),
-    ([0x3f0251, 0x7a16a6, 0xb12ee0, 0xff38fb, 0xd835f8], 0xff3fff, 0.76),
-    ([0xd74766, 0xd52550, 0xff86aa, 0xff749b, 0xff1f40], 0xffc7c5, 0.57),
-    ([0xdae0e7, 0xcbcfd6, 0xbabbc3, 0xe8ebf4, 0xc4c6d0], 0xf8fbff, 0.74),
-    ([0xd39fd4, 0xc9a4e7, 0xedc4fe, 0xffe2ff, 0xcda8fe], 0xfff2ff, 0.64),
-    ([0xa7d712, 0x67ac10, 0x81bd18, 0xa7e725, 0x52a812], 0xf7ff35, 0.65),
-    ([0x01acd4, 0x14a1c8, 0x49c8f1, 0x7bdaff, 0x4cc4ef], 0x99efff, 0.77),
-    ([0xdad904, 0xced20b, 0xdce24b, 0xf7faae, 0xd0db54], 0xffffd1, 0.74),
-    ([0x3c4625, 0x4c5b3d, 0x7d8c75, 0xb4b6a4, 0x6a8067], 0xd1d4c7, 0.71),
-    ([0x628e8e, 0x719b9e, 0xa3cac8, 0xd0edea, 0x6fbeb9], 0xeaffff, 0.74),
-    ([0x515360, 0x4a5163, 0x7c8590, 0xbdc5c7, 0x82929d], 0xe1ebe7, 0.80),
+    ([0x191e3d, 0x2f408b, 0xd3eaff, 0x506ac8, 0x283e92], 0xedfeff, 0.54),
+    ([0x000000, 0x060927, 0x1d2d75, 0x152067, 0x06092b], 0x4776c5, 0.42),
+    ([0xf7f2ce, 0xe6d560, 0xea9231, 0xfe7b46, 0xae1329], 0xf9f6dc, 0.88),
+    ([0xfbc7b6, 0xf4a292, 0xf08275, 0xffe2e1, 0xfca892], 0xfff8f8, 0.80),
+    ([0x158175, 0x228c67, 0x9bebca, 0x61b495, 0x319069], 0xd5fffa, 0.60),
+    ([0x0091c1, 0x019fce, 0x55ffff, 0x16daff, 0x05b1fc], 0x61ffff, 0.50),
+    ([0x130a37, 0x2c0741, 0x4b025a, 0x7a029c, 0x420764], 0x8a12b1, 0.86),
+    ([0xd0bdb6, 0xb8a19b, 0xac8b8a, 0xd6b9b6, 0xdebec1], 0xffdfd2, 0.82),
+    ([0x3e2e21, 0x403427, 0x3e352e, 0x62473b, 0x41362e], 0x845e4e, 0.70),
+    ([0x3f0251, 0x7a16a6, 0xb12ee0, 0xff38fb, 0xd835f8], 0xff3fff, 0.80),
+    ([0xd74464, 0xd6224d, 0xff6898, 0xff6b95, 0xff1e40], 0xffcac5, 0.64),
+    ([0xd9dfe6, 0xc3c6cc, 0xb2b3b9, 0xccced7, 0xc3c5ce], 0xfbfdff, 0.74),
+    ([0xd39fd4, 0xc9a4e7, 0xedc4fe, 0xffe2ff, 0xcda8fe], 0xfff2ff, 0.84),
+    ([0x98cc11, 0x5ea810, 0x6aad14, 0x85ce1e, 0x52a812], 0xfeff38, 0.64),
+    ([0x01acd4, 0x14a1c8, 0x49c8f1, 0x7bdaff, 0x4cc4ef], 0x99efff, 0.84),
+    ([0xdad904, 0xced20b, 0xdce24b, 0xf7faae, 0xd0db54], 0xffffd1, 0.80),
+    ([0x3b4625, 0x4a593b, 0x667a5e, 0xadaf9c, 0x647b61], 0xd5d8cb, 0.76),
+    ([0x628e8e, 0x719b9e, 0xa3cac8, 0xd0edea, 0x6fbeb9], 0xeaffff, 0.78),
+    ([0x505360, 0x495063, 0x7a838f, 0xb6bfc2, 0x798995], 0xe7f1ec, 0.88),
+];
+
+/// (slant, sheet thickness, sheet strength) per wave type, fitted the same way.
+const SHAPES: [(f32, f32, f32); 31] = [
+    (0.0, 1.0, 1.0),
+    (-0.00, 0.6, 0.50),
+    (0.25, 0.6, 0.50),
+    (-0.20, 1.3, 0.50),
+    (0.20, 1.7, 1.30),
+    (0.15, 1.7, 0.75),
+    (-0.10, 1.0, 1.30),
+    (0.05, 1.7, 0.50),
+    (-0.00, 0.6, 0.50),
+    (0.05, 1.3, 0.50),
+    (-0.15, 0.6, 0.75),
+    (0.0, 1.0, 1.0),
+    (0.10, 0.6, 0.50),
+    (-0.25, 0.6, 0.50),
+    (0.05, 0.6, 0.50),
+    (0.20, 1.0, 0.75),
+    (-0.20, 0.8, 0.75),
+    (-0.25, 0.6, 0.50),
+    (0.05, 1.3, 1.30),
+    (0.25, 2.2, 1.00),
+    (0.25, 1.7, 0.50),
+    (-0.05, 0.8, 0.75),
+    (0.10, 1.3, 1.30),
+    (0.20, 1.7, 0.75),
+    (0.25, 2.2, 0.50),
+    (0.15, 0.8, 1.30),
+    (0.20, 2.2, 0.75),
+    (0.05, 1.7, 0.50),
+    (-0.00, 2.2, 1.00),
+    (-0.25, 1.7, 0.50),
+    (0.05, 1.0, 1.00),
 ];
 
 /// A wave type's colours as floats.
@@ -99,19 +136,27 @@ fn sheets(kind: i32) -> [(f32, f32, f32, f32, f32, f32); 3] {
         seed ^= seed << 5;
         (seed % 10_000) as f32 / 10_000.0 * 2.0 - 1.0
     };
+    // Each type's fitted thickness and strength (SHAPES) on top.
+    let (_, tk, sk) = SHAPES[kind.clamp(0, 30) as usize];
     BASE.map(|(o, th, st, fq, sp, ph)| {
-        (o + 0.03 * r(), th * (1.0 + 0.35 * r()), st * (1.0 + 0.2 * r()), fq * (1.0 + 0.45 * r()), sp * (1.0 + 0.4 * r()), ph + 3.0 * r())
+        (o + 0.03 * r(), th * (1.0 + 0.35 * r()) * tk, st * (1.0 + 0.2 * r()) * sk, fq * (1.0 + 0.45 * r()), sp * (1.0 + 0.4 * r()), ph + 3.0 * r())
     })
 }
 
-/// How steeply a wave type's sheets rise to the right.
+/// How steeply a wave type's sheets rise to the right (fitted, SHAPES).
 fn slant_of(kind: i32) -> f32 {
-    0.02 + 0.07 * (((kind.clamp(0, 31) as u32).wrapping_mul(40_503) % 97) as f32 / 96.0)
+    match kind.clamp(0, 30) {
+        0 => 0.02, // (wave 0 kept as tuned against console footage)
+        k => SHAPES[k as usize].0,
+    }
 }
 
-/// Wave 7 at (u, v) (measured from a console screenshot): the middle goes from
-/// navy at the top to a brighter blue near the bottom; it falls off to black
-/// towards both sides.
+/// The one wave that doesn't move (the gallery's wave 8; a console screenshot
+/// for its colours): the middle goes from navy at the top to a brighter blue
+/// near the bottom, falling off to black towards both sides.
+const STILL_WAVE: i32 = 8;
+
+/// The still wave at (u, v).
 fn wave7(u: f32, v: f32) -> [f32; 3] {
     const ROWS: [(f32, u32); 5] = [(0.0, 0x071d48), (0.45, 0x09255b), (0.7, 0x0c3078), (0.9, 0x1044a8), (1.0, 0x0c3689)];
     let i = ROWS.iter().rposition(|(s, _)| v >= *s).unwrap_or(0).min(ROWS.len() - 2);
@@ -166,9 +211,9 @@ pub fn frame(from: i32, to: i32, fade: f32, secs: f32) -> Image {
                 light += strength * face * swell * (-d * d).exp();
             }
             let mut c = lerp3(base, p.glow, light.min(1.0));
-            // Wave 7 is the one that doesn't move: a still blue glow rising from
-            // the bottom of the screen, black towards the sides.
-            let w7 = if from == 7 { 1.0 - f } else { 0.0 } + if to == 7 { f } else { 0.0 };
+            // The still wave: a blue glow rising from the bottom of the screen,
+            // black towards the sides.
+            let w7 = if from == STILL_WAVE { 1.0 - f } else { 0.0 } + if to == STILL_WAVE { f } else { 0.0 };
             if w7 > 0.0 {
                 c = lerp3(c, wave7(u, v), w7);
             }
