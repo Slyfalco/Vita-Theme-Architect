@@ -376,6 +376,29 @@ fn sim_bubble(page: i32, slot: i32, icon: Image, label: &str, kind: i32, minis: 
         delay: next() * 150.0,
     }
 }
+/// The stand-ins for Welcome Park and PS Store (original art, see
+/// scripts/gen_sim_stock_icons.py): ((flat, sphere), (flat, sphere)), made once.
+fn stock_icons() -> ((Image, Image), (Image, Image)) {
+    thread_local! {
+        static STOCK: RefCell<Option<((Image, Image), (Image, Image))>> = const { RefCell::new(None) };
+    }
+    STOCK.with(|s| {
+        s.borrow_mut()
+            .get_or_insert_with(|| {
+                let make = |bytes: &[u8]| {
+                    let flat = image_from_png(bytes);
+                    let sphere = crate::sim_art::sphere(&flat);
+                    (flat, sphere)
+                };
+                (
+                    make(include_bytes!("../../../Assets/SimIcons/welcome_park.png")),
+                    make(include_bytes!("../../../Assets/SimIcons/ps_store.png")),
+                )
+            })
+            .clone()
+    })
+}
+
 /// Frames in a launch spin (60 over the 450 ms flight: smooth at 120+ fps).
 const SPIN_FRAMES: usize = 60;
 
@@ -395,6 +418,7 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
         .filter_map(|id| icons.get(id).map(|i| (id, crate::sim_art::sphere(i))))
         .collect();
     let img = |id: &str| spheres.get(id).cloned().unwrap_or_default();
+    let (welcome, store) = stock_icons();
     let mut bubbles: Vec<SimBubble> = SIM_HOME
         .iter()
         .map(|&(page, slot, id, label, kind)| {
@@ -403,7 +427,12 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
             } else {
                 (Vec::new(), Vec::new())
             };
-            sim_bubble(page, slot, img(id), label, kind, minis, labels)
+            let icon = match kind {
+                2 => welcome.1.clone(),
+                3 => store.1.clone(),
+                _ => img(id),
+            };
+            sim_bubble(page, slot, icon, label, kind, minis, labels)
         })
         .collect();
 
@@ -449,7 +478,11 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     }
     let flat: Vec<Image> = SIM_HOME
         .iter()
-        .map(|(_, _, id, ..)| icons.get(*id).cloned().unwrap_or_default())
+        .map(|(_, _, id, _, kind)| match kind {
+            2 => welcome.0.clone(),
+            3 => store.0.clone(),
+            _ => icons.get(*id).cloned().unwrap_or_default(),
+        })
         .chain(std::iter::repeat_n(Image::default(), bubbles.len().saturating_sub(SIM_HOME.len())))
         .collect();
     // Render every themed bubble's launch spin on a worker thread (only the

@@ -974,8 +974,9 @@ component SimAvatar inherits Rectangle {
 component BubbleFace inherits Rectangle {    in property <SimBubble> b;
     in property <length> unit;   // the stage height, for text sizes
     in property <float> alpha: 1;
-    // Theme icon: already a lit, round sphere (sim_art), so no clipping needed.
-    if root.b.kind == 0: Image {
+    // Theme icon, or the Welcome Park / PS Store stand-in (kinds 2, 3): already a
+    // lit, round sphere (sim_art), so no clipping needed.
+    if root.b.kind == 0 || root.b.kind == 2 || root.b.kind == 3: Image {
         source: root.b.icon;
         width: parent.width;
         height: parent.height;
@@ -1011,42 +1012,17 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
             opacity: root.alpha;
         }
     }
-    // Stand-ins for bubbles a theme can't change: a white glass disc, with the
-    // PS Store bag or Welcome Park's "123" on top (kind 4 = a game placeholder).
-    if root.b.kind >= 2: Rectangle {
+    // A game placeholder on the extra pages (kind 4): a plain white glass disc.
+    if root.b.kind == 4: Rectangle {
         width: parent.width * 0.9;
         height: self.width;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: self.width / 2;
-        background: root.b.kind == 3 ? @radial-gradient(circle, #ffffff 0%, #e9f1fb 55%, #b9cbe2 100%)
-            : @radial-gradient(circle, #ffffff 0%, #f2f2f2 55%, #c9c9c9 100%);
-        opacity: root.alpha;
-    }
-    if root.b.kind == 3: Path {
-        width: parent.width * 0.45;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: #1f6fd6;
-        commands: "M5 8 H19 L18 21 H6 Z M9 8 V6 A3 3 0 0 1 15 6 V8 H13.5 V6 A1.5 1.5 0 0 0 10.5 6 V8 Z";
-        opacity: root.alpha;
-    }
-    if root.b.kind == 2: Text {
-        width: parent.width;
-        height: parent.height;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        text: "123";
-        color: #d23c3c;
-        font-size: parent.width * 0.29;
-        font-weight: 800;
+        background: @radial-gradient(circle, #ffffff 0%, #f2f2f2 55%, #c9c9c9 100%);
         opacity: root.alpha;
     }
 }
-
 // The PS Vita simulator, modelled on a screen recording of the console:
 // - home: bubbles in rows of 3, 4, 3, each drifting on its own slow loop
 //   (~12.5 s) and gently breathing; pages scroll vertically (fast ease-out);
