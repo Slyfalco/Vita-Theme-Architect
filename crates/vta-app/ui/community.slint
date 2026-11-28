@@ -380,15 +380,17 @@ component Inspector inherits Panel {
                 // "Vita Validated" (no errors) or "Community" (has errors / unchecked).
                 VerticalLayout {
                     alignment: start;
+                    horizontal-stretch: 0;
+                    // Sized by its own padding, so the label always fits.
                     Rectangle {
                         height: 24px * root.k;
-                        width: val-row.preferred-width + 18px * root.k;
                         border-radius: self.height / 2;
                         background: Community.d-vita-validated ? #0f2b1dbf : #1e293bbf;
                         border-width: 1px;
                         border-color: Community.d-vita-validated ? Palette.success.transparentize(50%) : #ffffff1f;
-                        val-row := HorizontalLayout {
-                            x: 9px * root.k;
+                        HorizontalLayout {
+                            padding-left: 10px * root.k;
+                            padding-right: 10px * root.k;
                             spacing: 4px * root.k;
                             alignment: center;
                             if Community.d-vita-validated: Icon { source: Icons.check-circle; size: 13px * root.k; tint: Palette.success-text; }
