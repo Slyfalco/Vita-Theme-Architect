@@ -24,6 +24,8 @@ export global SettingsState {
     in-out property <string> default-author;
     in-out property <string> theme-library-path;
     in-out property <string> extras-library-path;
+    // Music the simulator plays for themes without BGM (the user's own file; empty = built-in).
+    in-out property <string> sim-music-path;
     in-out property <bool> auto-update-check: true;
     in property <string> update-status;
     in property <bool> update-checking: false;
@@ -65,6 +67,7 @@ export global SettingsState {
 
     callback browse-theme-library();
     callback browse-extras-library();
+    callback browse-sim-music();
     callback check-updates();
     callback open-repo();
     callback app-theme-changed(int);
@@ -167,6 +170,21 @@ component GeneralTab inherits VerticalLayout {
                 icon: Icons.stacks;
                 browse => { SettingsState.browse-extras-library(); }
             }
+        }
+        FormRow {
+            label: "Simulator Music";
+            note: "For themes without BGM";
+            PathRow {
+                text <=> SettingsState.sim-music-path;
+                icon: Icons.music-note;
+                browse => { SettingsState.browse-sim-music(); }
+            }
+        }
+        Text {
+            text: "Optional: pick an audio file of your own (for example the console's home-screen music) for the simulator to play when a theme has no BGM. It stays on this PC and is never put into a theme. Leave empty for the built-in music.";
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            wrap: word-wrap;
         }
         FormRow {
             label: "App Theme";

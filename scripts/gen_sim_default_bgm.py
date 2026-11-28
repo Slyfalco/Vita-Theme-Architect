@@ -72,7 +72,7 @@ def pad_voice(freq, dur, detune, attack=1.0):
     f = freq * (1 + detune)
     wob = 1 + 0.0015 * np.sin(2 * math.pi * 0.21 * t + freq)
     ph = 2 * math.pi * np.cumsum(np.full(n, f) * wob) / SR
-    s = np.sin(ph) + 0.18 * np.sin(3 * ph) + 0.06 * np.sin(5 * ph)
+    s = np.sin(ph) + 0.3 * np.sin(2 * ph) + 0.04 * np.sin(3 * ph)
     # A quick flutter at 32nd-note speed, locked to the tempo (the busy shimmer).
     flutter = 0.65 + 0.35 * np.cos(2 * math.pi * t * 8 / BEAT)
     return s * env_adsr(n, attack, 1.2) * flutter
@@ -133,6 +133,98 @@ def thump(dur=0.35):
     t = np.arange(n) / SR
     f = 50 + 40 * np.exp(-t / 0.04)
     return np.sin(2 * math.pi * np.cumsum(f) / SR) * np.exp(-t / 0.12)
+
+
+def epiano(freq, dur):
+    """A warm electric-piano tone (FM tine), for the verse chords."""
+    n = int((dur + 1.0) * SR)
+    t = np.arange(n) / SR
+    mod = 1.2 * np.exp(-t / 0.25) * np.sin(2 * math.pi * freq * t)
+    s = np.sin(2 * math.pi * freq * t + mod) * np.exp(-t / 1.6)
+    s += 0.15 * np.sin(2 * math.pi * freq * 7 * t) * np.exp(-t / 0.05)
+    trem = 1 - 0.15 * (0.5 + 0.5 * np.sin(2 * math.pi * 4.5 * t))
+    return s * trem * np.minimum(1, t / 0.003) * np.where(t < dur, 1.0, np.exp(-(t - dur) / 0.2))
+
+
+def saw_stab(freq, dur):
+    """A glassy chord stab: near-sine with a soft second harmonic (the stock
+    home-screen synths measure as almost pure tones)."""
+    n = int((dur + 0.5) * SR)
+    t = np.arange(n) / SR
+    s = np.sin(2 * math.pi * freq * t) + 0.38 * np.sin(4 * math.pi * freq * t) + 0.05 * np.sin(6 * math.pi * freq * t)
+    e = np.minimum(1, t / 0.003) * np.exp(-t / (dur + 0.12))
+    return s * e
+
+def square_arp(freq, dur):
+    """A soft, round arpeggio note (sine with a quick second-harmonic ping)."""
+    n = int((dur + 0.15) * SR)
+    t = np.arange(n) / SR
+    s = np.sin(2 * math.pi * freq * t) + 0.3 * np.sin(4 * math.pi * freq * t) * np.exp(-t / 0.03)
+    return s * np.exp(-t / (dur * 1.1)) * np.minimum(1, t / 0.002)
+
+def square_lead(freq, dur, from_freq=None):
+    """The chorus lead: a glassy, flute-like tone gliding into each note."""
+    n = int((dur + 0.3) * SR)
+    t = np.arange(n) / SR
+    f0 = from_freq or freq
+    f = freq + (f0 - freq) * np.exp(-t / 0.04)
+    f = f * (1 + 0.005 * np.sin(2 * math.pi * 5.5 * t) * np.minimum(1, t / 0.35))
+    ph = 2 * math.pi * np.cumsum(f) / SR
+    s = np.sin(ph) + 0.36 * np.sin(2 * ph) + 0.08 * np.sin(3 * ph)
+    e = np.minimum(1, t / 0.015) * np.where(t < dur, 1.0, np.exp(-(t - dur) / 0.12))
+    return s * e
+
+
+def whistle(freq, dur):
+    """A high, pure sustained tone doubling the hook two octaves up."""
+    n = int((dur + 0.3) * SR)
+    t = np.arange(n) / SR
+    f = freq * (1 + 0.003 * np.sin(2 * math.pi * 6 * t))
+    s = np.sin(2 * math.pi * np.cumsum(f) / SR)
+    return s * np.minimum(1, t / 0.03) * np.where(t < dur, 1.0, np.exp(-(t - dur) / 0.1))
+
+
+def perc(low_hz=100.0, accent=1.0):
+    """The percussion hit measured in the stock loop: a bright click with a
+    short low thud under it (~50 ms ring)."""
+    n = int(0.12 * SR)
+    t = np.arange(n) / SR
+    click = RNG.standard_normal(n) * np.exp(-t / 0.0015)
+    click = click - lowpass(click, 5000)
+    thud = np.sin(2 * math.pi * low_hz * t * (1 + 0.5 * np.exp(-t / 0.01))) * np.exp(-t / 0.035)
+    return (1.6 * click + 0.5 * thud * (0.6 + 0.4 * accent)) * accent
+
+def clap():
+    n = int(0.25 * SR)
+    t = np.arange(n) / SR
+    x = RNG.standard_normal(n)
+    e = sum(np.exp(-np.maximum(0, t - k * 0.011) / 0.006) * (t >= k * 0.011) for k in range(3)) + 0.6 * np.exp(-t / 0.06)
+    x = x - lowpass(x, 900)
+    return lowpass(x, 6000) * e
+
+
+def hat(open_=False):
+    n = int((0.25 if open_ else 0.05) * SR)
+    t = np.arange(n) / SR
+    x = RNG.standard_normal(n)
+    x = x - lowpass(x, 7000)
+    return x * np.exp(-t / (0.08 if open_ else 0.012))
+
+
+def sweep(dur, rise=True):
+    """A noise sweep: rising into the chorus, falling out of it."""
+    n = int(dur * SR)
+    t = np.arange(n) / SR
+    x = RNG.standard_normal(n)
+    k = t / dur if rise else 1 - t / dur
+    out = np.zeros(n)
+    acc = 0.0
+    for i in range(n):
+        f = 300 + 6000 * k[i] ** 2
+        a = math.exp(-2 * math.pi * f / SR)
+        acc = (1 - a) * x[i] + a * acc
+        out[i] = acc
+    return out * (k ** 1.5 if rise else (1 - t / dur) ** 2) * 2
 
 
 def bass_pluck(freq):
@@ -212,98 +304,101 @@ def render_once(L, R, offset):
         add(bl, t, sig * gain * (1 - pan) * 1.4)
         add(br, t, sig * gain * pan * 1.4)
 
+    q = BEAT / 4  # a 16th
     for name, first, length in SECTIONS:
         t0 = offset + first * BAR
-        loud = {"intro": 0.75, "verse": 0.8, "verse2": 0.95, "chorus": 1.35, "turn": 0.35}[name]
+        verse = name in ("verse", "verse2")
         prog = CHORUS if name == "chorus" else VERSE
         for b in range(length):
             bar_t = t0 + b * BAR
-            # Intro and the turn use the first / last verse chords.
             idx = (b // 2) % 8 if name not in ("intro", "turn") else (0 if name == "intro" else 7)
             notes, root = prog[idx]
             if prog is VERSE and idx == 6 and b % 2 == 1:
-                notes = [69, 73, 76, 81]  # Asus4 resolves to A
-            # Pads (a new swell every two bars).
-            if b % 2 == 0 or name in ("intro", "turn"):
-                dur = (2 if name not in ("intro", "turn") else length) * BAR + 1.2
-                for i, n in enumerate(notes):
-                    up = 12 if name == "chorus" and i >= len(notes) - 2 else 0
+                notes = [69, 73, 76, 81]
+            tones = sorted(notes)
+
+            # ---- intro / turn: a soft pad swell and the bass.
+            if name in ("intro", "turn"):
+                for i, n in enumerate(tones):
                     for side, det in ((0.0, -0.004), (1.0, 0.004)):
-                        stereo(bar_t, pad_voice(midi(n + up), dur, det * (1 + 0.15 * i)), side, 0.042 * loud)
-            # Bass: verse only (the chorus floats without it, as the reference does).
+                        stereo(bar_t, pad_voice(midi(n), BAR * length + 1.0, det, attack=1.5), side, 0.03)
+            # ---- verse: e-piano chords, mallet pulse, pulsing bass, hats, sparse bells.
             if name in ("intro", "verse", "verse2", "turn"):
-                # A pulsing 16th-note bass line: the root, jumping to the
-                # octave and fifth on a fixed pattern.
                 steps = [0, 0, 12, 0, 0, 7, 0, 12, 0, 0, 12, 0, 7, 0, 12, 0]
                 for st in range(32):
-                    iv = steps[st // 2]
                     accent = 1.0 if st % 8 == 0 else 0.8 if st % 2 == 0 else 0.55
-                    stereo(bar_t + st * BEAT / 8, bass_pluck(midi(root + iv)), 0.5, 0.15 * loud * accent, dry=True)
-            # The eighth-note pulse (not in the intro): chord tones up and down.
-            if name != "intro":
-                tones = sorted(notes)
-                pattern = [0, 2, 1, 3, 2, 1, 3, 2]
+                    stereo(bar_t + st * BEAT / 8, bass_pluck(midi(root + steps[st // 2])), 0.5, 0.09 * accent * (0.6 if name == "turn" else 1.6 if name == "verse2" else 1), dry=True)
+            if verse:
+                lift = 1.15 if name == "verse2" else 1.0
+                # E-piano: chord on beat 1, a re-strike on the "and" of 2.
+                for hit, dur in ((0, 1.4 * BEAT), (2.5, 1.4 * BEAT)):
+                    for i, n in enumerate(tones):
+                        stereo(bar_t + hit * BEAT, epiano(midi(n), dur), 0.3 + 0.4 * (i % 2), 0.05 * lift)
+                # Mallet pulse in eighths.
                 for e in range(8):
-                    n = tones[pattern[e] % len(tones)]
-                    vel = (1.0 if e % 2 == 0 else 0.7) * (0.9 + 0.1 * math.sin(b + e))
-                    pan = swing_pan(b, e * 2) if name == "chorus" else (0.1 if e % 2 else 0.9)
-                    stereo(bar_t + e * BEAT / 2, pluck(midi(n), 0.16), pan, 0.09 * vel * loud, dry=True)
-        # The "tech" layer, bar by bar.
-        for b in range(length):
-            bar_t = t0 + b * BAR
-            idx = (b // 2) % 8 if name not in ("intro", "turn") else 0
-            notes = sorted(prog[idx][0])
-            if name in ("verse", "verse2"):
-                # A fast, quiet 16th-note shimmer high up, and a tick on each beat.
-                for st in range(16):
-                    n = notes[(st * 3) % len(notes)] + 12
-                    stereo(bar_t + st * BEAT / 4, pluck(midi(n), 0.05), 0.0 if st % 2 else 1.0, 0.045 * loud, dry=True)
-                for beat in range(4):
-                    stereo(bar_t + beat * BEAT, tick(), 0.5 + 0.3 * (1 if beat % 2 else -1), 0.07 * loud, dry=True)
-                    stereo(bar_t + beat * BEAT + BEAT / 2, tick(), 0.5, 0.035 * loud, dry=True)
-            if name == "chorus":
-                # A crisp 16th-note pulse that follows the speaker swing.
-                for st in range(16):
-                    n = notes[(st * 2 + st // 4) % len(notes)] + 12
-                    stereo(bar_t + st * BEAT / 4, pluck(midi(n), 0.06), swing_pan(b, st), 0.05 * loud * (1.0 if st % 4 == 0 else 0.7), dry=True)
-            if name == "chorus" and b in (3, 11, 13):
-                # A big low hit on these chorus bars.
-                stereo(bar_t, thump(0.7), 0.5, 0.35 * loud)
-                stereo(bar_t, bass(midi(prog[idx][1]), 0.85 * BAR), 0.5, 0.2 * loud)
-            if name == "verse2" and b % 2 == 1:
-                # Short hard-panned fills at the ends of some bars.
-                fill_side, fill_at = (0.0, 11) if b % 4 == 1 else (1.0, 6)
-                for k2, st in enumerate(range(fill_at, fill_at + 4)):
-                    stereo(bar_t + st * BEAT / 4, bell(midi(notes[-1 - (k2 % 3)]), BEAT / 2), fill_side, 0.17 * loud, dry=True)
-            if name == "chorus":
-                # Soft sub thumps on beats 1 and 3, a chirp every two bars.
-                for beat in (0, 2):
-                    stereo(bar_t + beat * BEAT, thump(), 0.5, 0.28 * loud)
-                # Call and response across the speakers: a bright answer figure
-                # hard left, then hard right, every two bars.
-                if b % 2 == 0:
-                    for st, n, side in ((6, notes[-1] + 12, 0.0), (7, notes[-2] + 12, 0.0), (12, notes[-1] + 12, 1.0), (13, notes[-3] + 12, 1.0)):
-                        stereo(bar_t + st * BEAT / 4, bell(midi(n), BEAT / 2), side, 0.06 * loud)
+                    n = tones[[0, 2, 1, 3, 2, 1, 3, 2][e] % len(tones)] + 12
+                    stereo(bar_t + e * 2 * q, pluck(midi(n), 0.16), 0.15 if e % 2 else 0.85, 0.05 * lift * (1.0 if e % 2 == 0 else 0.7), dry=True)
+                # Percussion, on the patterns measured in the stock loop: verse 1
+                # ticks every eighth (strong on the beats); verse 2 rolls through
+                # the middle of the bar and leaves beat 3 empty.
+                if name == "verse":
+                    hits = {0: 1.0, 2: 0.6, 4: 1.0, 6: 0.6, 8: 1.0, 10: 0.6, 12: 1.0}
+                    low = 108
                 else:
-                    for st, n, side in ((0, notes[-2] + 12, 1.0), (2, notes[-1] + 12, 1.0)):
-                        stereo(bar_t + st * BEAT / 4, bell(midi(n), BEAT / 2), side, 0.05 * loud)
-                if b % 2 == 1:
-                    up = midi(notes[-1])
-                    stereo(bar_t + 3.5 * BEAT, blip(up, up * 2), 0.7, 0.05 * loud)
-                if b % 4 == 3:
-                    down = midi(notes[0] + 12)
-                    stereo(bar_t + 1.75 * BEAT, blip(down * 1.5, down * 0.75, 0.09), 0.3, 0.04 * loud)
-        # Melodies, four bars at a time.
-        if name in ("verse", "verse2", "chorus"):
-            tunes = CHORUS_TUNE if name == "chorus" else VERSE_BELLS
+                    hits = {0: 0.5, 2: 0.5, 3: 0.9, 4: 1.0, 5: 1.0, 6: 0.9, 10: 0.6, 11: 0.6, 12: 0.6, 13: 0.5, 14: 0.5, 15: 0.6}
+                    low = 86
+                for st, acc in hits.items():
+                    stereo(bar_t + st * q, perc(low, acc), 0.4 + 0.2 * (st % 2), 0.09, dry=True)
+                # Second verse: panned bell fills.
+                if name == "verse2" and b % 2 == 1:
+                    side, at = (0.0, 11) if b % 4 == 1 else (1.0, 6)
+                    for k, st in enumerate(range(at, at + 4)):
+                        stereo(bar_t + st * q, bell(midi(tones[-1 - (k % 3)]), BEAT / 2), side, 0.15, dry=True)
+                # A rising sweep in the last bar before the chorus; a falling one after.
+                if b == length - 1:
+                    stereo(bar_t, sweep(BAR, True), 0.5, 0.05)
+            # ---- chorus: no bass, no piano. Saw stabs, square arpeggio, glide lead, claps.
+            if name == "chorus":
+                if b == 0:
+                    stereo(bar_t, sweep(1.6, False), 0.5, 0.06)   # the opening swell
+                # Syncopated saw stabs (hits on 1, the "and" of 2, 4) in the swing pattern.
+                for st in (0, 6, 12):
+                    for i, n in enumerate(tones):
+                        stereo(bar_t + st * q, saw_stab(midi(n), 0.18), swing_pan(b, st), 0.045)
+                # Chiptune arpeggio: 16ths up the chord, two octaves up, following the swing.
+                for st in range(16):
+                    n = tones[(st % 4) % len(tones)] + 24 - (12 if st >= 8 else 0)
+                    stereo(bar_t + st * q, square_arp(midi(n), q * 1.2), swing_pan(b, st), 0.03, dry=True)
+                # Percussion as measured: a 16th roll through the first beat and a
+                # bit, then sparser hits, with a deeper thud.
+                hits = {0: 1.0, 1: 0.8, 2: 0.9, 3: 0.8, 4: 1.0, 6: 0.6, 7: 0.7, 10: 0.8, 11: 0.6, 12: 0.6, 15: 0.5}
+                for st, acc in hits.items():
+                    stereo(bar_t + st * q, perc(86, acc), swing_pan(b, st), 0.1, dry=True)
+                if b in (3, 11, 13):
+                    stereo(bar_t, thump(0.7), 0.5, 0.3)
+                    stereo(bar_t, bass(midi(root), 0.85 * BAR), 0.5, 0.18)
+                if b == length - 1:
+                    stereo(bar_t + 2 * BEAT, sweep(BAR, False), 0.5, 0.04)
+        # ---- melodies, four bars at a time.
+        if verse:
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
-                for beat, note, beats in tunes[ph % 4]:
-                    if name == "chorus":
-                        stereo(base + beat * BEAT, lead(midi(note - 12), beats * BEAT * 0.95), 0.5, 0.085 * loud)
-                        stereo(base + beat * BEAT, bell(midi(note), beats * BEAT), 0.5, 0.04 * loud)
-                    else:
-                        stereo(base + beat * BEAT, bell(midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.09 * loud)
+                for beat, note, beats in VERSE_BELLS[ph % 4]:
+                    stereo(base + beat * BEAT, bell(midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.06)
+        if name == "chorus":
+            for ph in range(length // 4):
+                base = t0 + ph * 4 * BAR
+                prev = None
+                for beat, note, beats in CHORUS_TUNE[ph % 4]:
+                    f = midi(note - 12)
+                    stereo(base + beat * BEAT, square_lead(f, beats * BEAT * 0.92, prev), 0.5, 0.09)
+                    # The high pure line two octaves above, on the held notes.
+                    if beats >= 1:
+                        stereo(base + beat * BEAT, whistle(midi(note + 12), beats * BEAT * 0.9), 0.5, 0.025)
+                    prev = f
+                    # The stabs answer the long notes of the hook, an octave up.
+                    if beats >= 1.5:
+                        stereo(base + (beat + beats * 0.75) * BEAT, saw_stab(midi(note), 0.12), 0.2 if note % 2 else 0.8, 0.05)
 
 def reverb(x):
     """A soft hall: convolution with ~3 s of decaying, smoothed noise."""
@@ -395,6 +490,18 @@ def main():
     gr = np.convolve(gr, ker, "same")
     L3 *= gl
     R3 *= gr
+    # Section levels, as measured: the chorus ~2.5 dB above the first verse.
+    lvl = np.ones(len(L3))
+    for pass_ in range(2):
+        for name, first, length in SECTIONS:
+            g = {"verse": 1.0, "chorus": 1.35, "verse2": 1.0}.get(name, 1.0)
+            i, j = int((pass_ * LOOP + first * BAR) * SR), int((pass_ * LOOP + (first + length) * BAR) * SR)
+            lvl[i:j] = g
+    lvl = np.convolve(lvl, np.ones(int(0.05 * SR)) / int(0.05 * SR), "same")
+    L3 *= lvl
+    R3 *= lvl
+    gl = gl * lvl
+    gr = gr * lvl
     # Warmth: keep the bed mostly below ~2.5 kHz, like the reference mood.
     L3 = lowpass(L3, 3600)
     R3 = lowpass(R3, 3600)
