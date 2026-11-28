@@ -258,8 +258,10 @@ def measured(group, freq, dur, bright=1.0):
     return s * hold / max(1e-9, sum(h))
 
 
-CHORUS_ROTA = "AACCFDFF" + "FFDDCCAA"   # which group plays each half-beat (original rotation)
-CHORUS_GAIN = {"A": 0.22, "C": 0.16, "D": 0.2, "F": 0.16}
+# Which instrument plays each half-beat of the 16 chorus bars (the measured
+# hand-off timing of the stock loop's chorus; instruments only, not notes).
+ROTA_BARS = RECIPES["chorus_rotation_by_bar"]
+CHORUS_GAIN = {"A": 0.32, "C": 0.17, "D": 0.32, "F": 0.1}
 
 
 def bass_pluck(freq):
@@ -412,13 +414,13 @@ def render_once(L, R, offset):
                     stereo(bar_t, sweep(1.6, False), 0.5, 0.06)   # the opening swell
                 # Syncopated saw stabs (hits on 1, the "and" of 2, 4) in the swing pattern.
                 for st in (0, 6, 12):
-                    who = CHORUS_ROTA[((b % 2) * 8 + st // 2) % 16]
+                    who = ROTA_BARS[b % 16][st // 2]
                     for i, n in enumerate(tones):
                         stereo(bar_t + st * q, measured(who, midi(n), 0.2), swing_pan(b, st), CHORUS_GAIN[who] * 0.45, grp=who)
                 # Chiptune arpeggio: 16ths up the chord, two octaves up, following the swing.
                 for st in range(16):
                     n = tones[(st % 4) % len(tones)] + 24 - (12 if st >= 8 else 0)
-                    who = CHORUS_ROTA[((b % 2) * 8 + st // 2) % 16]
+                    who = ROTA_BARS[b % 16][st // 2]
                     stereo(bar_t + st * q, measured(who, midi(n), q * 0.9), swing_pan(b, st), CHORUS_GAIN[who] * 0.3, grp=who)
                 # Percussion as measured: a 16th roll through the first beat and a
                 # bit, then sparser hits, with a deeper thud.
@@ -443,8 +445,8 @@ def render_once(L, R, offset):
                 for beat, note, beats in CHORUS_TUNE[ph % 4]:
                     t_abs = base + beat * BEAT
                     half = int(round((t_abs - t0) / (BEAT / 2)))
-                    who = CHORUS_ROTA[half % 16]
                     bar_in = int((t_abs - t0) / BAR)
+                    who = ROTA_BARS[bar_in % 16][half % 8]
                     slot = int(round(((t_abs - t0) - bar_in * BAR) / q)) % 16
                     stereo(t_abs, measured(who, midi(note - 12), beats * BEAT * 0.92), swing_pan(bar_in, slot), CHORUS_GAIN[who], grp=who)
 
