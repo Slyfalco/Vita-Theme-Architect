@@ -340,7 +340,7 @@ def render_once(L, R, offset):
         # grp: a measured instrument group, tone-shaped to its group later
         if grp:
             if grp not in GROUPS:
-                GROUPS[grp] = [np.zeros(len(L)), np.zeros(len(L)), dry]
+                GROUPS[grp] = [np.zeros(len(L)), np.zeros(len(L)), dry or grp in ("A", "C", "D", "F")]
             bl, br = GROUPS[grp][0], GROUPS[grp][1]
         else:
             bl, br = (DRY[0], DRY[1]) if dry else (L, R)
@@ -404,7 +404,7 @@ def render_once(L, R, offset):
                 if name == "verse2" and b % 2 == 1:
                     side, at = (0.0, 11) if b % 4 == 1 else (1.0, 6)
                     for k, st in enumerate(range(at, at + 4)):
-                        stereo(bar_t + st * q, bell(midi(tones[-1 - (k % 3)]), BEAT / 2), side, 0.15, dry=True)
+                        stereo(bar_t + st * q, bell(midi(tones[-1 - (k % 3)]), BEAT / 2), side, 0.07, dry=True)
                 # A rising sweep in the last bar before the chorus; a falling one after.
                 if b == length - 1:
                     stereo(bar_t, sweep(BAR, True), 0.5, 0.05)
@@ -444,6 +444,21 @@ def render_once(L, R, offset):
                         continue
                     stereo(base + beat * BEAT, measured(vg, midi(note), beats * BEAT), 0.5 + 0.25 * math.sin(note), 0.14, grp=vg)
         if name == "chorus":
+            for k, (bt, blen) in enumerate(BEEPS):
+                bar_in = int(bt / BAR)
+                chord = sorted(CHORUS[(bar_in // 2) % 8][0])
+                # a chord tone placed in the beep register (about 1.5-2.3 kHz)
+                n = chord[(k * 2 + bar_in) % len(chord)]
+                while midi(n) < 1500:
+                    n += 12
+                while midi(n) > 2350:
+                    n -= 12
+                slot = int(round((bt - bar_in * BAR) / q)) % 16
+                stereo(t0 + bt, beep(midi(n), blen), swing_pan(bar_in, slot), 0.045, dry=True)
+            for gt, f0, f1 in GLIDES:
+                bar_in = int(gt / BAR)
+                slot = int(round((gt - bar_in * BAR) / q)) % 16
+                stereo(t0 + gt, glide(f0, f1), swing_pan(bar_in, slot), 0.05)
             for ph in range(length // 4):
                 base = t0 + ph * 4 * BAR
                 for beat, note, beats in CHORUS_TUNE[ph % 4]:
@@ -478,6 +493,35 @@ def match_tone(left, right, group):
     return out[0] * k, out[1] * k
 
 
+def glide(f0, f1, dur=0.4):
+    """A falling 'pew': a pure high tone sliding down (the chorus tech sound)."""
+    n = int((dur + 0.1) * SR)
+    t = np.arange(n) / SR
+    f = f0 * (f1 / f0) ** np.minimum(1, t / dur)
+    s = np.sin(2 * math.pi * np.cumsum(f) / SR) + 0.2 * np.sin(4 * math.pi * np.cumsum(f) / SR)
+    return s * np.minimum(1, t / 0.006) * np.where(t < dur, 1.0, np.exp(-(t - dur) / 0.03))
+
+
+# Where the chorus has its falling glides (seconds from the chorus start, from,
+# to Hz), as measured in the stock loop's chorus.
+GLIDES = [(1.01, 2239, 1507), (2.31, 2110, 1571), (7.69, 2670, 1507), (19.09, 2088, 1507), (21.37, 2239, 1765),
+          (23.63, 2217, 1507), (24.44, 2368, 1507), (30.95, 2820, 2131), (31.30, 2648, 1658)]
+
+
+def beep(freq, dur):
+    """A short, pure electronic beep (no overtones): the chorus's tech layer."""
+    n = int((dur + 0.05) * SR)
+    t = np.arange(n) / SR
+    s = np.sin(2 * math.pi * freq * t)
+    return s * np.minimum(1, t / 0.004) * np.where(t < dur, 1.0 - 0.3 * t / max(dur, 1e-3), 0.7 * np.exp(-(t - dur) / 0.02))
+
+
+# When the chorus's beep layer sounds (seconds from the chorus start, length),
+# as measured in the stock loop's chorus: its rhythm only - the notes here are
+# picked from this piece's own chords.
+BEEPS = [(0.72, 0.22), (1.5, 0.33), (2.13, 0.17), (2.54, 0.15), (2.72, 0.2), (2.93, 0.31), (3.62, 0.17), (4.72, 0.19), (6.42, 0.4), (8.72, 0.21), (9.99, 0.33), (10.4, 0.25), (10.75, 0.3), (11.42, 0.46), (12.09, 0.14), (12.42, 0.2), (12.7, 0.23), (16.72, 0.43), (17.18, 0.14), (17.49, 0.33), (18.14, 0.16), (18.49, 0.31), (20.75, 0.4), (21.44, 0.44), (22.44, 0.17), (23.96, 0.21), (24.74, 0.4), (25.18, 0.14), (25.5, 0.29), (25.87, 0.29), (26.24, 0.15), (26.53, 0.13), (26.83, 0.28), (27.15, 0.33), (27.55, 0.32), (28.08, 0.16), (28.43, 0.19), (28.69, 0.44), (29.17, 0.22), (30.7, 0.2)]
+
+
 def reverb(x):
     """A soft hall: convolution with ~3 s of decaying, smoothed noise."""
     n = int(3.0 * SR)
@@ -510,7 +554,24 @@ def main():
     GROUPS.clear()
     for pass_ in range(2):
         render_once(L, R, pass_ * LOOP)
+    chop = np.ones(total)
+    ramp = int(0.004 * SR)
+    for pass_ in range(2):
+        for name, first, length in SECTIONS:
+            if name != "chorus":
+                continue
+            for b in range(length):
+                row = RECIPES["chorus_silences_by_bar"][b % 16]
+                for k, ch in enumerate(row):
+                    if ch != "_":
+                        continue
+                    i = int((pass_ * LOOP + (first + b) * BAR + k * BAR / 32) * SR)
+                    chop[i:i + int(BAR / 32 * SR)] = 0.0
+    chop = np.convolve(chop, np.ones(ramp) / ramp, "same")
     for grp, (gl_, gr_, dry_) in GROUPS.items():
+        if grp in ("A", "C", "D", "F"):
+            gl_ *= chop
+            gr_ *= chop
         tl, tr = match_tone(gl_, gr_, grp.rstrip("p"))
         if dry_:
             DRY[0] += tl
@@ -579,7 +640,7 @@ def main():
     lvl = np.ones(len(L3))
     for pass_ in range(2):
         for name, first, length in SECTIONS:
-            g = {"verse": 0.8, "chorus": 1.75, "verse2": 0.8}.get(name, 1.0)
+            g = {"verse": 0.95, "chorus": 1.25, "verse2": 1.2}.get(name, 1.0)
             i, j = int((pass_ * LOOP + first * BAR) * SR), int((pass_ * LOOP + (first + length) * BAR) * SR)
             lvl[i:j] = g
     lvl = np.convolve(lvl, np.ones(int(0.05 * SR)) / int(0.05 * SR), "same")
