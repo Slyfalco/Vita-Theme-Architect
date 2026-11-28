@@ -31,6 +31,7 @@ LOOP = 134.15
 BAR = LOOP / BARS
 BEAT = BAR / 4
 RNG = np.random.default_rng(80)
+DRY = []  # the dry rhythm buffers (left, right), filled while rendering
 SECTIONS = [("intro", 0, 2), ("verse", 2, 16), ("chorus", 18, 16), ("verse2", 34, 16), ("chorus", 50, 16), ("turn", 66, 1)]
 
 
@@ -72,7 +73,9 @@ def pad_voice(freq, dur, detune, attack=1.0):
     wob = 1 + 0.0015 * np.sin(2 * math.pi * 0.21 * t + freq)
     ph = 2 * math.pi * np.cumsum(np.full(n, f) * wob) / SR
     s = np.sin(ph) + 0.18 * np.sin(3 * ph) + 0.06 * np.sin(5 * ph)
-    return s * env_adsr(n, attack, 1.2)
+    # A quick flutter at 32nd-note speed, locked to the tempo (the busy shimmer).
+    flutter = 0.65 + 0.35 * np.cos(2 * math.pi * t * 8 / BEAT)
+    return s * env_adsr(n, attack, 1.2) * flutter
 
 
 def pluck(freq, decay=0.45):
@@ -130,6 +133,14 @@ def thump(dur=0.35):
     t = np.arange(n) / SR
     f = 50 + 40 * np.exp(-t / 0.04)
     return np.sin(2 * math.pi * np.cumsum(f) / SR) * np.exp(-t / 0.12)
+
+
+def bass_pluck(freq):
+    """One short note of the pulsing 16th-note bass line."""
+    n = int(0.22 * SR)
+    t = np.arange(n) / SR
+    s = np.sin(2 * math.pi * freq * t) + 0.25 * np.sin(4 * math.pi * freq * t) * np.exp(-t / 0.03)
+    return s * np.exp(-t / 0.03) * np.minimum(1, t / 0.002)
 
 
 def bass(freq, dur):
@@ -195,9 +206,11 @@ def swing_pan(bar, slot):
 
 
 def render_once(L, R, offset):
-    def stereo(t, sig, pan=0.5, gain=1.0):
-        add(L, t, sig * gain * (1 - pan) * 1.4)
-        add(R, t, sig * gain * pan * 1.4)
+    def stereo(t, sig, pan=0.5, gain=1.0, dry=False):
+        # dry: rhythmic parts that keep their attack (little echo, no hall)
+        bl, br = (DRY[0], DRY[1]) if dry else (L, R)
+        add(bl, t, sig * gain * (1 - pan) * 1.4)
+        add(br, t, sig * gain * pan * 1.4)
 
     for name, first, length in SECTIONS:
         t0 = offset + first * BAR
@@ -216,12 +229,16 @@ def render_once(L, R, offset):
                 for i, n in enumerate(notes):
                     up = 12 if name == "chorus" and i >= len(notes) - 2 else 0
                     for side, det in ((0.0, -0.004), (1.0, 0.004)):
-                        stereo(bar_t, pad_voice(midi(n + up), dur, det * (1 + 0.15 * i)), side, 0.075 * loud)
+                        stereo(bar_t, pad_voice(midi(n + up), dur, det * (1 + 0.15 * i)), side, 0.042 * loud)
             # Bass: verse only (the chorus floats without it, as the reference does).
-            if name in ("intro", "verse", "verse2", "turn") and b % 2 == 0:
-                for k in range(2 if name != "turn" else 1):
-                    for beat in (0, 2.5):
-                        stereo(bar_t + k * BAR + beat * BEAT, bass(midi(root), 1.4 * BEAT), 0.5, 0.2 * loud)
+            if name in ("intro", "verse", "verse2", "turn"):
+                # A pulsing 16th-note bass line: the root, jumping to the
+                # octave and fifth on a fixed pattern.
+                steps = [0, 0, 12, 0, 0, 7, 0, 12, 0, 0, 12, 0, 7, 0, 12, 0]
+                for st in range(32):
+                    iv = steps[st // 2]
+                    accent = 1.0 if st % 8 == 0 else 0.8 if st % 2 == 0 else 0.55
+                    stereo(bar_t + st * BEAT / 8, bass_pluck(midi(root + iv)), 0.5, 0.15 * loud * accent, dry=True)
             # The eighth-note pulse (not in the intro): chord tones up and down.
             if name != "intro":
                 tones = sorted(notes)
@@ -230,7 +247,7 @@ def render_once(L, R, offset):
                     n = tones[pattern[e] % len(tones)]
                     vel = (1.0 if e % 2 == 0 else 0.7) * (0.9 + 0.1 * math.sin(b + e))
                     pan = swing_pan(b, e * 2) if name == "chorus" else (0.1 if e % 2 else 0.9)
-                    stereo(bar_t + e * BEAT / 2, pluck(midi(n)), pan, 0.085 * vel * loud)
+                    stereo(bar_t + e * BEAT / 2, pluck(midi(n), 0.16), pan, 0.09 * vel * loud, dry=True)
         # The "tech" layer, bar by bar.
         for b in range(length):
             bar_t = t0 + b * BAR
@@ -240,9 +257,15 @@ def render_once(L, R, offset):
                 # A fast, quiet 16th-note shimmer high up, and a tick on each beat.
                 for st in range(16):
                     n = notes[(st * 3) % len(notes)] + 12
-                    stereo(bar_t + st * BEAT / 4, pluck(midi(n), 0.12), 0.0 if st % 2 else 1.0, 0.04 * loud)
+                    stereo(bar_t + st * BEAT / 4, pluck(midi(n), 0.05), 0.0 if st % 2 else 1.0, 0.045 * loud, dry=True)
                 for beat in range(4):
-                    stereo(bar_t + beat * BEAT, tick(), 0.5 + 0.3 * (1 if beat % 2 else -1), 0.05 * loud)
+                    stereo(bar_t + beat * BEAT, tick(), 0.5 + 0.3 * (1 if beat % 2 else -1), 0.07 * loud, dry=True)
+                    stereo(bar_t + beat * BEAT + BEAT / 2, tick(), 0.5, 0.035 * loud, dry=True)
+            if name == "chorus":
+                # A crisp 16th-note pulse that follows the speaker swing.
+                for st in range(16):
+                    n = notes[(st * 2 + st // 4) % len(notes)] + 12
+                    stereo(bar_t + st * BEAT / 4, pluck(midi(n), 0.06), swing_pan(b, st), 0.05 * loud * (1.0 if st % 4 == 0 else 0.7), dry=True)
             if name == "chorus" and b in (3, 11, 13):
                 # A big low hit on these chorus bars.
                 stereo(bar_t, thump(0.7), 0.5, 0.35 * loud)
@@ -251,7 +274,7 @@ def render_once(L, R, offset):
                 # Short hard-panned fills at the ends of some bars.
                 fill_side, fill_at = (0.0, 11) if b % 4 == 1 else (1.0, 6)
                 for k2, st in enumerate(range(fill_at, fill_at + 4)):
-                    stereo(bar_t + st * BEAT / 4, bell(midi(notes[-1 - (k2 % 3)] + 12), BEAT / 2), fill_side, 0.16 * loud)
+                    stereo(bar_t + st * BEAT / 4, bell(midi(notes[-1 - (k2 % 3)]), BEAT / 2), fill_side, 0.17 * loud, dry=True)
             if name == "chorus":
                 # Soft sub thumps on beats 1 and 3, a chirp every two bars.
                 for beat in (0, 2):
@@ -309,6 +332,8 @@ def main():
     total = int((2 * LOOP + 4) * SR)
     L = np.zeros(total)
     R = np.zeros(total)
+    DRY.clear()
+    DRY.extend([np.zeros(total), np.zeros(total)])
     for pass_ in range(2):
         render_once(L, R, pass_ * LOOP)
     # Ping-pong echo on the whole mix (subtle), then the hall.
@@ -370,9 +395,14 @@ def main():
     gr = np.convolve(gr, ker, "same")
     L3 *= gl
     R3 *= gr
-    # Warmth: keep it mostly below ~2.5 kHz, like the reference mood.
+    # Warmth: keep the bed mostly below ~2.5 kHz, like the reference mood.
     L3 = lowpass(L3, 3600)
     R3 = lowpass(R3, 3600)
+    # The dry rhythm layer on top (crisp attacks), with a touch of short echo.
+    DL = DRY[0]
+    DR = DRY[1]
+    L3 += 1.7 * lowpass(DL, 7000) * gate * gl
+    R3 += 1.7 * lowpass(DR, 7000) * gate * gr
     # The second pass: everything from the first pass's tail is already in it.
     a, b = int(LOOP * SR), int(2 * LOOP * SR)
     st = np.stack([L3[a:b], R3[a:b]], axis=1)
