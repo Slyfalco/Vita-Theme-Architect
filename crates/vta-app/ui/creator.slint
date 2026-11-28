@@ -141,6 +141,7 @@ export global Creator {
     in-out property <bool> sim-muted: true;
     in property <[image]> sim-spin-frames;      // the launched bubble spinning in 3D
     callback sim-launch(int);                   // render those frames for a bubble
+    in property <int> sim-folder-first: -1;     // first folder app's bubble index
     in property <[int]> sim-open-apps;          // open apps, oldest first (max 6)
     callback sim-app-opened(int);
     callback sim-app-closed(int);
@@ -1068,6 +1069,8 @@ component VitaStage inherits Rectangle {
     // Apps currently open (bubble indices, oldest first, at most 6); kept by the
     // app, shown as icons in the info bar next to the home icon.
     in property <[int]> open-apps;
+    // Index of the first folder app in bubbles (they sit on page -1, not shown on the home screen).
+    in property <int> folder-first: -1;
     callback app-opened(int);
     callback app-closed(int);
     in-out property <int> page;
@@ -1352,13 +1355,12 @@ component VitaStage inherits Rectangle {
                     root.armed-index = bi;
                     root.armed-x = self.ccx;
                     root.armed-y = self.ccy;
-                    root.sound("tap");
                 }
             }
             // Faded per piece (face, label), not as a group: a translucent
             // group is redrawn into its own layer every frame.
             property <float> alpha: (bi == root.la-index && !root.home-shown) || bi == root.folder-index ? 0 : min(1, self.ip * 2.5) * (1 - self.zo);
-            visible: b.page < root.page-count && self.alpha > 0.001;
+            visible: b.page >= 0 && b.page < root.page-count && self.alpha > 0.001;
             x: self.ccx * 1px - self.d / 2;
             y: b.page * root.pitch + self.ccy * 1px - self.d / 2;
             width: self.d;
@@ -2211,8 +2213,27 @@ component VitaStage inherits Rectangle {
                         root.sound("swipe");
                     }
                 } else if root.folder-index >= 0 {
-                    // The back button, or anywhere outside the circle, closes the folder.
-                    if root.folder-in >= 1 {
+                    // Tapping an app in the folder opens it; the back button, or
+                    // anywhere else, closes the folder.
+                    if root.folder-in >= 1 && abs(self.mouse-x - self.pressed-x) < 8px && abs(self.mouse-y - self.pressed-y) < 8px {
+                        let col = clamp(round((self.pressed-x / root.width - 0.29) / 0.21), 0, 2);
+                        let row = clamp(round((self.pressed-y / root.height - 0.3) / 0.3), 0, 1);
+                        let j = row * 3 + col;
+                        let cx = root.width * (0.29 + 0.21 * col);
+                        let cy = root.height * (0.3 + 0.3 * row);
+                        let fx = (self.pressed-x - cx) / root.diam;
+                        let fy = (self.pressed-y - cy) / root.diam;
+                        if j < root.bubbles[root.folder-index].minis.length && fx * fx + fy * fy < 0.25 && root.folder-first + j < root.bubbles.length {
+                            root.armed-x = cx / 1px;
+                            root.armed-y = cy / 1px;
+                            root.folder-index = -1;
+                            root.folder-close-at = -1;
+                            root.sound("tap");
+                            root.open-app(root.folder-first + j);
+                        } else {
+                            root.close-folder();
+                        }
+                    } else if root.folder-in >= 1 {
                         root.close-folder();
                     }
                 } else if self.mouse-y - self.pressed-y < -root.height * 0.12 && root.page < root.page-count - 1 {
@@ -2223,7 +2244,9 @@ component VitaStage inherits Rectangle {
                     root.sound("swipe");
                 } else if abs(self.mouse-y - self.pressed-y) < 8px && abs(self.mouse-x - self.pressed-x) < 8px {
                     if root.armed && root.armed-index >= 0 && root.armed-index < root.bubbles.length {
-                        // A tap on a bubble: a folder opens, anything else launches.
+                        // A tap on a bubble (the click sounds on release): a folder
+                        // opens, anything else launches.
+                        root.sound("tap");
                         if root.bubbles[root.armed-index].kind == 1 {
                             root.open-folder(root.armed-index);
                         } else {
@@ -2329,6 +2352,7 @@ component SimPanel inherits Panel {
                 spin-frames: Creator.sim-spin-frames;
                 launch(i) => { Creator.sim-launch(i); }
                 open-apps: Creator.sim-open-apps;
+                folder-first: Creator.sim-folder-first;
                 app-opened(i) => { Creator.sim-app-opened(i); }
                 app-closed(i) => { Creator.sim-app-closed(i); }
                 page <=> Creator.sim-page;
@@ -2505,6 +2529,8 @@ component PreviewColumn inherits VerticalLayout {
                         color: Palette.text-mid;
                         font-size: Type.body-sm;
                         wrap: word-wrap;
+                        // (wraps within the column instead of widening it)
+                        min-width: 1px;
                     }
                 }
             }
