@@ -375,6 +375,14 @@ fn dev_preselect(app: &App) {
     if std::env::var("VTA_DEV_SIMLOCK").is_ok() {
         app.window.global::<Creator>().set_sim_locked(true);
     }
+    // (VTA_DEV_UNLOCK: start on the home screen; VTA_DEV_NOTIFY=n: n unread
+    // notifications, to see the count over the notice image)
+    if std::env::var("VTA_DEV_UNLOCK").is_ok() {
+        app.window.global::<Creator>().set_sim_locked(false);
+    }
+    if let Some(n) = std::env::var("VTA_DEV_NOTIFY").ok().and_then(|v| v.parse().ok()) {
+        app.window.global::<Creator>().set_sim_notifications(n);
+    }
     if std::env::var("VTA_DEV_BGM").is_ok() {
         // Select a theme, then play its BGM once decoded (smoke-tests streaming).
         let w = app.window.as_weak();

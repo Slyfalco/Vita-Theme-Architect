@@ -1909,9 +1909,12 @@ component VitaStage inherits Rectangle {
         border-width: 1px;
         border-color: #ffffffa0;
     }
+    // (Placed as measured in console LiveArea previews: its top-left at 849,-9
+    // of 960x544 with notifications, 849,-14 without; slightly off the
+    // top-right corner, lower with a count like the stock circle.)
     if !root.stock-notice: Image {
-        x: root.width * (1 - 120 / 960);
-        y: 0;
+        x: root.width * 849 / 960;
+        y: root.height * (root.show-new ? -9 : -14) / 544;
         width: root.width * 120 / 960;
         height: root.height * 110 / 544;
         source: root.show-new ? root.new-notice : root.notice;
@@ -1919,21 +1922,30 @@ component VitaStage inherits Rectangle {
     }
     // The unread count, at a fixed spot over the image: white on the stock
     // circle; the notice font colour with the notice glow on a themed image.
+    // (Measured from a console LiveArea preview: the digit centred at 926,30
+    // of 960x544, about 28 px tall, thin, with only a faint glow.)
     if root.show-new: Rectangle {
-        property <length> fs: root.height * 0.062;
-        x: root.width * 0.967 - self.width / 2;
-        y: root.height * 0.059 - self.height / 2;
+        property <length> fs: root.height * 0.066;
+        // (a digit sits above the middle of its text box, which leaves room
+        // for descenders: nudged down so the digit itself is centred)
+        property <length> drop: self.fs * 0.08;
+        x: root.width * 926 / 960 - self.width / 2;
+        y: root.height * 30 / 544 - self.height / 2;
         width: root.height * 0.1;
         height: root.height * 0.1;
         for o in [[-1, 0], [1, 0], [0, -1], [0, 1], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]: Text {
             visible: !root.stock-notice;
-            x: (parent.width - self.width) / 2 + o[0] * parent.fs * 0.09;
-            y: (parent.height - self.height) / 2 + o[1] * parent.fs * 0.09;
+            x: (parent.width - self.width) / 2 + o[0] * parent.fs * 0.045;
+            y: (parent.height - self.height) / 2 + parent.drop + o[1] * parent.fs * 0.045;
             text: root.notifications;
-            color: root.notice-glow.transparentize(35%);
+            color: root.notice-glow.transparentize(70%);
             font-size: parent.fs;
         }
+        // (centred like its glow copies; it used to sit at the box's top-left,
+        // up and left of the glow)
         Text {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + parent.drop;
             text: root.notifications;
             color: root.stock-notice ? white : root.notice-font;
             font-size: parent.fs;
