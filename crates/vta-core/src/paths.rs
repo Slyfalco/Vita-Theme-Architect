@@ -165,6 +165,12 @@ pub fn install_key(install_dir: &str) -> String {
 
 /// `normcase(normpath(dirname(exe)))`.
 pub fn normalised_install_dir(exe: &Path) -> Option<String> {
+    // An installed AppImage is keyed on the image file itself (stable across
+    // launches and updates, which keep its name; two editions side by side in
+    // one folder still get their own data).
+    if let Some(image) = appimage_file(exe) {
+        return Some(normcase(&normpath(&absolute(&image))));
+    }
     let dir = absolute(exe).parent()?.to_path_buf();
     let dir = normcase(&normpath(&dir));
     Some(untranslocated(&dir).unwrap_or(dir))
@@ -246,7 +252,8 @@ pub fn in_program_location(folder: &Path) -> bool {
             roots.push(r.into());
         }
         if let Some(h) = &home {
-            for sub in [".local/bin", ".local/share", ".local/lib"] {
+            // (~/Applications: where AppImage integration tools keep AppImages)
+            for sub in [".local/bin", ".local/share", ".local/lib", "Applications"] {
                 roots.push(h.join(sub));
             }
         }
@@ -267,8 +274,32 @@ pub fn is_dev_build(exe: &Path) -> bool {
     })
 }
 
+/// The `.AppImage` file this run comes from, when the exe runs from inside an
+/// AppImage (Linux). Its runtime mounts the image read-only at a new
+/// `/tmp/.mount_*` folder each launch and sets `APPIMAGE` (the file) and
+/// `APPDIR` (the mount); only trusted when the exe really is in that mount (a
+/// program started from the app inherits the variables).
+pub fn appimage_file(exe: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let appdir = PathBuf::from(std::env::var_os("APPDIR")?);
+    let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    (absolute(exe).starts_with(&appdir) && image.is_file()).then_some(image)
+}
+
 /// The portable data folder, or `None` for an installed build / read-only medium.
 fn portable_base(exe: &Path) -> Option<PathBuf> {
+    // An AppImage is one file: its folder decides (the mount is read-only and
+    // new each launch). Data goes beside the file, like beside a macOS .app.
+    if let Some(image) = appimage_file(exe) {
+        let host = image.parent()?.to_path_buf();
+        if in_program_location(&host) {
+            return None;
+        }
+        let data = host.join("VitaThemeArchitect-data");
+        return is_writable_dir(&data).then_some(data);
+    }
     let exe = absolute(exe);
     let (app_folder, host, data_name) = if cfg!(target_os = "macos") {
         let macos = exe.parent()?.to_path_buf(); // .../Contents/MacOS

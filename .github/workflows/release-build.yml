@@ -23,6 +23,7 @@
 # the platform you cannot build locally, so CI is the primary source for it.
 #
 # Output per job: dist/v3/vitaThemeArchitect-<os>-<arch>-<edition>.{zip|tar.gz}
+# (Linux jobs also produce and upload the portable .AppImage of each edition)
 
 name: Release build (all platforms)
 
@@ -158,6 +159,17 @@ jobs:
           fi
           echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
           echo "Packaged: $PKG"
+          # Linux also ships a portable AppImage per edition.
+          if [ "$EXT" = "tar.gz" ]; then
+            IMG="dist/v3/vitaThemeArchitect-${{ matrix.tag }}-${{ matrix.edition }}.AppImage"
+            if [ ! -s "$IMG" ]; then
+              echo "::error::Expected AppImage not found for ${{ matrix.tag }} ${{ matrix.edition }}."
+              ls -la dist/v3 || true
+              exit 1
+            fi
+            echo "img=$IMG" >> "$GITHUB_OUTPUT"
+            echo "Packaged: $IMG"
+          fi
 
       - name: Headless smoke launch (Linux, best effort, non-gating)
         if: runner.os == 'Linux'
@@ -174,6 +186,16 @@ jobs:
           if kill -0 "$PID" 2>/dev/null; then echo "smoke OK: still running"; kill "$PID" 2>/dev/null || true
           else wait "$PID"; RC=$?; echo "app exited early rc=$RC (output withheld)"; fi
           rm -f smoke.log
+          # The AppImage too (extracted, as runners have no FUSE).
+          IMG="${{ steps.pkg.outputs.img }}"
+          if [ -n "$IMG" ] && [ -f "$IMG" ]; then
+            chmod +x "$IMG"
+            APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a timeout 25 "$IMG" >smoke.log 2>&1 &
+            PID=$!; sleep 22
+            if kill -0 "$PID" 2>/dev/null; then echo "AppImage smoke OK: still running"; kill "$PID" 2>/dev/null || true
+            else wait "$PID"; RC=$?; echo "AppImage exited early rc=$RC (output withheld)"; fi
+            rm -f smoke.log
+          fi
 
       - name: Upload to the GitHub release
         shell: bash
@@ -181,10 +203,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.release_tag }}
           PKG: ${{ steps.pkg.outputs.pkg }}
+          IMG: ${{ steps.pkg.outputs.img }}
         run: |
           TAG="${TAG:-v3.0}"
           echo "Uploading $PKG to release $TAG"
           gh release upload "$TAG" "$PKG" --clobber --repo "$GITHUB_REPOSITORY"
+          if [ -n "$IMG" ]; then
+            echo "Uploading $IMG to release $TAG"
+            gh release upload "$TAG" "$IMG" --clobber --repo "$GITHUB_REPOSITORY"
+          fi
 
       - name: Upload artifact (backup copy)
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882  # v4.4.3

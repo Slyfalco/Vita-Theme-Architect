@@ -26,7 +26,7 @@ Then:
 
 - **Windows** — run the installer (`…-setup.exe`, or the small `…-online-setup.exe`) and choose your edition, or use the portable `.zip`.
 - **macOS** — open the `.dmg` and drag the app to Applications, or use the portable `.zip`.
-- **Linux** — extract the `.tar.gz` and run the app.
+- **Linux** — download the `.AppImage`, make it executable (`chmod +x`) and run it; or extract the `.tar.gz` and run the app. Either way the system needs GTK 3, WebKitGTK 4.1 and xkbcommon (installed on most desktops; on Debian/Ubuntu: `libgtk-3-0 libwebkit2gtk-4.1-0 libxkbcommon-x11-0`). Settings and themes kept beside a portable AppImage live in a `VitaThemeArchitect-data` folder next to it.
 
 The in-app updater keeps you on the same edition and preserves your settings and library.
 
@@ -56,7 +56,7 @@ cargo run -p xtask --release -- package --edition standard  # without it
 cargo run -p xtask --release -- package --edition both
 ```
 
-The app folder and its `.zip` / `.tar.gz` are written to `dist/v3/`.
+The app folder and its `.zip` / `.tar.gz` (plus an `.AppImage` on Linux; `--no-appimage` skips it) are written to `dist/v3/`.
 
 ## Platform notes
 
