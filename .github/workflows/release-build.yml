@@ -311,11 +311,15 @@ jobs:
         run: |
           TAG="${TAG:-v3.0}"
           found=0
-          for f in "dist/v3/vitaThemeArchitect-${{ matrix.tag }}-setup.exe" \
-                   "dist/v3/vitaThemeArchitect-${{ matrix.tag }}-online-setup.exe"; do
-            if [ -f "$f" ]; then echo "upload $f"; gh release upload "$TAG" "$f" --clobber --repo "$GITHUB_REPOSITORY"; found=1; fi
+          # (dist/v3 is where the installer scripts write; dist/ for tooling
+          # staged from an older copy of the installer secret)
+          for name in "vitaThemeArchitect-${{ matrix.tag }}-setup.exe" \
+                      "vitaThemeArchitect-${{ matrix.tag }}-online-setup.exe"; do
+            for f in "dist/v3/$name" "dist/$name"; do
+              if [ -f "$f" ]; then echo "upload $f"; gh release upload "$TAG" "$f" --clobber --repo "$GITHUB_REPOSITORY"; found=1; break; fi
+            done
           done
-          [ "$found" = "1" ] || { echo "::error::no installer .exe produced"; ls -la dist/v3 || true; exit 1; }
+          [ "$found" = "1" ] || { echo "::error::no installer .exe produced"; ls -la dist dist/v3 || true; exit 1; }
 
   # macOS drag-to-Applications .dmg installers. Just repackages the already-built .app
   # from the release's portable zip (hdiutil + an Applications symlink) — no release
