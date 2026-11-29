@@ -107,7 +107,7 @@ pub fn render(app: &AppWindow, page1_wave: i32, done: impl FnOnce(Result<Rendere
         let result = (|| {
             snap.set_lock(true);
             let lock = snap.window().take_snapshot().map_err(|e| fail(&e))?;
-            let dir = std::env::temp_dir().join(format!("vta_previews_{}", std::process::id()));
+            let dir = temp_dir();
             let _ = std::fs::create_dir_all(&dir);
             let out = Rendered { home: dir.join("home.png"), lock: dir.join("lock.png") };
             save_png(&home, &out.home)?;
@@ -119,6 +119,11 @@ pub fn render(app: &AppWindow, page1_wave: i32, done: impl FnOnce(Result<Rendere
             d(result);
         }
     });
+}
+
+/// Where this run keeps the rendered previews and thumbnail until a build uses them.
+pub fn temp_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("vta_previews_{}", std::process::id()))
 }
 
 // ---- the thumbnail
@@ -176,7 +181,7 @@ pub fn thumbnail(wallpaper: Option<&Path>, icons: &[image::DynamicImage]) -> Res
             }
         }
     }
-    let dir = std::env::temp_dir().join(format!("vta_previews_{}", std::process::id()));
+    let dir = temp_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("thumb.png");
     image::DynamicImage::ImageRgba8(canvas).to_rgb8().save(&path).map_err(|e| format!("Could not save the thumbnail: {e}"))?;

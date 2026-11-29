@@ -178,6 +178,16 @@ pub fn release_audio() {
     SIM_BGM.with(|s| s.borrow_mut().1 = None);
 }
 
+/// On quitting: the creator's temporary files go (the simulator's AT9 of the
+/// theme's music, the rendered previews). A run that was killed leaves them;
+/// the next start clears those (tasks::clear_stale_temp).
+pub fn clear_temp() {
+    if let Some(t) = SIM_TEMP_AT9.with(|t| t.borrow_mut().take()) {
+        let _ = std::fs::remove_file(t);
+    }
+    let _ = std::fs::remove_dir_all(crate::previews::temp_dir());
+}
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     /// Keeps the simulator clock ticking.
@@ -670,7 +680,8 @@ fn sync_sim_bgm(app: &AppWindow) {
             // Whole-song loop when no custom loop start is set (loop start 0).
             let mut h = std::collections::hash_map::DefaultHasher::new();
             std::hash::Hash::hash(&key, &mut h);
-            let dest = std::env::temp_dir().join(format!("vta-sim-bgm-{:x}.at9", std::hash::Hasher::finish(&h)));
+            // (tagged with this run's process id, see tasks::clear_stale_temp)
+            let dest = std::env::temp_dir().join(format!("vta-sim-bgm-{}-{:x}.at9", std::process::id(), std::hash::Hasher::finish(&h)));
             if dest.is_file() {
                 Ok(dest)
             } else {
@@ -1091,14 +1102,8 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
 /// asks first when it has unsaved changes - a new theme in progress, or edits
 /// to an existing theme not yet saved. (Just switching pages keeps the work.)
 pub fn leave(app: &AppWindow, then: impl FnOnce(&AppWindow) + 'static) {
-    if STATE.with(|s| s.borrow().dirty) {
-        let title = app.global::<Creator>().get_title().to_string();
-        let editing = STATE.with(|s| s.borrow().editing.is_some());
-        let text = if editing {
-            format!("Your changes to '{title}' haven't been saved. Continuing will discard them.")
-        } else {
-            format!("The new theme '{title}' hasn't been saved. Continuing will discard it.")
-        };
+    if let Some(what) = unsaved(app) {
+        let text = format!("{what} Continuing will discard {}.", if STATE.with(|s| s.borrow().editing.is_some()) { "them" } else { "it" });
         dialogs::confirm(app, DialogIcon::Warning, "Discard unsaved changes?", &text, "Discard", true, move |app| {
             STATE.with(|s| s.borrow_mut().dirty = false);
             then(app);
@@ -1154,6 +1159,22 @@ pub fn used_sources() -> Vec<PathBuf> {
 
 pub fn is_dirty() -> bool {
     STATE.with(|s| s.borrow().dirty)
+}
+
+/// What unsaved work the creator holds, in a sentence (None if nothing): a new
+/// theme in progress, or edits to an existing theme not yet saved.
+pub fn unsaved(app: &AppWindow) -> Option<String> {
+    let (dirty, editing) = STATE.with(|s| (s.borrow().dirty, s.borrow().editing.is_some()));
+    if !dirty {
+        return None;
+    }
+    let title = app.global::<Creator>().get_title().to_string();
+    let name = if title.trim().is_empty() { String::new() } else { format!(" '{title}'") };
+    Some(if editing {
+        format!("Your changes to{name} haven't been saved.")
+    } else {
+        format!("The new theme{name} hasn't been saved.")
+    })
 }
 
 fn open_color_picker(app: &AppWindow, id: &str) {
