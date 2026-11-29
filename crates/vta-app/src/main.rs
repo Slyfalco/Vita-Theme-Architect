@@ -345,6 +345,10 @@ fn dev_preselect(app: &App) {
         };
         app.window.global::<Shell>().invoke_navigate(page);
     }
+    // (VTA_DEV_DIRTY=1: the creator holds unsaved work, to try the close warning)
+    if std::env::var("VTA_DEV_DIRTY").is_ok() {
+        app.window.global::<Creator>().invoke_edited();
+    }
     if let Some(t) = std::env::var("VTA_DEV_TAB").ok().and_then(|v| v.parse().ok()) {
         app.window.global::<SettingsState>().set_tab(t);
     }
@@ -599,6 +603,7 @@ fn main() -> Result<(), slint::PlatformError> {
     bgm_view::release();
     audio::stop_all();
     icongen_view::cleanup();
+    creator_view::clear_temp();
     drop(app_slot);
     Ok(())
 }
