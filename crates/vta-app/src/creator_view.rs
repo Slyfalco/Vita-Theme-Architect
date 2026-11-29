@@ -251,6 +251,12 @@ fn parse_argb(hex: &str) -> slint::Color {
         .unwrap_or(slint::Color::from_rgb_u8(255, 255, 255))
 }
 
+/// A theme text colour as the console draws it: its alpha ignored (see where
+/// the simulator's colours are set).
+fn solid(c: slint::Color) -> slint::Color {
+    slint::Color::from_argb_u8(255, c.red(), c.green(), c.blue())
+}
+
 fn normalise_hex(hex: &str) -> String {
     let h = hex.trim().trim_start_matches('#').to_lowercase();
     if h.len() == 6 {
@@ -476,28 +482,35 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     }
 
     let col = |st: &State, id: &str, def: &str| parse_argb(st.colors.get(id).map(String::as_str).unwrap_or(def));
+    // Text is drawn in its colour at full strength: the console ignores the
+    // alpha of text colours (themes with m_indicatorColor/m_noticeFontColor
+    // 00ffffff show plain white text in their console previews, and a 39%-alpha
+    // red status bar shows solid red). Backgrounds, borders and the glow keep
+    // their alpha (translucent notification bubbles are common and intended).
+    let text = |st: &State, id: &str, def: &str| solid(col(st, id, def));
     c.set_sim_bar_color(col(st, "m_barColor", "ff000000"));
-    c.set_sim_indicator_color(col(st, "m_indicatorColor", "ffffffff"));
-    c.set_sim_date_color(col(st, "m_dateColor", "ffffffff"));
+    c.set_sim_indicator_color(text(st, "m_indicatorColor", "ffffffff"));
+    c.set_sim_date_color(text(st, "m_dateColor", "ffffffff"));
     c.set_sim_notify_border(col(st, "m_notifyBorderColor", "ffcccccc"));
     c.set_sim_notify_bg(col(st, "m_notifyBgColor", "ffffffff"));
-    c.set_sim_notify_font(col(st, "m_notifyFontColor", "ffffffff"));
-    c.set_sim_notice_font(col(st, "m_noticeFontColor", "ffffffff"));
+    c.set_sim_notify_font(text(st, "m_notifyFontColor", "ffffffff"));
+    c.set_sim_notice_font(text(st, "m_noticeFontColor", "ffffffff"));
     c.set_sim_notice_glow(col(st, "m_noticeGlowColor", "ffca0000"));
 
     // Page 1 (br1) then every additional page; a page with no wallpaper stays dark.
     // Labels use the global font colour, or each page's own when that is enabled.
     let font = st.colors.get("m_fontColor").cloned().unwrap_or_else(|| "ffffffff".into());
     let mut srcs = vec![st.sources.get("br1.png").cloned().unwrap_or_default()];
-    let mut fonts = vec![parse_argb(&font)];
+    // (label text, so solid like the other text colours)
+    let mut fonts = vec![solid(parse_argb(&font))];
     for p in &st.pages {
         srcs.push(p.src.clone());
-        fonts.push(parse_argb(if st.use_global || p.color.is_empty() { &font } else { &p.color }));
+        fonts.push(solid(parse_argb(if st.use_global || p.color.is_empty() { &font } else { &p.color })));
     }
     // The stock pages exist even without a wallpaper (the wave shows instead).
     while srcs.len() < SIM_MIN_PAGES {
         srcs.push(String::new());
-        fonts.push(parse_argb(&font));
+        fonts.push(solid(parse_argb(&font)));
     }
     srcs.truncate(10);
     fonts.truncate(10);
