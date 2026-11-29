@@ -198,24 +198,27 @@ fn build_edition(edition: &str) -> Result<PathBuf, String> {
         std::fs::remove_dir_all(&folder)
             .map_err(|e| format!("could not clear {} (is the app still running from it?): {e}", folder.display()))?;
     }
-    let (app_root, exe_dir) = if cfg!(target_os = "macos") {
+    // macOS: the .app keeps only the executable in Contents/MacOS; data goes in
+    // Contents/Resources and libraries (the release module) in
+    // Contents/Frameworks, as code signing and notarisation require.
+    let (app_root, exe_dir, data_dir, lib_dir) = if cfg!(target_os = "macos") {
         let app = folder.join(MAC_APP);
-        let macos = app.join("Contents/MacOS");
-        std::fs::create_dir_all(app.join("Contents/Resources")).map_err(|e| e.to_string())?;
-        std::fs::write(app.join("Contents/Info.plist"), info_plist(&version())).map_err(|e| e.to_string())?;
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(contents.join("Resources")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(contents.join("Frameworks")).map_err(|e| e.to_string())?;
+        std::fs::write(contents.join("Info.plist"), info_plist(&version())).map_err(|e| e.to_string())?;
         let icns = root.join("Assets/app_icon.icns");
         if icns.is_file() {
-            std::fs::copy(&icns, app.join("Contents/Resources/app_icon.icns")).map_err(|e| e.to_string())?;
+            std::fs::copy(&icns, contents.join("Resources/app_icon.icns")).map_err(|e| e.to_string())?;
         }
-        (app, macos)
+        (app.clone(), contents.join("MacOS"), contents.join("Resources"), contents.join("Frameworks"))
     } else {
-        (folder.clone(), folder.clone())
+        (folder.clone(), folder.clone(), folder.clone(), folder.clone())
     };
     std::fs::create_dir_all(&exe_dir).map_err(|e| e.to_string())?;
     let exe = exe_dir.join(&exe_name);
     std::fs::copy(&built, &exe).map_err(|e| format!("copy exe: {e}"))?;
-    stage_data(&root, &exe_dir, ai)?;
-    prune_empty_dirs(&folder);
+    stage_data(&root, &data_dir, ai)?;
 
     // Integrity manifest (Windows/Linux; macOS uses its code signature) — after
     // every shipped file is in place, before the release hook and signing.
@@ -236,11 +239,13 @@ fn build_edition(edition: &str) -> Result<PathBuf, String> {
             } else {
                 Command::new(&hook)
             };
-            run(c.arg("--bind").arg("--exe").arg(&exe).arg("--app-dir").arg(&exe_dir).env("VTA_BUILD_EXE", &exe).current_dir(&root))?;
+            run(c.arg("--bind").arg("--exe").arg(&exe).arg("--app-dir").arg(&lib_dir).env("VTA_BUILD_EXE", &exe).current_dir(&root))?;
         } else {
             println!("  WARNING: VTA_RELEASE_SCRIPT is set but the file was not found — building non-release.");
         }
     }
+    // (after the hook: e.g. Contents/Frameworks stays empty in a non-release build)
+    prune_empty_dirs(&folder);
     let _ = app_root;
     Ok(folder)
 }

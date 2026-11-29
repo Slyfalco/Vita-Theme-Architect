@@ -42,3 +42,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The submission window's web view is WebKitGTK on Linux: it lives in a GTK
+# window (the version wry itself uses).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"

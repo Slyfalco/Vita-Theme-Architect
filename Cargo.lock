@@ -6396,6 +6396,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "cpal",
+ "gtk",
  "image",
  "libc",
  "rfd",

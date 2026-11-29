@@ -228,10 +228,13 @@ mod native {
         NATIVE
             .get_or_init(|| {
                 let exe = std::env::current_exe().ok()?;
-                let path = exe.parent()?.join(lib_name());
-                if !path.is_file() {
-                    return None;
-                }
+                let dir = exe.parent()?;
+                // Beside the exe; in the macOS .app, in Contents/Frameworks (where
+                // libraries belong for code signing).
+                let path = [dir.parent().map(|contents| contents.join("Frameworks").join(lib_name())).filter(|_| cfg!(target_os = "macos")), Some(dir.join(lib_name()))]
+                    .into_iter()
+                    .flatten()
+                    .find(|p| p.is_file())?;
                 // SAFETY: loading the official module shipped beside the executable;
                 // symbols are resolved with the documented signatures above.
                 unsafe {
