@@ -211,7 +211,8 @@ pub fn upload_theme(
         .map_err(err)?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file())
+        // (not .DS_Store, ._* and the like: see library::is_junk)
+        .filter(|p| p.is_file() && !p.file_name().is_some_and(|n| crate::library::is_junk(&n.to_string_lossy())))
         .collect();
     files.sort();
     let mut ftp = connect(ip, port, Duration::from_secs(20))?;
@@ -384,7 +385,11 @@ pub fn download_themes(
                 crate::txn::discard(&local);
                 break;
             }
-            Ok(()) => match crate::txn::commit_new(library, &local) {
+            Ok(()) => match {
+                // (names to the case theme.xml uses, see library::fix_name_case)
+                crate::library::fix_name_case(&local);
+                crate::txn::commit_new(library, &local)
+            } {
                 Ok(dir) => imported.push(dir),
                 Err(e) => {
                     crate::txn::discard(&local);

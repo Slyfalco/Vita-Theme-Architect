@@ -109,15 +109,42 @@ fn is_executable(_p: &Path) -> bool {
     true
 }
 
-/// `Popen.terminate()`: SIGTERM on Unix, `TerminateProcess` on Windows.
+/// `Popen.terminate()`, for the whole tree the child started (pip's builds, the
+/// worker's helpers): on Unix SIGTERM to its process group (it gets its own, see
+/// [`run_process`]); on Windows `taskkill /T` (the child and its descendants).
 pub fn terminate(child: &mut Child) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
-    }
+    terminate_pid(child.id());
     #[cfg(not(unix))]
     {
         let _ = child.kill();
+    }
+}
+
+fn terminate_pid(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: signals the process group the child leads (negative pid).
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        hide_window(&mut cmd, true);
+        let _ = cmd.status();
+    }
+}
+
+/// Children started by [`run_process`] that are still running.
+static RUNNING: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Stop every child still running (the app is quitting): otherwise a generation
+/// keeps the GPU busy, or pip keeps installing, with no app left to watch it —
+/// no OS ends a program's children when it exits.
+pub fn stop_all() {
+    let pids: Vec<u32> = std::mem::take(&mut *RUNNING.lock().unwrap_or_else(|e| e.into_inner()));
+    for pid in pids {
+        terminate_pid(pid);
     }
 }
 
@@ -178,8 +205,23 @@ pub fn run_process(
         .stdout(writer.try_clone()?)
         .stderr(writer);
     hide_window(&mut cmd, true);
+    // Its own process group on Unix, so cancelling also stops what it started.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn()?;
     drop(cmd); // closes our copies of the pipe's write end, so EOF arrives
+    let pid = child.id();
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    struct Unregister(u32);
+    impl Drop for Unregister {
+        fn drop(&mut self) {
+            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != self.0);
+        }
+    }
+    let _unregister = Unregister(pid);
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
     std::thread::spawn(move || {
         let mut reader = reader;

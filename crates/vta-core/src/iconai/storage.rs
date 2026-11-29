@@ -18,8 +18,10 @@ pub const MODEL_SETUPS: &[(&str, bool, &str)] = &[
 
 pub type FileSet = BTreeSet<RepoFile>;
 
-/// v2 `_folder_size(folder)`: bytes used by a folder's files (symlinked files count
-/// their target; symlinked folders aren't followed).
+/// v2 `_folder_size(folder)`: bytes used by a folder's files. Symlinks aren't
+/// counted: on macOS/Linux the Hugging Face cache keeps each model file once in
+/// `blobs/` and links to it from `snapshots/`, so counting link targets counted
+/// every model twice (Windows caches copy files instead, which hid it).
 pub fn folder_size(folder: &Path) -> u64 {
     let mut total = 0;
     let mut folders = vec![folder.to_path_buf()];
@@ -27,9 +29,12 @@ pub fn folder_size(folder: &Path) -> u64 {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
             if ft.is_dir() {
                 folders.push(e.path());
-            } else if let Ok(m) = std::fs::metadata(e.path()) {
+            } else if let Ok(m) = e.metadata() {
                 total += m.len();
             }
         }
@@ -123,6 +128,13 @@ impl IconAi {
         let icon_ai = self.icon_ai_dir();
         let runtime_dir = self.runtime_dir();
         let mut total = if icon_ai.is_dir() { folder_size(&icon_ai) } else { 0 };
+        // An installed build keeps the app's models in the shared per-user folder,
+        // outside this install's icon_ai: count them too (once), or the total
+        // leaves them out and "other" comes out as nothing.
+        let models = self.models_dir();
+        if !shared && models.is_dir() && !models.starts_with(&icon_ai) {
+            total += folder_size(&models);
+        }
         let runtime = if runtime_dir.is_dir() { folder_size(&runtime_dir) } else { 0 };
         let helpers_set: FileSet = helper_model_files(true).into_iter().collect();
         let helpers = self.files_size(&helpers_set);

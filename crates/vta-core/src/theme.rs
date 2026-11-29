@@ -273,6 +273,25 @@ pub fn parse_theme_xml(xml_path: &Path) -> ThemeData {
         .unwrap_or_else(invalid_theme)
 }
 
+/// Every file a theme.xml points to: the text of each element whose name ends
+/// in `FilePath` (wallpapers and their thumbnails, icons, BGM, previews, the
+/// lock screen…), including tags the model above doesn't read. Empty if the
+/// file can't be read.
+pub fn referenced_files(xml_path: &Path) -> Vec<String> {
+    let Some(text) = std::fs::read(xml_path).ok().and_then(|b| decode_xml(&b)) else { return Vec::new() };
+    let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let Ok(doc) = roxmltree::Document::parse_with_options(&text, options) else { return Vec::new() };
+    let mut out: Vec<String> = doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name().ends_with("FilePath"))
+        .filter_map(|n| n.text().map(|t| t.trim().to_string()))
+        .filter(|t| !t.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------

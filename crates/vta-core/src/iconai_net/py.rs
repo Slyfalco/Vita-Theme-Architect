@@ -228,9 +228,12 @@ pub fn head_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// `os.path.basename` of a string path (both separators on Windows, `/` elsewhere).
+/// `os.path.basename` of a string path, splitting at both separators on every OS:
+/// it's used on zip entry names, and zips made on Windows (e.g. PowerShell's
+/// Compress-Archive) store `Theme\theme.xml`, which must read the same on
+/// macOS/Linux.
 pub fn basename(p: &str) -> &str {
-    let cut = if cfg!(windows) { p.rfind(['/', '\\']) } else { p.rfind('/') };
+    let cut = p.rfind(['/', '\\']);
     match cut {
         Some(i) => &p[i + 1..],
         None => p,

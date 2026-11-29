@@ -27,6 +27,10 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let Some(rel) = entry.enclosed_name() else { continue };
+        // (macOS/Windows clutter isn't part of a theme, see library::is_junk)
+        if rel.components().any(|c| crate::library::is_junk(&c.as_os_str().to_string_lossy())) {
+            continue;
+        }
         let out = dest.join(rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -45,6 +49,9 @@ pub fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        if crate::library::is_junk(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let to = dst.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             copy_dir(&entry.path(), &to)?;
@@ -64,15 +71,43 @@ fn title_of(dir: &Path) -> String {
         .unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
+/// True when `dir` holds a theme.xml (in any letter case, see `fix_name_case`).
+fn has_theme_xml(dir: &Path) -> bool {
+    dir.join("theme.xml").is_file()
+        || std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("theme.xml") && e.path().is_file()))
+}
+
+/// Finish an import whose files are in the working folder `work`: names fixed
+/// to the case theme.xml uses, validated, then added to the library (or the
+/// working folder is thrown away).
+fn finish_import(library: &Path, work: &Path) -> ImportResult {
+    let fail = |e: (String, String)| -> ImportResult {
+        crate::txn::discard(work);
+        Err(e)
+    };
+    crate::library::fix_name_case(work);
+    if !work.join("theme.xml").exists() {
+        return fail(("Import Error".into(), "Theme is missing theme.xml.".into()));
+    }
+    let data = parse_theme_xml(&work.join("theme.xml"));
+    if let Some(p) = find_theme_problem(work, &data) {
+        return fail((p.title, p.message));
+    }
+    match crate::txn::commit_new(library, work) {
+        Ok(target) => Ok(title_of(&target)),
+        Err(e) => fail(("Import Error".into(), e)),
+    }
+}
+
 /// Copy a theme folder into a new library folder: into a working folder first,
-/// added to the library only once complete (see `txn`).
-fn add_copy(library: &Path, src: &Path) -> Result<PathBuf, String> {
-    let work = crate::txn::new_dir(library).map_err(|e| e.to_string())?;
+/// added to the library only once complete and valid (see `txn`).
+fn add_copy(library: &Path, src: &Path) -> ImportResult {
+    let work = crate::txn::new_dir(library).map_err(|e| ("Import Error".to_string(), format!("Failed to copy folder: {e}")))?;
     if let Err(e) = copy_dir(src, &work) {
         crate::txn::discard(&work);
-        return Err(e.to_string());
+        return Err(("Import Error".into(), format!("Failed to copy folder: {e}")));
     }
-    crate::txn::commit_new(library, &work).inspect_err(|_| crate::txn::discard(&work))
+    finish_import(library, &work)
 }
 
 /// v2 `import_zip_from_path`: extract into a new library folder, then validate
@@ -80,37 +115,20 @@ fn add_copy(library: &Path, src: &Path) -> Result<PathBuf, String> {
 /// interrupted import never leaves a half theme in the library.
 pub fn import_zip(library: &Path, zip: &Path) -> ImportResult {
     let work = crate::txn::new_dir(library).map_err(|e| ("Import Error".to_string(), format!("Failed to import zip: {e}")))?;
-    let fail = |e: (String, String)| -> ImportResult {
-        crate::txn::discard(&work);
-        Err(e)
-    };
     if let Err(e) = extract_zip(zip, &work) {
-        return fail(("Import Error".into(), format!("Failed to import zip: {e}")));
+        crate::txn::discard(&work);
+        return Err(("Import Error".into(), format!("Failed to import zip: {e}")));
     }
-    if !work.join("theme.xml").exists() {
-        return fail(("Import Error".into(), "Theme is missing theme.xml.".into()));
-    }
-    let data = parse_theme_xml(&work.join("theme.xml"));
-    if let Some(p) = find_theme_problem(&work, &data) {
-        return fail((p.title, p.message));
-    }
-    match crate::txn::commit_new(library, &work) {
-        Ok(target) => Ok(title_of(&target)),
-        Err(e) => fail(("Import Error".into(), e)),
-    }
+    finish_import(library, &work)
 }
 
-/// v2 `import_folder`: validate in place, then copy into a new library folder.
+/// v2 `import_folder`: copy into a new library folder and validate the copy (the
+/// source is never changed, even to fix the case of its file names).
 pub fn import_folder(library: &Path, src: &Path) -> ImportResult {
-    if !src.join("theme.xml").exists() {
+    if !has_theme_xml(src) {
         return Err(("Import Error".into(), "Theme is missing theme.xml.".into()));
     }
-    let data = parse_theme_xml(&src.join("theme.xml"));
-    if let Some(p) = find_theme_problem(src, &data) {
-        return Err((p.title, p.message));
-    }
-    let target = add_copy(library, src).map_err(|e| ("Import Error".to_string(), format!("Failed to copy folder: {e}")))?;
-    Ok(title_of(&target))
+    add_copy(library, src)
 }
 
 /// Find theme folders (holding theme.xml) under `root`, extracting zips found on
@@ -137,7 +155,7 @@ fn collect_theme_dirs(
         } else {
             format!("{label_root}/{rel}")
         };
-        if dir.join("theme.xml").is_file() {
+        if has_theme_xml(&dir) {
             out.push((dir, label));
             continue; // don't descend into a theme
         }
@@ -229,14 +247,9 @@ pub fn bulk_import(
             break;
         }
         progress(i, total);
-        let data = parse_theme_xml(&dir.join("theme.xml"));
-        if let Some(p) = find_theme_problem(dir, &data) {
-            report.errors.push(format!("{label}: {}", p.message));
-            continue;
-        }
         match add_copy(library, dir) {
-            Ok(_) => report.imported.push(data.title.clone().unwrap_or_else(|| label.clone())),
-            Err(e) => report.errors.push(format!("{label}: {e}")),
+            Ok(title) => report.imported.push(title),
+            Err((_, message)) => report.errors.push(format!("{label}: {message}")),
         }
     }
     progress(total, total);

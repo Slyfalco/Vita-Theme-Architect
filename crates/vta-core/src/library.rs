@@ -152,6 +152,60 @@ pub struct ThemeProblem {
     pub message: String,
 }
 
+/// System clutter that isn't part of a theme: macOS Finder's `.DS_Store`, the
+/// `._*` resource-fork files macOS leaves on FAT/exFAT drives and in zips (and
+/// their `__MACOSX` folder), Windows' `Thumbs.db`/`desktop.ini`. Kept out of the
+/// library, uploads to the Vita and submissions.
+pub fn is_junk(name: &str) -> bool {
+    name == ".DS_Store" || name.starts_with("._") || name == "__MACOSX" || name.eq_ignore_ascii_case("Thumbs.db") || name.eq_ignore_ascii_case("desktop.ini")
+}
+
+/// The entry in `dir` whose name matches `name` ignoring case, if the exact name
+/// isn't there.
+fn find_ignoring_case(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
+}
+
+/// Make file names match what the theme expects, ignoring case: `Theme.xml` →
+/// `theme.xml`, and an asset theme.xml names `BGM.at9` stored as `bgm.at9` gets
+/// that name. Windows, macOS and the Vita's own drive ignore case, so such themes
+/// work there; on Linux (case-sensitive) they'd be rejected. Returns true if
+/// anything was renamed.
+pub fn fix_name_case(dir: &Path) -> bool {
+    let mut changed = false;
+    let mut rename = |from: PathBuf, to: PathBuf| {
+        // (via a temporary name: a case-only rename isn't reliable everywhere)
+        let tmp = to.with_extension("vta-case-tmp");
+        if std::fs::rename(&from, &tmp).is_ok() {
+            if std::fs::rename(&tmp, &to).is_ok() {
+                changed = true;
+            } else {
+                let _ = std::fs::rename(&tmp, &from);
+            }
+        }
+    };
+    let xml = dir.join("theme.xml");
+    if !xml.is_file() {
+        if let Some(found) = find_ignoring_case(dir, "theme.xml").filter(|p| p.is_file()) {
+            rename(found, xml.clone());
+        }
+    }
+    if !xml.is_file() {
+        return changed;
+    }
+    // Every file theme.xml points to (all `…FilePath` tags, page thumbnails too).
+    for name in crate::theme::referenced_files(&xml) {
+        // (plain file names in the theme folder)
+        if name.contains(['/', '\\']) || dir.join(&name).exists() {
+            continue;
+        }
+        if let Some(found) = find_ignoring_case(dir, &name).filter(|p| p.is_file()) {
+            rename(found, dir.join(&name));
+        }
+    }
+    changed
+}
+
 /// v2 `find_theme_problem`: required metadata/assets present and every listed asset exists.
 pub fn find_theme_problem(theme_path: &Path, data: &ThemeData) -> Option<ThemeProblem> {
     let name = theme_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -223,11 +277,17 @@ pub fn scan(library: &Path) -> (Vec<LibraryTheme>, Vec<ThemeProblem>) {
     dirs.sort();
     for path in dirs {
         let xml = path.join("theme.xml");
-        if !xml.exists() {
+        if !xml.exists() && !fix_name_case(&path) {
             continue;
         }
-        let data = parse_theme_xml(&xml);
-        if let Some(p) = find_theme_problem(&path, &data) {
+        let mut data = parse_theme_xml(&xml);
+        let mut problem = find_theme_problem(&path, &data);
+        // (names differing only in case are fixed first, see fix_name_case)
+        if problem.is_some() && fix_name_case(&path) {
+            data = parse_theme_xml(&xml);
+            problem = find_theme_problem(&path, &data);
+        }
+        if let Some(p) = problem {
             problems.push(p);
             continue;
         }
@@ -305,5 +365,37 @@ mod tests {
     fn version_keys() {
         assert!(version_key("01.10") > version_key("01.02"));
         assert_eq!(version_key("x.1"), vec![0, 0]);
+    }
+
+    /// A theme whose file names differ from theme.xml only in case (works on
+    /// Windows/macOS/the Vita): after the fix every file theme.xml points to,
+    /// page thumbnails included, is found by its exact name on any OS.
+    #[test]
+    fn name_case_follows_theme_xml() {
+        let d = std::env::temp_dir().join(format!("vta-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("Theme.xml"),
+            "<theme><HomeProperty><m_bgmFilePath>BGM.at9</m_bgmFilePath><m_bgParam><BackgroundParam>\
+             <m_imageFilePath>br1.png</m_imageFilePath><m_thumbnailFilePath>tbr1.png</m_thumbnailFilePath>\
+             </BackgroundParam></m_bgParam></HomeProperty></theme>",
+        )
+        .unwrap();
+        for f in ["bgm.at9", "BR1.PNG", "TBR1.png", "extra.TXT"] {
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        fix_name_case(&d);
+        assert!(d.join("theme.xml").is_file());
+        let mut refs = crate::theme::referenced_files(&d.join("theme.xml"));
+        refs.sort();
+        assert_eq!(refs, ["BGM.at9", "br1.png", "tbr1.png"]);
+        for f in &refs {
+            assert!(d.join(f).is_file(), "{f}");
+        }
+        // Contents moved with their names; files theme.xml doesn't name are untouched.
+        assert_eq!(std::fs::read_to_string(d.join("tbr1.png")).unwrap(), "TBR1.png");
+        assert!(d.join("extra.TXT").is_file());
+        std::fs::remove_dir_all(&d).ok();
     }
 }

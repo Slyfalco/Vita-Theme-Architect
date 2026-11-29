@@ -52,7 +52,7 @@ fn run_with_progress<T: Send + 'static>(
 }
 
 pub fn import_zip(app: &AppWindow, state: &SharedLibrary) {
-    let Some(path) = rfd::FileDialog::new().set_title("Import Theme Zip").add_filter("Zip Files", &["zip"]).pick_file() else {
+    let Some(path) = rfd::FileDialog::new().set_title("Import Theme Zip").add_filter("Zip Files", &crate::platform::any_case(&["zip"])).pick_file() else {
         return;
     };
     let lib = library_root(state);
@@ -99,7 +99,7 @@ pub fn import_multiple(app: &AppWindow, state: &SharedLibrary) {
         &[("Cancel", Kind::Secondary), ("From a Zip…", Kind::Secondary), ("From a Folder…", Kind::Primary)],
         move |app, i| {
             let source = match i {
-                1 => rfd::FileDialog::new().set_title("Select Zip Containing Themes").add_filter("Zip Files", &["zip", "ZIP"]).pick_file(),
+                1 => rfd::FileDialog::new().set_title("Select Zip Containing Themes").add_filter("Zip Files", &crate::platform::any_case(&["zip"])).pick_file(),
                 2 => rfd::FileDialog::new().set_title("Select Folder Containing Themes").pick_folder(),
                 _ => None,
             };
@@ -412,7 +412,7 @@ pub fn wire(app: &AppWindow, state: &SharedLibrary, settings: &SharedSettings) {
     let (a, s) = (app.as_weak(), state.clone());
     lib.on_copy_path(move || {
         let path = s.borrow().root.to_string_lossy().into_owned();
-        let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(path)).is_ok();
+        let ok = crate::platform::copy_text(&path);
         crate::show_toast(&a.unwrap(), if ok { "Library path copied to the clipboard." } else { "Could not access the clipboard." }, !ok);
     });
 }

@@ -1,6 +1,6 @@
-//! Crash log (v2 `main._crash_log`): panics are appended to crash.log — in
-//! `%APPDATA%\VitaThemeArchitect` for Windows release builds (the app folder may
-//! be read-only), next to the executable on other systems, and in the repository
+//! Crash log (v2 `main._crash_log`): panics are appended to crash.log — in the
+//! per-user data folder for release builds (`%APPDATA%\VitaThemeArchitect`,
+//! `~/Library/Application Support/…`, `~/.local/share/…`) and in the repository
 //! for development runs. The log is trimmed to its last 500 lines past 512 KB.
 
 use std::io::Write;
@@ -14,14 +14,13 @@ fn log_path() -> Option<PathBuf> {
     if vta_core::paths::is_dev_build(&exe) {
         return Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crash.log"));
     }
-    if cfg!(windows) {
-        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        let dir = base.join("VitaThemeArchitect");
-        let _ = std::fs::create_dir_all(&dir);
-        Some(dir.join("crash.log"))
-    } else {
-        Some(exe.parent()?.join("crash.log"))
-    }
+    // The per-user data folder on every OS (%APPDATA%, ~/Library/Application
+    // Support, ~/.local/share): never beside the exe, which is inside the signed
+    // .app on macOS (a file added there breaks its signature) and read-only in
+    // an AppImage or a /usr install.
+    let dir = vta_core::paths::base_support_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("crash.log"))
 }
 
 fn now_text() -> String {

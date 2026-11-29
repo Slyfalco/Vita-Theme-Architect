@@ -287,7 +287,7 @@ fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let low = archive.to_string_lossy().to_lowercase();
     if low.ends_with(".zip") {
-        crate::import::extract_zip(archive, dest)
+        extract_app_zip(archive, dest)
     } else if low.ends_with(".tar.gz") || low.ends_with(".tgz") || low.ends_with(".tar") {
         let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
         let reader: Box<dyn Read> = if low.ends_with(".tar") { Box::new(file) } else { Box::new(flate2::read::GzDecoder::new(file)) };
@@ -298,6 +298,54 @@ fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
         extract_dmg(archive, dest)
     } else {
         Err(format!("unsupported archive type: {}", archive.display()))
+    }
+}
+
+/// Unpack an app zip keeping what the app needs to run: the theme-import
+/// unzipper writes every file as plain data, which on macOS/Linux drops the
+/// executable bit (the updated app wouldn't start) and symlinks.
+fn extract_app_zip(archive: &Path, dest: &Path) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        // The macOS zips are made with `ditto -c -k`; unpacking with ditto keeps
+        // permissions, symlinks and everything else in the signed .app.
+        let status = std::process::Command::new("ditto").arg("-x").arg("-k").arg(archive).arg(dest).status().map_err(|e| e.to_string())?;
+        return if status.success() { Ok(()) } else { Err("unpacking the update failed".into()) };
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            let Some(rel) = entry.enclosed_name() else { continue };
+            let out = dest.join(rel);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mode = entry.unix_mode();
+            if mode.is_some_and(|m| m & 0o170000 == 0o120000) {
+                let mut target = String::new();
+                entry.read_to_string(&mut target).map_err(|e| e.to_string())?;
+                let _ = std::fs::remove_file(&out);
+                std::os::unix::fs::symlink(target, &out).map_err(|e| e.to_string())?;
+                continue;
+            }
+            let mut f = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+            if let Some(m) = mode {
+                let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(m & 0o7777));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        crate::import::extract_zip(archive, dest)
     }
 }
 
@@ -497,7 +545,22 @@ fn apply_unix(staged: &Staged, install: &Path, exe_name: &str, pid: u32, clean: 
     let script = tmp.join(format!("vta_update_{pid}.sh"));
     let (new_app, install_s, stage) = (staged.new_app.display().to_string(), install.display().to_string(), staged.stage_root.display().to_string());
     let relaunch = if cfg!(target_os = "macos") { format!("open \"{install_s}\"") } else { format!("\"{}\" &", install.join(exe_name).display()) };
-    let install_cmds: Vec<String> = match (clean, preserve) {
+    let install_cmds: Vec<String> = if cfg!(target_os = "macos") {
+        // The .app is replaced whole, never copied over: files left from the old
+        // version break the bundle's signature seal, and overwriting the signed
+        // executable in place gets it killed at launch (macOS caches the
+        // signature per file). The new copy is made beside it (ditto keeps
+        // everything) and swapped in by renames; any failure puts the old one
+        // back. Portable data sits beside the .app, so nothing in it is lost.
+        let (new, old) = (format!("{install_s}.vtanew"), format!("{install_s}.vtaold"));
+        vec![
+            format!("rm -rf \"{new}\" \"{old}\""),
+            format!("ditto \"{new_app}\" \"{new}\" && mv \"{install_s}\" \"{old}\" && mv \"{new}\" \"{install_s}\""),
+            format!("if [ -e \"{install_s}\" ]; then rm -rf \"{old}\"; else mv \"{old}\" \"{install_s}\"; fi"),
+            format!("rm -rf \"{new}\""),
+        ]
+    } else {
+        match (clean, preserve) {
         (true, Some(p)) => {
             let keep = format!("{}.vtakeep", install_s.trim_end_matches('/'));
             let p = p.display();
@@ -512,6 +575,7 @@ fn apply_unix(staged: &Staged, install: &Path, exe_name: &str, pid: u32, clean: 
         }
         (true, None) => vec![format!("rm -rf \"{install_s}\""), format!("mkdir -p \"{install_s}\""), format!("cp -R \"{new_app}/.\" \"{install_s}\"")],
         (false, _) => vec![format!("mkdir -p \"{install_s}\""), format!("cp -R \"{new_app}/.\" \"{install_s}\"")],
+        }
     };
     let cleanup = vec![format!("rm -rf \"{stage}\""), "rm -f \"$0\"".to_string()];
     let mut body: Vec<String>;

@@ -100,6 +100,16 @@ pub fn gpu_name() -> String {
     static V: OnceLock<String> = OnceLock::new();
     V.get_or_init(|| {
         if system() == "Darwin" {
+            // Apple Silicon: the chip is the GPU ("Apple M2"). An Intel Mac's
+            // brand string is the CPU, so its graphics chip is read instead.
+            let intel = matches!(super::machine().to_lowercase().as_str(), "x86_64" | "amd64");
+            if intel {
+                if let Some(o) = run_capture(Path::new("system_profiler"), &["SPDisplaysDataType"], Duration::from_secs(15), false) {
+                    if let Some(chip) = o.stdout.lines().find_map(|l| l.trim().strip_prefix("Chipset Model:").map(|c| c.trim().to_string())) {
+                        return chip;
+                    }
+                }
+            }
             return run_capture(Path::new("sysctl"), &["-n", "machdep.cpu.brand_string"], Duration::from_secs(10), false)
                 .map(|o| o.stdout.trim().to_string())
                 .unwrap_or_default();

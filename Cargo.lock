@@ -6397,6 +6397,7 @@ dependencies = [
  "chrono",
  "cpal",
  "image",
+ "libc",
  "rfd",
  "serde",
  "serde_json",

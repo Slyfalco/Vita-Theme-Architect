@@ -4,15 +4,16 @@
 //!
 //! Images are resized to the Vita sizes and saved as 8-bit palette PNGs (with
 //! per-entry transparency, as Pillow writes them). BGM is decoded with symphonia
-//! (system ffmpeg as a fallback, like v2) and encoded with at9codec for the Vita
+//! (built in; no external tools) and encoded with at9codec for the Vita
 //! system-BGM size limit.
 
 use crate::theme::{write_theme_xml, ThemeData, ICONS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Audio formats that can be encoded to AT9 (v2 `ENCODABLE_AUDIO_EXTS`).
-pub const ENCODABLE_AUDIO_EXTS: [&str; 7] = [".wav", ".flac", ".ogg", ".opus", ".mp3", ".aiff", ".aif"];
+/// Audio formats that can be encoded to AT9: the ones the built-in decoder reads
+/// (v2's list without `.opus`, which only worked through a system ffmpeg).
+pub const ENCODABLE_AUDIO_EXTS: [&str; 6] = [".wav", ".flac", ".ogg", ".mp3", ".aiff", ".aif"];
 
 /// Target sizes (width, height) for each asset id.
 pub fn asset_size(id: &str) -> Option<(u32, u32)> {
@@ -141,9 +142,11 @@ fn write_palette_png<W: std::io::Write>(out: W, rgba: &image::RgbaImage) -> Resu
 
 // ---------------------------------------------------------------- audio
 
-/// Decode any supported audio file to interleaved 16-bit PCM (channels, rate, samples).
+/// Decode any supported audio file to interleaved 16-bit PCM (channels, rate,
+/// samples). Entirely built in: no external tools (v2's system-ffmpeg fallback
+/// is gone, as at9codec replaced its other tools).
 pub fn decode_audio(path: &Path) -> Result<(u16, u32, Vec<i16>), String> {
-    decode_with_symphonia(path).or_else(|first| decode_with_ffmpeg(path).map_err(|_| first))
+    decode_with_symphonia(path)
 }
 
 fn decode_with_symphonia(path: &Path) -> Result<(u16, u32, Vec<i16>), String> {
@@ -200,25 +203,6 @@ fn decode_with_symphonia(path: &Path) -> Result<(u16, u32, Vec<i16>), String> {
     Ok((channels, rate, out))
 }
 
-/// v2 fallback: a system ffmpeg converts to 16-bit WAV (keeps rate and channels).
-fn decode_with_ffmpeg(path: &Path) -> Result<(u16, u32, Vec<i16>), String> {
-    let tmp = std::env::temp_dir().join(format!("vta_bgm_ffmpeg_{}.wav", std::process::id()));
-    let status = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-i"])
-        .arg(path)
-        .args(["-c:a", "pcm_s16le"])
-        .arg(&tmp)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("ffmpeg could not convert the audio".into());
-    }
-    let result = decode_with_symphonia(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    result
-}
-
 /// True for any non-.at9 BGM source (it gets encoded; the loop start applies).
 pub fn bgm_needs_encoding(path: &str) -> bool {
     let p = path.trim().to_lowercase();
@@ -236,7 +220,9 @@ pub fn vita_bgm_max_bytes() -> usize {
 pub fn convert_to_at9(src: &Path, dest: &Path, loop_start: Option<u32>, progress: &(dyn Fn(u32, u32) + Sync)) -> Result<Option<String>, String> {
     let is_at9 = src.extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"));
     if is_at9 {
-        let same = src.to_string_lossy().to_lowercase() == dest.to_string_lossy().to_lowercase();
+        // (the same file: compared by real path, so it's right on case-sensitive
+        // Linux as well as case-insensitive Windows/macOS)
+        let same = dest.exists() && matches!((src.canonicalize(), dest.canonicalize()), (Ok(a), Ok(b)) if a == b);
         if !same {
             std::fs::copy(src, dest).map_err(|e| format!("Failed to copy BGM file: {e}"))?;
         }
@@ -459,23 +445,30 @@ pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> 
     if !input.bgm.is_empty() {
         progress(done, total, "Encoding background music…");
         let loop_start = if bgm_needs_encoding(&input.bgm) { input.bgm_loop_start } else { None };
-        let bgm_dest = dest.join("bgm.at9");
+        let src = Path::new(&input.bgm);
+        // Editing a theme whose BGM is already its own (named e.g. BGM.at9) keeps
+        // that file and name; anything else is written as bgm.at9, replacing an
+        // old one whose name differs only in case (a separate file on Linux).
+        let own = src.parent() == Some(dest) && src.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bgm.at9"));
+        let bgm_dest = if own { src.to_path_buf() } else { dest.join("bgm.at9") };
+        if !own {
+            if let Ok(rd) = std::fs::read_dir(dest) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n.eq_ignore_ascii_case("bgm.at9") && n != "bgm.at9" && e.path() != src {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
         let at9_progress = |d: u32, t: u32| {
             if t > 0 {
                 progress(done, total, &format!("Encoding background music… {}%", d * 100 / t));
             }
         };
-        match convert_to_at9(Path::new(&input.bgm), &bgm_dest, loop_start, &at9_progress) {
+        match convert_to_at9(src, &bgm_dest, loop_start, &at9_progress) {
             Ok(warning) => {
-                // Editing a theme whose BGM is named e.g. BGM.at9 keeps that name (same file).
-                let name = if Path::new(&input.bgm).parent() == Some(dest)
-                    && Path::new(&input.bgm).extension().is_some_and(|e| e.eq_ignore_ascii_case("at9"))
-                    && Path::new(&input.bgm).file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bgm.at9"))
-                {
-                    Path::new(&input.bgm).file_name().unwrap().to_string_lossy().into_owned()
-                } else {
-                    "bgm.at9".to_string()
-                };
+                let name = bgm_dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "bgm.at9".into());
                 data.assets.insert("bgm.at9".into(), name);
                 warnings.extend(warning);
             }

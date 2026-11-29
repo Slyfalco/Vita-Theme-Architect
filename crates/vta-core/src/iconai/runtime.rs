@@ -36,7 +36,7 @@ pub const INTEL_MAC_PACKAGES: &[&str] = &[
 /// v2 `INSTALL_SIZE_MSG` without the folder line (callers append `icon_ai_dir`).
 pub fn install_size_msg(icon_ai_dir: &Path) -> String {
     format!(
-        "This downloads a private Python runtime and PyTorch (about 0.5 GB, or 2-2.5 GB with NVIDIA GPU support). \
+        "This downloads a private Python runtime and PyTorch (about 0.5 GB, or 2-2.5 GB with NVIDIA GPU support; about 5 GB on Linux, where the NVIDIA libraries come separately). \
          On the first generation, about 5.6 GB of AI models are downloaded (about 8.5 GB without a GPU).\n\n\
          Everything is stored in:\n{}\n\nYou can remove it again from this dialog at any time.",
         icon_ai_dir.display()
@@ -141,7 +141,15 @@ pub fn pip_install_commands_for(system: &str, machine: &str, nvidia: Option<bool
 pub fn pip_install_commands() -> Vec<Vec<String>> {
     let (sys, m) = (system(), machine());
     let x64 = matches!(m.to_lowercase().as_str(), "x86_64" | "amd64");
-    let nvidia = if sys != "Darwin" && x64 { nvidia_smi().map(|smi| supports_cuda13(&smi)) } else { None };
+    // NVIDIA on x64, and on Linux ARM too (GH200, DGX Spark, Jetson: the cu126
+    // and cu130 indexes carry aarch64 builds level with x86_64). Windows on ARM
+    // has no CUDA, and Macs no NVIDIA.
+    let nvidia_possible = match sys {
+        "Darwin" => false,
+        "Linux" => true,
+        _ => x64,
+    };
+    let nvidia = if nvidia_possible { nvidia_smi().map(|smi| supports_cuda13(&smi)) } else { None };
     pip_install_commands_for(sys, &m, nvidia)
 }
 
@@ -249,26 +257,48 @@ impl IconAi {
     /// Tk/IDLE, 2to3, static libs). Returns the bytes freed.
     pub fn strip_runtime(&self) -> u64 {
         let rt = self.runtime_dir();
-        let mut lib = Some(rt.join("Lib")).filter(|p| p.is_dir());
-        if lib.is_none() {
-            lib = std::fs::read_dir(rt.join("lib")).ok().and_then(|rd| {
+        // The layout is chosen by OS, not by probing "Lib": macOS disks are
+        // case-insensitive, so "Lib" matched the Unix "lib" folder and nothing
+        // was trimmed there.
+        let lib = if cfg!(windows) {
+            Some(rt.join("Lib")).filter(|p| p.is_dir())
+        } else {
+            std::fs::read_dir(rt.join("lib")).ok().and_then(|rd| {
                 rd.flatten()
                     .find(|e| {
                         let n = e.file_name().to_string_lossy().to_string();
-                        n.starts_with("python3.") && !n.starts_with('.')
+                        n.starts_with("python3.") && !n.starts_with('.') && e.path().is_dir()
                     })
                     .map(|e| e.path())
-            });
-        }
+            })
+        };
         let mut targets: Vec<PathBuf> = Vec::new();
         if let Some(lib) = &lib {
             for d in ["test", "tkinter", "idlelib", "turtledemo", "lib2to3", "pydoc_data", "ensurepip"] {
                 targets.push(lib.join(d));
             }
         }
-        targets.push(rt.join("tcl"));
-        for f in ["_tkinter.pyd", "tcl86t.dll", "tk86t.dll"] {
-            targets.push(rt.join("DLLs").join(f));
+        if cfg!(windows) {
+            targets.push(rt.join("tcl"));
+            for f in ["_tkinter.pyd", "tcl86t.dll", "tk86t.dll"] {
+                targets.push(rt.join("DLLs").join(f));
+            }
+        } else {
+            // Tcl/Tk on macOS/Linux: lib/tcl8.x, lib/tk8.x, lib/libtcl*/libtk*,
+            // and the _tkinter module in lib-dynload.
+            if let Ok(rd) = std::fs::read_dir(rt.join("lib")) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.starts_with("tcl8") || n.starts_with("tk8") || n.starts_with("libtcl") || n.starts_with("libtk") || n.starts_with("itcl") || n.starts_with("thread2") {
+                        targets.push(e.path());
+                    }
+                }
+            }
+            if let Some(dynload) = lib.as_ref().map(|l| l.join("lib-dynload")) {
+                if let Ok(rd) = std::fs::read_dir(&dynload) {
+                    targets.extend(rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("_tkinter")).map(|e| e.path()));
+                }
+            }
         }
         collect_static_libs(&rt, &mut targets);
         let mut freed = 0;
@@ -330,7 +360,9 @@ impl IconAi {
             let name = pkgs[0].split('=').next().unwrap_or("").split('<').next().unwrap_or("").to_string();
             let label = format!("Installing {name}{}", if pkgs.len() > 1 { " and dependencies" } else { "" });
             on_event(InstallEvent::Progress(-1, format!("{label}...")));
-            let mut args: Vec<OsString> = ["-I", "-m", "pip", "install", "--no-warn-script-location", "--progress-bar", "raw"]
+            // (-X utf8: pip's output is read as UTF-8; on Windows it would
+            // otherwise use the ANSI code page and garble non-ASCII text)
+            let mut args: Vec<OsString> = ["-I", "-X", "utf8", "-m", "pip", "install", "--no-warn-script-location", "--progress-bar", "raw"]
                 .iter()
                 .map(OsString::from)
                 .collect();
@@ -415,9 +447,7 @@ impl IconAi {
             on_event(InstallEvent::Progress(-1, "Extracting Python runtime...".into()));
             // The archive's top-level folder is "python/".
             let file = std::fs::File::open(&archive).map_err(|e| fail("OSError", e))?;
-            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-            tar.set_preserve_permissions(false);
-            tar.unpack(self.icon_ai_dir()).map_err(|e| fail("ReadError", e))?;
+            unpack_runtime(file, &self.icon_ai_dir()).map_err(|e| fail("ReadError", e))?;
             let freed = self.strip_runtime();
             if freed > 0 {
                 on_event(InstallEvent::Log(format!("Trimmed {} of unused files from the Python runtime.", format_size(freed as f64))));
@@ -427,6 +457,51 @@ impl IconAi {
         let _ = std::fs::remove_file(&archive);
         result
     }
+}
+
+/// Unpack the Python runtime archive into `dest`. The macOS/Linux downloads
+/// contain symlinks (e.g. `bin/python3` → `python3.12`), which FAT32/exFAT
+/// drives (a portable copy on a USB stick) can't hold: a link the drive refuses
+/// is written as a copy of the file it points to instead of failing the install.
+fn unpack_runtime(file: std::fs::File, dest: &Path) -> std::io::Result<()> {
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    tar.set_preserve_permissions(false);
+    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        if entry.header().entry_type().is_symlink() {
+            if let (Ok(path), Ok(Some(target))) = (entry.path(), entry.link_name()) {
+                links.push((path.into_owned(), target.into_owned()));
+            }
+            continue;
+        }
+        entry.unpack_in(dest)?;
+    }
+    // Links after everything else, so a copy can find the file it points to.
+    for (path, target) in links {
+        // (archive paths are relative and checked like unpack_in does)
+        if path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            continue;
+        }
+        let at = dest.join(&path);
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let _ = std::fs::remove_file(&at);
+        #[cfg(unix)]
+        if std::os::unix::fs::symlink(&target, &at).is_ok() {
+            continue;
+        }
+        // (resolved, so a "../.." target can't reach outside the runtime)
+        let source = at.parent().unwrap_or(dest).join(&target).canonicalize();
+        let root = dest.canonicalize();
+        if let (Ok(source), Ok(root)) = (source, root) {
+            if source.starts_with(&root) && source.is_file() {
+                std::fs::copy(&source, &at)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// v2 `tempfile.mkstemp(prefix='vta_python_', suffix='.tar.gz')`.

@@ -166,7 +166,30 @@ pub fn install_key(install_dir: &str) -> String {
 /// `normcase(normpath(dirname(exe)))`.
 pub fn normalised_install_dir(exe: &Path) -> Option<String> {
     let dir = absolute(exe).parent()?.to_path_buf();
-    Some(normcase(&normpath(&dir)))
+    let dir = normcase(&normpath(&dir));
+    Some(untranslocated(&dir).unwrap_or(dir))
+}
+
+/// The marker in a macOS translocated path (see [`untranslocated`]).
+const TRANSLOCATION: &str = "/AppTranslocation/";
+
+/// True when macOS runs the app from a translocated copy.
+pub fn is_translocated(exe: &Path) -> bool {
+    exe.to_string_lossy().contains(TRANSLOCATION)
+}
+
+/// macOS "App Translocation": a downloaded app opened without being moved runs
+/// from a random read-only copy (`/private/var/folders/…/AppTranslocation/<id>/d/
+/// X.app/…`), a new `<id>` each launch. Keyed on that path, every launch would
+/// get a fresh data folder (settings lost each time), so the random part is
+/// dropped: `/AppTranslocation/X.app/…`, the same every launch.
+fn untranslocated(dir: &str) -> Option<String> {
+    let at = dir.find(TRANSLOCATION)?;
+    let rest = &dir[at + TRANSLOCATION.len()..];
+    // skip "<id>/d/"
+    let mut parts = rest.splitn(3, '/');
+    let (_id, _d, tail) = (parts.next()?, parts.next()?, parts.next()?);
+    Some(format!("{TRANSLOCATION}{tail}"))
 }
 
 /// The shared per-OS base folder.
@@ -338,6 +361,15 @@ mod tests {
         assert_eq!(n(r"C:\Program Files\VitaThemeArchitect\app"), r"c:\program files\vitathemearchitect\app");
         assert_eq!(n("C:/Users/Ünï/Apps/VTA"), r"c:\users\ünï\apps\vta");
         assert_eq!(install_key(&n("C:/Users/Ünï/Apps/./VTA")), "b9c0ef841360411b");
+    }
+
+    #[test]
+    fn translocated_runs_keep_one_key() {
+        let a = "/private/var/folders/ab/cd/T/AppTranslocation/1111-AAAA/d/VitaThemeArchitect.app/Contents/MacOS";
+        let b = "/private/var/folders/ab/cd/T/AppTranslocation/2222-BBBB/d/VitaThemeArchitect.app/Contents/MacOS";
+        assert_eq!(untranslocated(a), untranslocated(b));
+        assert_eq!(untranslocated(a).as_deref(), Some("/AppTranslocation/VitaThemeArchitect.app/Contents/MacOS"));
+        assert_eq!(untranslocated("/Applications/VitaThemeArchitect.app/Contents/MacOS"), None);
     }
 
     #[test]
