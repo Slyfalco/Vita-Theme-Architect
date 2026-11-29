@@ -7,8 +7,8 @@
 //! `dist/vitaThemeArchitect-<os>-<arch>/` (macOS: `.../VitaThemeArchitect.app`)
 //! with the runtime files v2 shipped, embed the install-integrity manifest, run
 //! the release hook when one is configured (VTA_RELEASE_SCRIPT, off-repo), and
-//! package `dist/vitaThemeArchitect-<os>-<arch>-<edition>.zip|tar.gz` — the
-//! names the in-app updater and installers look for.
+//! package `dist/vitaThemeArchitect-<os>-<arch>-<edition>.zip|tar.gz` (and on
+//! Linux also `.AppImage`) — the names the in-app updater and installers look for.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -293,14 +293,78 @@ fn package(folder: &Path, edition: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Linux: also package the app folder as one portable AppImage,
+/// `dist/v3/vitaThemeArchitect-<os>-<arch>-<edition>.AppImage` (the name the
+/// in-app updater looks for when it runs as an AppImage). appimagetool comes
+/// from `APPIMAGETOOL`, the PATH, or is downloaded once into target/.
+fn appimage(folder: &Path, edition: &str) -> Result<PathBuf, String> {
+    let root = root();
+    let tag = build_tag();
+    let tool_arch = if tag.ends_with("arm64") { "aarch64" } else { "x86_64" };
+    let tool = match std::env::var_os("APPIMAGETOOL").map(PathBuf::from).filter(|p| p.is_file()) {
+        Some(t) => t,
+        None => {
+            let on_path = std::env::var_os("PATH")
+                .and_then(|p| std::env::split_paths(&p).map(|d| d.join("appimagetool")).find(|c| c.is_file()));
+            match on_path {
+                Some(t) => t,
+                None => {
+                    let cached = root.join("target").join(format!("appimagetool-{tool_arch}.AppImage"));
+                    if !cached.is_file() {
+                        println!("  Downloading appimagetool ({tool_arch})");
+                        let url = format!("https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-{tool_arch}.AppImage");
+                        run(Command::new("curl").args(["-fsSL", "-o"]).arg(&cached).arg(&url))?;
+                    }
+                    cached
+                }
+            }
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755));
+    }
+    // The AppDir: the finished app folder (exe and data at its top, so the exe
+    // finds its files beside it as in the folder build), plus AppRun, the
+    // desktop entry and the icon. AppRun is a script, not a link to the exe.
+    let work = root.join("target").join(format!("appimage-{edition}"));
+    let _ = std::fs::remove_dir_all(&work);
+    let appdir = work.join("AppDir");
+    copy_tree(folder, &appdir).map_err(|e| e.to_string())?;
+    let apprun = appdir.join("AppRun");
+    std::fs::write(&apprun, format!("#!/bin/sh\nHERE=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"$HERE/{EXE}\" \"$@\"\n")).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&apprun, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(
+        appdir.join(format!("{EXE}.desktop")),
+        format!("[Desktop Entry]\nType=Application\nName=VitaTheme Architect\nComment=Create, edit and install PS Vita themes\nExec={EXE}\nIcon={EXE}\nCategories=Graphics;Utility;\nTerminal=false\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    let icon = root.join("Assets/app_icon.png");
+    std::fs::copy(&icon, appdir.join(format!("{EXE}.png"))).map_err(|e| format!("app icon: {e}"))?;
+    std::fs::copy(&icon, appdir.join(".DirIcon")).map_err(|e| e.to_string())?;
+    let out = folder.parent().unwrap().join(format!("{}-{edition}.AppImage", folder.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_file(&out);
+    // (without FUSE, e.g. in CI or containers, the tool runs extracted)
+    run(Command::new(&tool).env("ARCH", tool_arch).env("APPIMAGE_EXTRACT_AND_RUN", "1").arg("--no-appstream").arg(&appdir).arg(&out))?;
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(out)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) != Some("package") {
-        eprintln!("usage: cargo run -p xtask -- package [--edition ai|standard|both] [--no-package]");
+        eprintln!("usage: cargo run -p xtask -- package [--edition ai|standard|both] [--no-package] [--no-appimage]");
         std::process::exit(2);
     }
     let edition = args.iter().position(|a| a == "--edition").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "ai".into());
     let no_package = args.iter().any(|a| a == "--no-package") || std::env::var("VTA_PACKAGE").as_deref() == Ok("0");
+    // Linux also makes an AppImage unless --no-appimage / VTA_APPIMAGE=0.
+    let appimages = cfg!(target_os = "linux") && !args.iter().any(|a| a == "--no-appimage") && std::env::var("VTA_APPIMAGE").as_deref() != Ok("0");
     let editions: Vec<&str> = match edition.as_str() {
         "both" => vec!["standard", "ai"],
         "standard" => vec!["standard"],
@@ -311,7 +375,11 @@ fn main() {
             if no_package {
                 Ok(folder)
             } else {
-                package(&folder, ed)
+                let pkg = package(&folder, ed)?;
+                if appimages {
+                    println!("==> {ed}: {}", appimage(&folder, ed)?.display());
+                }
+                Ok(pkg)
             }
         });
         match result {

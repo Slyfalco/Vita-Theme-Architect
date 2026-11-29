@@ -16,7 +16,17 @@ pub const GITHUB_REPO: &str = "Slyfalco/Vita-Theme-Architect";
 pub const RELEASES_URL: &str = "https://github.com/Slyfalco/Vita-Theme-Architect/releases/latest";
 const API_LATEST: &str = "https://api.github.com/repos/Slyfalco/Vita-Theme-Architect/releases/latest";
 const API_TAG: &str = "https://api.github.com/repos/Slyfalco/Vita-Theme-Architect/releases/tags/";
-const ARCHIVE_EXTS: [&str; 5] = [".tar.gz", ".tgz", ".zip", ".dmg", ".tar"];
+const ARCHIVE_EXTS: [&str; 6] = [".tar.gz", ".tgz", ".zip", ".dmg", ".tar", ".appimage"];
+
+/// The `.AppImage` file this run comes from (Linux), if it runs as one: it
+/// updates by replacing that file with the release's AppImage.
+pub fn running_appimage() -> Option<PathBuf> {
+    crate::paths::appimage_file(&std::env::current_exe().ok()?)
+}
+
+fn is_appimage_name(name: &str) -> bool {
+    name.to_lowercase().ends_with(".appimage")
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Asset {
@@ -200,14 +210,19 @@ pub fn asset_edition(name: &str) -> &'static str {
 
 /// v2 `pick_asset`: the asset for this OS + arch (+ edition, preferred or required).
 pub fn pick_asset<'a>(assets: &'a [Asset], edition: Option<&str>, require_edition: bool) -> Option<&'a Asset> {
-    pick_asset_for(assets, edition, require_edition, platform_tag())
+    // An AppImage updates from the AppImage, a folder install from its archive
+    // (never one from the other: the formats install differently).
+    let appimage = running_appimage().is_some();
+    let kind: Vec<Asset> = assets.iter().filter(|a| is_appimage_name(&a.name) == appimage).cloned().collect();
+    let name = pick_asset_for(&kind, edition, require_edition, platform_tag())?.name.clone();
+    assets.iter().find(|a| a.name == name)
 }
 
 pub fn pick_asset_for<'a>(assets: &'a [Asset], edition: Option<&str>, require_edition: bool, (os, arch): (&str, &str)) -> Option<&'a Asset> {
     let pref: &[&str] = match os {
         "windows" => &[".zip"],
         "macos" => &[".dmg", ".zip"],
-        "linux" => &[".tar.gz", ".tgz", ".zip"],
+        "linux" => &[".appimage", ".tar.gz", ".tgz", ".zip"],
         _ => &[".zip"],
     };
     let mut best: Option<(&Asset, i32)> = None;
@@ -433,6 +448,10 @@ pub fn prepare_update(asset: &Asset, cancel: &AtomicBool, progress: impl FnMut(u
         let _ = std::fs::remove_dir_all(&stage_root);
         return Ok(None);
     };
+    // An AppImage is the app itself: nothing to unpack.
+    if is_appimage_name(&asset.name) {
+        return Ok(Some(Staged { new_app: archive, stage_root }));
+    }
     let payload = stage_root.join("payload");
     extract(&archive, &payload)?;
     let exe_name = std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
@@ -468,6 +487,10 @@ fn install_writable(path: &Path) -> bool {
 /// `clean` mirrors the folder (edition switch); `preserve` is an in-folder data
 /// dir (portable builds) that a mirror must keep.
 pub fn apply_and_restart(staged: &Staged, clean: bool, preserve: Option<&Path>) -> Result<bool, String> {
+    #[cfg(unix)]
+    if let Some(image) = running_appimage() {
+        return apply_appimage(staged, &image);
+    }
     let install = app_root().ok_or("could not find the install folder")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // Safety: the target must hold the running exe and not be shallow.
@@ -535,6 +558,43 @@ fn apply_windows(staged: &Staged, install: &Path, exe_name: &str, pid: u32, clea
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// AppImage: once this process exits, the downloaded image replaces the file
+/// it ran from (written beside it, made executable, renamed over it in one
+/// step) and is relaunched. Data beside it (portable) or in the user folder is
+/// untouched. Elevated only for the copy, when the folder isn't writable.
+#[cfg(unix)]
+fn apply_appimage(staged: &Staged, image: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !is_appimage_name(&staged.new_app.to_string_lossy()) {
+        return Err("the downloaded update isn't an AppImage".into());
+    }
+    let dir = image.parent().ok_or("could not find the AppImage's folder")?;
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir();
+    let (img, new, stage) = (image.display().to_string(), staged.new_app.display().to_string(), staged.stage_root.display().to_string());
+    let part = format!("{img}.vtanew");
+    let replace = format!("cp \"{new}\" \"{part}\" && chmod +x \"{part}\" && mv -f \"{part}\" \"{img}\"; rm -f \"{part}\"");
+    let mut lines = vec!["#!/bin/sh".to_string(), format!("while kill -0 {pid} 2>/dev/null; do sleep 1; done")];
+    let copyscript = tmp.join(format!("vta_update_{pid}_copy.sh"));
+    if install_writable(dir) {
+        lines.push(replace);
+    } else {
+        std::fs::write(&copyscript, format!("#!/bin/sh\n{replace}\n")).map_err(|e| e.to_string())?;
+        let _ = std::fs::set_permissions(&copyscript, std::fs::Permissions::from_mode(0o755));
+        lines.push(format!("pkexec /bin/sh \"{}\"", copyscript.display()));
+        lines.push(format!("rm -f \"{}\"", copyscript.display()));
+    }
+    lines.push(format!("\"{img}\" >/dev/null 2>&1 &"));
+    lines.push(format!("rm -rf \"{stage}\""));
+    lines.push("rm -f \"$0\"".into());
+    let script = tmp.join(format!("vta_update_{pid}.sh"));
+    std::fs::write(&script, lines.join("\n")).map_err(|e| e.to_string())?;
+    let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new("sh").arg(&script).process_group(0).spawn().map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -638,6 +698,26 @@ mod tests {
         assert_eq!(pick(Some("standard"), true, ("windows", "arm64")), Some("vitaThemeArchitect-windows-x64-standard.zip"));
         assert_eq!(pick(Some("ai"), false, ("linux", "x64")), Some("vitaThemeArchitect-linux-x64-ai.tar.gz"));
         assert_eq!(pick(Some("ai"), false, ("macos", "arm64")), None);
+    }
+
+    /// Linux: an AppImage run picks the AppImage of its edition/arch; a folder
+    /// install the tarball (pick_asset splits them before this).
+    #[test]
+    fn picks_appimage_or_tarball() {
+        let assets = vec![
+            a("vitaThemeArchitect-linux-x64-ai.tar.gz"),
+            a("vitaThemeArchitect-linux-x64-ai.AppImage"),
+            a("vitaThemeArchitect-linux-x64-standard.AppImage"),
+            a("vitaThemeArchitect-linux-arm64-ai.AppImage"),
+        ];
+        let images: Vec<Asset> = assets.iter().filter(|x| is_appimage_name(&x.name)).cloned().collect();
+        let tars: Vec<Asset> = assets.iter().filter(|x| !is_appimage_name(&x.name)).cloned().collect();
+        let pick = |list: &[Asset], ed, tag| pick_asset_for(list, Some(ed), true, tag).map(|x| x.name.clone());
+        assert_eq!(pick(&images, "ai", ("linux", "x64")).as_deref(), Some("vitaThemeArchitect-linux-x64-ai.AppImage"));
+        assert_eq!(pick(&images, "standard", ("linux", "x64")).as_deref(), Some("vitaThemeArchitect-linux-x64-standard.AppImage"));
+        assert_eq!(pick(&images, "ai", ("linux", "arm64")).as_deref(), Some("vitaThemeArchitect-linux-arm64-ai.AppImage"));
+        assert_eq!(pick(&tars, "ai", ("linux", "x64")).as_deref(), Some("vitaThemeArchitect-linux-x64-ai.tar.gz"));
+        assert_eq!(asset_edition("vitaThemeArchitect-linux-x64-ai.AppImage"), "ai");
     }
 
     #[test]

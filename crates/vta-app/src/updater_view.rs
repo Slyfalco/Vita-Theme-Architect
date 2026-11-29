@@ -113,21 +113,40 @@ pub fn install(app: &AppWindow, rel: Release, clean: bool) {
                 Ok(None) => return,
                 Err(e) => return dialogs::message(&app, DialogIcon::Error, "Update Error", &format!("Could not download or extract the build:\n{e}")),
             };
-            let preserve = PORTABLE_DATA.with(|p| p.borrow().clone());
-            match updater::apply_and_restart(&staged, clean, preserve.as_deref()) {
-                Ok(true) => {
-                    crate::bgm_view::stop(&app);
-                    let _ = slint::quit_event_loop();
+            // Installing restarts the app: like closing it, that asks first when
+            // a task is running or the creator holds unsaved work.
+            match crate::tasks::pending_work(&app) {
+                Some(what) => {
+                    let text = format!("The update is downloaded and ready to install, which restarts the app.\n\n{what}");
+                    dialogs::ask(&app, DialogIcon::Warning, "Install Update?", &text, "", &[("Install Now", Kind::Danger), ("Not Now", Kind::Primary)], move |app, i| {
+                        if i == 0 {
+                            apply(app, staged, clean);
+                        } else {
+                            let _ = std::fs::remove_dir_all(&staged.stage_root);
+                        }
+                    });
                 }
-                Ok(false) => {
-                    let _ = std::fs::remove_dir_all(&staged.stage_root);
-                    dialogs::message(&app, DialogIcon::Info, "Update", "This update needs administrator permission, which was declined.\n\nNo changes were made.");
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(&staged.stage_root);
-                    dialogs::message(&app, DialogIcon::Error, "Update Error", &format!("Could not apply the build:\n{e}"));
-                }
+                None => apply(&app, staged, clean),
             }
         });
     });
+}
+
+/// Hand the downloaded build to the helper and quit.
+fn apply(app: &AppWindow, staged: updater::Staged, clean: bool) {
+    let preserve = PORTABLE_DATA.with(|p| p.borrow().clone());
+    match updater::apply_and_restart(&staged, clean, preserve.as_deref()) {
+        Ok(true) => {
+            crate::bgm_view::stop(app);
+            let _ = slint::quit_event_loop();
+        }
+        Ok(false) => {
+            let _ = std::fs::remove_dir_all(&staged.stage_root);
+            dialogs::message(app, DialogIcon::Info, "Update", "This update needs administrator permission, which was declined.\n\nNo changes were made.");
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staged.stage_root);
+            dialogs::message(app, DialogIcon::Error, "Update Error", &format!("Could not apply the build:\n{e}"));
+        }
+    }
 }

@@ -120,6 +120,23 @@ pub fn may_close(app: &AppWindow) -> bool {
     false
 }
 
+/// What quitting now would lose or cut off, in a sentence (None if nothing): a
+/// running task, or unsaved creator work. For things that quit the app other
+/// than closing it (an update restarting it).
+pub fn pending_work(app: &AppWindow) -> Option<String> {
+    let tasks = running();
+    let unsaved = crate::creator_view::unsaved(app);
+    match (tasks.is_empty(), unsaved) {
+        (true, None) => None,
+        (true, Some(u)) => Some(format!("{u} Restarting now would lose it.")),
+        (false, u) => Some(format!(
+            "This is still in progress:\n\n{}\n\nRestarting now would cut it off.{}",
+            tasks.join("\n"),
+            u.map(|u| format!("\n\n{u} It would be lost too.")).unwrap_or_default()
+        )),
+    }
+}
+
 /// Startup: resolve what a previous run left unfinished in the library (only
 /// when no other copy of the app is using it, which could be mid-task). What it
 /// did is shown once the window is up ([`report`]).
