@@ -180,7 +180,7 @@ fn process_alive(pid: u32) -> bool {
 /// Temporary files of the theme creator and its builds, named with the process
 /// id of the run that made them: the creator's previews, the simulator's AT9 of
 /// the theme's music, generated icon sets, a build's scratch folder.
-const RUN_TEMP: [&str; 5] = ["vta_previews_", "vta-sim-bgm-", "vta_icons_", "vta_build_", "vta_bgm_ffmpeg_"];
+const RUN_TEMP: [&str; 4] = ["vta_previews_", "vta-sim-bgm-", "vta_icons_", "vta_build_"];
 
 /// Startup: remove the temporary files of runs that are no longer running (a
 /// run that quits normally removes its own; one that was killed can't).

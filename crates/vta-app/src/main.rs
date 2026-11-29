@@ -284,7 +284,9 @@ fn startup_checks() {
         return;
     }
     if let (Ok(exe), Some(home)) = (std::env::current_exe(), std::env::var_os("HOME")) {
-        if exe.starts_with(std::path::Path::new(&home).join("Downloads")) {
+        // (an app opened from Downloads without moving it usually runs
+        // translocated, from a temporary copy, so that path is checked too)
+        if exe.starts_with(std::path::Path::new(&home).join("Downloads")) || vta_core::paths::is_translocated(&exe) {
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title("Move to Applications")
@@ -602,6 +604,8 @@ fn main() -> Result<(), slint::PlatformError> {
     creator_view::release_audio();
     bgm_view::release();
     audio::stop_all();
+    // (a generation or AI install still running stops with the app)
+    vta_core::iconai::proc::stop_all();
     icongen_view::cleanup();
     creator_view::clear_temp();
     drop(app_slot);

@@ -955,7 +955,7 @@ pub fn edit_theme(app: &AppWindow, theme: &LibraryTheme) {
 fn pick_image(title: &str) -> Option<String> {
     rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("Images", &["png", "jpg", "jpeg"])
+        .add_filter("Images", &crate::platform::any_case(&["png", "jpg", "jpeg"]))
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -1048,6 +1048,17 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
             match &editing {
                 Some(dest) => {
                     let stage = vta_core::txn::begin_replace(dest)?;
+                    // The stage is a copy of the theme: its own files are used from
+                    // there, so the build sees them as the theme's own (e.g. keeps
+                    // the BGM's name) exactly as when it wrote in place.
+                    let mut input = input;
+                    let to_stage = |p: &mut String| {
+                        if let Ok(rel) = Path::new(p.as_str()).strip_prefix(dest) {
+                            *p = stage.join(rel).to_string_lossy().into_owned();
+                        }
+                    };
+                    input.sources.values_mut().for_each(to_stage);
+                    to_stage(&mut input.bgm);
                     let warnings = build::build_theme(&stage, &input, &progress).inspect_err(|_| vta_core::txn::discard(&stage))?;
                     vta_core::txn::commit_replace(dest, &stage)?;
                     Ok((warnings, dest.clone()))
@@ -1424,7 +1435,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let app = a.unwrap();
         let mut exts: Vec<&str> = build::ENCODABLE_AUDIO_EXTS.iter().map(|e| e.trim_start_matches('.')).collect();
         exts.push("at9");
-        if let Some(p) = rfd::FileDialog::new().set_title("Select Audio File").add_filter("Audio", &exts).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().set_title("Select Audio File").add_filter("Audio", &crate::platform::any_case(&exts)).pick_file() {
             STATE.with(|s| s.borrow_mut().bgm = p.to_string_lossy().into_owned());
             mark_dirty(&app);
             refresh(&app);

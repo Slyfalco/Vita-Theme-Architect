@@ -173,13 +173,13 @@ fn reveal_file(path: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+        crate::platform::launch(std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())));
     }
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    crate::platform::launch(std::process::Command::new("open").arg("-R").arg(path));
     #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(dir) = path.parent() {
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        crate::platform::launch(std::process::Command::new("xdg-open").arg(dir));
     }
 }
 
@@ -188,7 +188,7 @@ fn share_calibration(app: &AppWindow) {
     let Some(mut dest) = rfd::FileDialog::new()
         .set_title("Share Performance Data With Creator")
         .set_file_name("vta_performance_data.jsonl")
-        .add_filter("Data files", &["jsonl"])
+        .add_filter("Data files", &crate::platform::any_case(&["jsonl"]))
         .save_file()
     else {
         return;

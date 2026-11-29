@@ -62,7 +62,13 @@ impl Settings {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&self.path, to_python_json(&Value::Object(self.values.clone())))
+        // Written beside it and renamed over it, so the app being killed mid-save
+        // never leaves a half-written file (which would load as empty settings).
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, to_python_json(&Value::Object(self.values.clone())))?;
+        std::fs::rename(&tmp, &self.path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
     }
 }
 

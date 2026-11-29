@@ -1200,7 +1200,7 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     g.on_add_images(move || {
         let app = a.unwrap();
-        if let Some(paths) = rfd::FileDialog::new().set_title("Add Character Artwork").add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_files() {
+        if let Some(paths) = rfd::FileDialog::new().set_title("Add Character Artwork").add_filter("Images", &crate::platform::any_case(&["png", "jpg", "jpeg", "webp"])).pick_files() {
             with(|s| {
                 for p in paths {
                     if !s.extra_images.contains(&p) {

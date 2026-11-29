@@ -14,6 +14,8 @@ pub const SPEED_TEST_SECONDS: f64 = 5.0;
 pub const SPEED_WARMUP: f64 = 1.0;
 /// Python runtime plus diffusers/transformers/numpy/etc. besides PyTorch.
 pub const LIBRARIES_ESTIMATE: f64 = 180.0 * 1024.0 * 1024.0;
+/// The nvidia-* packages pip adds to a Linux CUDA PyTorch install.
+pub const LINUX_CUDA_LIBS_ESTIMATE: f64 = 2.8 * 1024.0 * 1024.0 * 1024.0;
 pub const UPDATE_ESTIMATE: f64 = 20.0 * 1024.0 * 1024.0;
 /// Installed size vs download (v2 `UNPACK_FACTOR`).
 pub const UNPACK_FACTOR_INSTALL: f64 = 2.2;
@@ -331,7 +333,9 @@ pub fn version_key(name: &str) -> Result<Vec<i64>, String> {
 /// The wheel choice of v2 `_torch_wheel_url` from an index page's HTML.
 pub fn pick_torch_wheel(page: &str, index: &str, system: &str, machine: &str) -> Result<Option<String>, String> {
     let m = machine.to_lowercase();
-    let plat = if system == "Windows" { "win_amd64" } else if m == "x86_64" || m == "amd64" { "x86_64" } else { "aarch64" };
+    // (Windows on ARM has its own wheels, win_arm64)
+    let arm = m == "arm64" || m == "aarch64";
+    let plat = if system == "Windows" { if arm { "win_arm64" } else { "win_amd64" } } else if m == "x86_64" || m == "amd64" { "x86_64" } else { "aarch64" };
     let re = regex::Regex::new(r#"href="([^"]+?\.whl)"#).expect("valid regex");
     let names: Vec<&str> = re
         .captures_iter(page)
@@ -567,7 +571,14 @@ impl IconAi {
             };
             let lib_label = if USE_APP_PYTHON { "AI libraries (reusing this app's Python)" } else { "Python and libraries" };
             let torch = if size != 0.0 { size } else { 2.0 * 1024f64.powi(3) };
-            (vec![("PyTorch".to_string(), torch), (lib_label.to_string(), LIBRARIES_ESTIMATE)], url.unwrap_or(py_url))
+            let mut parts = vec![("PyTorch".to_string(), torch), (lib_label.to_string(), LIBRARIES_ESTIMATE)];
+            // On Linux the CUDA build of PyTorch doesn't bundle CUDA: pip also
+            // fetches the separate nvidia-* packages (cuDNN, cuBLAS, NCCL…),
+            // about 2.8 GB more (Windows wheels have them inside).
+            if system() == "Linux" && url.as_deref().is_some_and(|u| u.contains("download.pytorch.org/whl/cu")) {
+                parts.push(("NVIDIA CUDA libraries".to_string(), LINUX_CUDA_LIBS_ESTIMATE));
+            }
+            (parts, url.unwrap_or(py_url))
         };
         let total: f64 = parts.iter().map(|p| p.1).sum();
         let speed = measure_speed(&speed_url)?;

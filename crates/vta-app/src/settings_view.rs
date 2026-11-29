@@ -229,7 +229,7 @@ pub fn wire(app: &AppWindow, ctx: Rc<SettingsCtx>) {
         let st = app.global::<SettingsState>();
         let mut exts: Vec<&str> = vta_core::build::ENCODABLE_AUDIO_EXTS.iter().map(|e| e.trim_start_matches('.')).collect();
         exts.push("at9");
-        if let Some(p) = rfd::FileDialog::new().set_title("Select Simulator Music").add_filter("Audio", &exts).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().set_title("Select Simulator Music").add_filter("Audio", &crate::platform::any_case(&exts)).pick_file() {
             st.set_sim_music_path(p.to_string_lossy().as_ref().into());
         }
     });
@@ -238,7 +238,7 @@ pub fn wire(app: &AppWindow, ctx: Rc<SettingsCtx>) {
         let app = a.unwrap();
         if let Some(p) = rfd::FileDialog::new()
             .set_title("Select a model checkpoint")
-            .add_filter("Model checkpoints", &["safetensors", "ckpt"])
+            .add_filter("Model checkpoints", &crate::platform::any_case(&["safetensors", "ckpt"]))
             .pick_file()
         {
             app.global::<SettingsState>().set_custom_base_model(p.to_string_lossy().as_ref().into());

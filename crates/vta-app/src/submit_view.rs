@@ -408,6 +408,10 @@ fn zip_theme(dir: &Path, dest: &Path) -> Result<(), String> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
         entries.sort();
         for p in entries {
+            // (not .DS_Store, ._* and the like: see library::is_junk)
+            if p.file_name().is_some_and(|n| vta_core::library::is_junk(&n.to_string_lossy())) {
+                continue;
+            }
             if p.is_dir() {
                 walk(base, &p, zip, opts)?;
             } else {
@@ -631,7 +635,7 @@ fn on_ipc(message: &str) {
         }
         m if m.starts_with("copykey:") => {
             let key = m["copykey:".len()..].trim().to_string();
-            let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(key));
+            let _ = crate::platform::copy_text(&key);
         }
         m if m.starts_with("newkey:") => {
             let key = m["newkey:".len()..].trim().to_string();
@@ -871,7 +875,7 @@ fn open_window(app: &AppWindow, url: String, zip: PathBuf) {
 /// the clipboard right away, then ask in the app whether to save it to Settings
 /// (so it is attached to future submissions).
 fn offer_new_key(app: &AppWindow, key: String) {
-    let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(key.clone())).is_ok();
+    let copied = crate::platform::copy_text(&key);
     let status = if copied { "It has been copied to the clipboard." } else { "The clipboard could not be used, so please copy it from this message." };
     // Compare with the key already saved in Settings.
     let stored = SETTINGS
