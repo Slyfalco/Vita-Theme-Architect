@@ -6,7 +6,9 @@
 
 use crate::library_actions::SharedSettings;
 use crate::library_view::{theme_at, SharedLibrary};
-use crate::{dialogs, AppWindow, DialogIcon, ExistingTheme, SubmitWindow, ThemeExists};
+#[cfg(not(target_os = "linux"))]
+use crate::SubmitWindow;
+use crate::{dialogs, AppWindow, DialogIcon, ExistingTheme, ThemeExists};
 use base64::Engine;
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -14,7 +16,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use vta_online::{Entry, Field, Sort, PAGE};
-use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+#[cfg(not(target_os = "linux"))]
+use wry::Rect;
+use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 const NEW_URL: &str = "https://psvt.ovh/index.php#submit";
 /// After a successful upload the result page stays up this long, then closes.
@@ -351,7 +355,13 @@ window.pywebview = { api: {
 // -----------------------------------------------------------------------------
 
 struct Session {
+    /// The window the page lives in: a Slint window holding the web view as a
+    /// child (Windows, macOS); on Linux a GTK window, since the web view is
+    /// WebKitGTK there and only works inside a GTK container (X11 and Wayland).
+    #[cfg(not(target_os = "linux"))]
     window: SubmitWindow,
+    #[cfg(target_os = "linux")]
+    window: gtk::Window,
     webview: Option<WebView>,
     is_update: bool,
     first_load_pending: bool,
@@ -543,14 +553,26 @@ fn reveal(s: &mut Session) {
     }
     s.shown = true;
     trace("reveal");
-    let w = s.window.window();
-    crate::center_on_screen(w);
+    #[cfg(not(target_os = "linux"))]
+    crate::center_on_screen(s.window.window());
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        s.window.show_all();
+        s.window.present();
+    }
 }
 
 fn hide(s: &mut Session) {
     s.shown = false;
     trace("hide");
+    #[cfg(not(target_os = "linux"))]
     s.window.window().set_position(slint::PhysicalPosition::new(-20_000, -20_000));
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        s.window.hide();
+    }
 }
 
 fn run_js(js: &str) {
@@ -564,7 +586,15 @@ fn run_js(js: &str) {
 fn close_session() {
     if let Some(s) = SESSION.with(|s| s.borrow_mut().take()) {
         drop(s.webview);
+        #[cfg(not(target_os = "linux"))]
         let _ = s.window.hide();
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            s.window.hide();
+            // SAFETY: the window is ours and nothing uses it after this.
+            unsafe { s.window.destroy() };
+        }
         cleanup_zip(&s.zip);
     }
 }
@@ -766,33 +796,82 @@ fn on_page_load(event: PageLoadEvent, url: String) {
     }
 }
 
+/// v2 `confirm_close=True`: closing the submission window asks first.
+fn confirm_close() {
+    let ok = rfd::MessageDialog::new()
+        .set_title("Submit Theme to PSVT")
+        .set_description("Do you really want to quit?")
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show();
+    if ok == rfd::MessageDialogResult::Yes {
+        slint::Timer::single_shot(Duration::ZERO, close_session);
+    }
+}
+
+/// The submission window, created hidden (v2's `hidden=True`) and shown once
+/// the page is ready (see [`reveal`]).
+#[cfg(not(target_os = "linux"))]
+fn create_window() -> Result<SubmitWindow, String> {
+    let window = SubmitWindow::new().map_err(|e| e.to_string())?;
+    window.window().set_position(slint::PhysicalPosition::new(-20_000, -20_000));
+    window.show().map_err(|e| e.to_string())?;
+    window.window().on_close_requested(|| {
+        confirm_close();
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    Ok(window)
+}
+
+/// Linux: a GTK window holding a box the web view fills.
+#[cfg(target_os = "linux")]
+fn create_window() -> Result<gtk::Window, String> {
+    use gtk::prelude::*;
+    start_gtk()?;
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("Submit Theme to PSVT");
+    window.set_default_size(1100, 620);
+    window.set_position(gtk::WindowPosition::Center);
+    let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    window.add(&container);
+    container.show();
+    window.connect_delete_event(|_, _| {
+        // (asked after this handler returns, not inside GTK's event)
+        slint::Timer::single_shot(Duration::ZERO, confirm_close);
+        gtk::glib::Propagation::Stop
+    });
+    Ok(window)
+}
+
+/// Linux: start GTK (once; on this, the UI thread) and keep its events flowing
+/// alongside Slint's, as wry's WebKitGTK web view needs.
+#[cfg(target_os = "linux")]
+fn start_gtk() -> Result<(), String> {
+    thread_local! {
+        static PUMP: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    }
+    if PUMP.with(|p| p.borrow().is_some()) {
+        return Ok(());
+    }
+    gtk::init().map_err(|e| format!("GTK could not start: {e}"))?;
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(10), || {
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+    });
+    PUMP.with(|p| *p.borrow_mut() = Some(timer));
+    Ok(())
+}
+
 fn open_window(app: &AppWindow, url: String, zip: PathBuf) {
     let is_update = url != NEW_URL;
-    let window = match SubmitWindow::new() {
+    let window = match create_window() {
         Ok(w) => w,
         Err(e) => {
             cleanup_zip(&zip);
             return dialogs::message(app, DialogIcon::Error, "Webview Error", &format!("Could not open submission window: {e}"));
         }
     };
-    // Created hidden (off-screen) like v2's `hidden=True`; shown when the page is ready.
-    window.window().set_position(slint::PhysicalPosition::new(-20_000, -20_000));
-    if let Err(e) = window.show() {
-        cleanup_zip(&zip);
-        return dialogs::message(app, DialogIcon::Error, "Webview Error", &format!("Could not open submission window: {e}"));
-    }
-    // v2 `confirm_close=True`.
-    window.window().on_close_requested(|| {
-        let ok = rfd::MessageDialog::new()
-            .set_title("Submit Theme to PSVT")
-            .set_description("Do you really want to quit?")
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show();
-        if ok == rfd::MessageDialogResult::Yes {
-            slint::Timer::single_shot(Duration::ZERO, close_session);
-        }
-        slint::CloseRequestResponse::KeepWindowShown
-    });
     SESSION.with(|s| {
         *s.borrow_mut() = Some(Session {
             window,
@@ -817,7 +896,6 @@ fn open_window(app: &AppWindow, url: String, zip: PathBuf) {
         let built = SESSION.with(|s| {
             let b = s.borrow();
             let Some(sess) = b.as_ref() else { return Some(Err("closed".to_string())) };
-            let handle = sess.window.window().window_handle();
             // Browser data (cache, cookies) goes in the app's data folder, never
             // beside the exe (WebView2's default is "<exe>.WebView2" next to it).
             WEB_CONTEXT.with(|wc| {
@@ -828,10 +906,6 @@ fn open_window(app: &AppWindow, url: String, zip: PathBuf) {
             });
             let builder = WebViewBuilder::new_with_web_context(ctx)
                 .with_url(url.clone())
-                .with_bounds(Rect {
-                    position: wry::dpi::LogicalPosition::new(0, 0).into(),
-                    size: wry::dpi::LogicalSize::new(1100, 620).into(),
-                })
                 .with_initialization_script(&init_script())
                 .with_ipc_handler(|req| {
                     let body = req.body().clone();
@@ -840,7 +914,25 @@ fn open_window(app: &AppWindow, url: String, zip: PathBuf) {
                 .with_on_page_load_handler(|event, url| {
                     slint::Timer::single_shot(Duration::ZERO, move || on_page_load(event, url));
                 });
-            match builder.build_as_child(&handle) {
+            // Windows/macOS: a child of the Slint window (once its native window
+            // exists, hence the retries). Linux: packed into the GTK window's box.
+            #[cfg(not(target_os = "linux"))]
+            let built = builder
+                .with_bounds(Rect {
+                    position: wry::dpi::LogicalPosition::new(0, 0).into(),
+                    size: wry::dpi::LogicalSize::new(1100, 620).into(),
+                })
+                .build_as_child(&sess.window.window().window_handle());
+            #[cfg(target_os = "linux")]
+            let built = {
+                use gtk::prelude::*;
+                use wry::WebViewBuilderExtUnix;
+                match sess.window.child().and_then(|c| c.downcast::<gtk::Box>().ok()) {
+                    Some(container) => builder.build_gtk(&container),
+                    None => return Some(Err("the window has no container".to_string())),
+                }
+            };
+            match built {
                 Ok(wv) => Some(Ok(wv)),
                 Err(e) if tries.get() > 60 => Some(Err(e.to_string())),
                 Err(_) => None,
