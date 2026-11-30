@@ -339,18 +339,27 @@ component Section inherits Panel {
     in property <string> subtitle;
     in property <image> icon;
     in property <string> badge;
+    // Packed at the top: when a short tab stretches the section to fill the
+    // view, the extra height goes below the content, not into the header
+    // (which spread the title, subtitle and icon apart).
     VerticalLayout {
         padding: Density.compact ? 18px : 24px;
         spacing: 14px;
+        alignment: start;
         HorizontalLayout {
             spacing: 12px;
-            Icon {
-                source: root.icon;
-                size: 24px;
-                tint: Palette.accent;
+            // (the icon stays level with the title)
+            VerticalLayout {
+                alignment: start;
+                Icon {
+                    source: root.icon;
+                    size: 24px;
+                    tint: Palette.accent;
+                }
             }
             VerticalLayout {
                 spacing: 3px;
+                alignment: start;
                 horizontal-stretch: 1;
                 Text {
                     text: root.title;
@@ -485,6 +494,8 @@ component MainTab inherits VerticalLayout {
 
 component PagesTab inherits VerticalLayout {
     spacing: 18px;
+    // (short content stays its own height instead of stretching to the view)
+    alignment: start;
     Section {
         title: "Multi-Page Home Wallpapers";
         subtitle: "The PS Vita supports up to 10 swipeable home pages (960×544). Page 1 is set on the Main tab.";
@@ -668,7 +679,7 @@ component IconsTab inherits VerticalLayout {
     spacing: 18px;
     Section {
         title: "System Application Icons";
-        subtitle: "LiveArea launcher bubbles, 128×128. Leave a slot empty to keep the console's default icon.";
+        subtitle: "LiveArea launcher bubbles, 128×128. Leave a slot empty to keep the console's own system icon (it isn't added to the theme).";
         icon: Icons.apps;
         badge: Creator.icons-custom + " of 17 Customised";
         HorizontalLayout {
@@ -688,7 +699,7 @@ component IconsTab inherits VerticalLayout {
                     spacing: 2px;
                     Segment { min-width: 0px; text: Density.narrow ? "All 17" : "All (17)"; selected: Creator.icon-filter == 0; clicked => { Creator.icon-filter = 0; Creator.icon-filter-changed(); } }
                     Segment { min-width: 0px; text: (Density.narrow ? "Custom " : "Customised (") + Creator.icons-custom + (Density.narrow ? "" : ")"); selected: Creator.icon-filter == 1; clicked => { Creator.icon-filter = 1; Creator.icon-filter-changed(); } }
-                    Segment { min-width: 0px; text: (Density.narrow ? "Default " : "Default (") + (17 - Creator.icons-custom) + (Density.narrow ? "" : ")"); selected: Creator.icon-filter == 2; clicked => { Creator.icon-filter = 2; Creator.icon-filter-changed(); } }
+                    Segment { min-width: 0px; text: (Density.narrow ? "System " : "System (") + (17 - Creator.icons-custom) + (Density.narrow ? "" : ")"); selected: Creator.icon-filter == 2; clicked => { Creator.icon-filter = 2; Creator.icon-filter-changed(); } }
                 }
             }
         }
@@ -760,7 +771,8 @@ component IconsTab inherits VerticalLayout {
                             font-size: Type.label-sm;
                         }
                         Text {
-                            text: s.file != "" ? "● Custom" : "○ Default";
+                            // (unset = the console's own system icon; never put in the theme)
+                            text: s.file != "" ? "● Custom" : "○ System icon";
                             color: s.file != "" ? Palette.success-text : Palette.text-lo;
                             font-size: Type.body-sm;
                         }
