@@ -87,7 +87,7 @@ fn detail_for(t: &LibraryTheme) -> ThemeDetail {
         folder: t.folder_name.clone().into(),
         target: format!("ux0:customtheme/{}", t.folder_name).into(),
         icons_text: if icon_count == 0 {
-            "Default system icons".into()
+            "System icons".into()
         } else {
             format!("{icon_count} of 17 custom").into()
         },

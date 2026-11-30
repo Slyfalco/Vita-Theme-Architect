@@ -286,8 +286,11 @@ fn slot(st: &mut State, id: &str, label: &str, spec: &str, required: bool, group
     }
     let path = st.sources.get(id).cloned().unwrap_or_default();
     let (img, info, has) = if path.is_empty() {
-        match st.templates.get(id) {
-            Some(t) => (t.clone(), String::new(), true),
+        // An unset icon is the console's own system icon (as the simulator shows
+        // it; never written into the theme): its system-look stand-in, else the
+        // template.
+        match default_icon(id).or_else(|| st.templates.get(id).cloned()) {
+            Some(t) => (t, String::new(), true),
             None => (Image::default(), String::new(), false),
         }
     } else {
