@@ -39,6 +39,52 @@ fn encodes_bgm_with_loop() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Editing a real theme (as the creator saves: into a stage, then swapped in):
+/// an icon reverted to the system one, the last home page removed and the BGM
+/// removed leave theme.xml without them and their files out of the folder,
+/// while the theme stays valid. (Skipped without the dev library.)
+#[test]
+fn edit_drops_what_is_no_longer_used() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Themes");
+    let Some(src) = ["theme3", "theme", "theme1"].iter().map(|n| lib.join(n)).find(|p| p.join("theme.xml").is_file()) else {
+        eprintln!("no local theme to edit; skipped");
+        return;
+    };
+    let root = tmp("edit");
+    let theme = root.join("theme");
+    vta_core::import::copy_dir(&src, &theme).unwrap();
+    let data = parse_theme_xml(&theme.join("theme.xml"));
+    let icon = ["icon_music.png", "icon_video.png", "icon_web.png"].into_iter().find(|i| data.assets.contains_key(*i)).expect("theme has an icon");
+    let last_page = (2..=10).rev().find(|i| data.assets.contains_key(&format!("br{i}.png"))).expect("theme has extra pages");
+    let stage = vta_core::txn::begin_replace(&theme).unwrap();
+    let rel = |id: &str| stage.join(&data.assets[id]).to_string_lossy().into_owned();
+    let mut input = BuildInput {
+        title: data.title.clone().unwrap_or_default(),
+        author: data.author.clone().unwrap_or_default(),
+        version: data.version.clone().unwrap_or_default(),
+        use_global_font_color: true,
+        colors: data.colors.clone(),
+        ..Default::default()
+    };
+    for id in data.assets.keys() {
+        let page = id.strip_prefix("br").and_then(|r| r.strip_suffix(".png")).and_then(|n| n.parse::<u32>().ok());
+        if id.starts_with("tbr") || id == "bgm.at9" || id == icon || page == Some(last_page) {
+            continue; // (thumbnails are made from the pages; BGM, the icon and the page removed)
+        }
+        input.sources.insert(id.clone(), rel(id));
+    }
+    build_theme(&stage, &input, &|_, _, _| {}).unwrap();
+    vta_core::txn::commit_replace(&theme, &stage).unwrap();
+    let saved = parse_theme_xml(&theme.join("theme.xml"));
+    assert!(!saved.assets.contains_key(icon) && !saved.assets.contains_key("bgm.at9"));
+    assert!(!saved.assets.contains_key(&format!("br{last_page}.png")));
+    for gone in [data.assets[icon].clone(), data.assets["bgm.at9"].clone(), data.assets[&format!("br{last_page}.png")].clone()] {
+        assert!(!theme.join(&gone).exists(), "{gone} should be gone");
+    }
+    assert!(find_theme_problem(&theme, &saved).is_none());
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// Rebuild a real local theme (skipped when the dev library isn't present).
 #[test]
 fn rebuilds_real_theme() {

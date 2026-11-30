@@ -368,6 +368,50 @@ pub fn validate(input: &BuildInput) -> Vec<String> {
     errors
 }
 
+/// The file names a theme's assets are written under (the asset ids).
+fn standard_asset_names() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "preview_livearea.png", "preview_lockscreen.png", "preview_thumbnail.png", "lockpaper.png",
+        "screen_other.png", "screen_current.png", "noNotice.png", "newNotice.png", "bgm.at9",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    names.extend(ICONS.iter().map(|(_, id)| id.to_string()));
+    for i in 1..=10 {
+        names.push(format!("br{i}.png"));
+        names.push(format!("tbr{i}.png"));
+    }
+    names
+}
+
+/// After a save, remove theme files the new theme.xml no longer uses: ones the
+/// previous theme.xml pointed to (`old_refs`) or with a standard asset name.
+/// theme.xml leaves out what a theme doesn't use (a removed page, icon or BGM,
+/// as v2 did), but the old file stayed in the folder and went to the Vita with
+/// every send. Files the theme never referenced (the user's own extras) are kept.
+fn remove_stale_assets(dest: &Path, old_refs: &[String]) {
+    let used: std::collections::HashSet<String> =
+        crate::theme::referenced_files(&dest.join("theme.xml")).iter().map(|n| n.to_lowercase()).collect();
+    if used.is_empty() {
+        return; // (theme.xml unreadable: remove nothing)
+    }
+    let candidates = old_refs.iter().cloned().chain(standard_asset_names());
+    let mut seen = std::collections::HashSet::new();
+    for name in candidates {
+        // (plain names only; compared ignoring case, so a file that is the same
+        // on a case-insensitive drive is never removed as "different")
+        let key = name.to_lowercase();
+        if name.contains(['/', '\\']) || used.contains(&key) || !seen.insert(key) {
+            continue;
+        }
+        let path = dest.join(&name);
+        if path.is_file() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Progress of a build: (done steps, total steps, label).
 pub type BuildProgress<'a> = &'a (dyn Fn(usize, usize, &str) + Sync);
 
@@ -375,6 +419,9 @@ pub type BuildProgress<'a> = &'a (dyn Fn(usize, usize, &str) + Sync);
 /// theme.xml. Returns optional warnings (e.g. BGM issues, like v2's warning box).
 pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    // What the theme used before this save (editing): what it stops using is
+    // removed at the end.
+    let old_refs = crate::theme::referenced_files(&dest.join("theme.xml"));
     let mut warnings = Vec::new();
     let mut data = ThemeData {
         title: Some(input.title.clone()),
@@ -410,7 +457,12 @@ pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> 
 
     // Convert every image into memory first: when editing, a source may be the
     // very file being replaced (e.g. br1.png feeding both br1.png and tbr1.png).
-    let scratch = std::env::temp_dir().join(format!("vta_build_{}", std::process::id()));
+    // (one scratch folder per build: two builds in one process shared the old
+    // per-process folder, and whichever finished first deleted the other's files.
+    // Still named vta_build_<pid>… so a killed run's is cleared at startup.)
+    static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let scratch = std::env::temp_dir().join(format!("vta_build_{}_{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
@@ -480,6 +532,7 @@ pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> 
     data.colors = input.colors.clone();
     progress(done, total, "Writing theme.xml…");
     write_theme_xml(dest, &data).map_err(|e| format!("Could not write theme.xml: {e}"))?;
+    remove_stale_assets(dest, &old_refs);
     progress(total, total, "Done");
     Ok(warnings)
 }
@@ -487,6 +540,32 @@ pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A save drops what the new theme.xml no longer uses (an imported theme's
+    /// own file name, a removed page, a standard-named icon), keeps what it uses
+    /// (in any letter case) and never touches files the theme didn't reference.
+    #[test]
+    fn stale_assets_removed_after_save() {
+        let d = std::env::temp_dir().join(format!("vta-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["notice2.png", "br5.png", "tbr5.png", "icon_music.png", "newNotice.png", "BGM.at9", "br1.png", "readme.txt", "my_art.png"] {
+            std::fs::write(d.join(f), f).unwrap();
+        }
+        let old_refs = vec!["notice2.png".to_string(), "br5.png".to_string(), "tbr5.png".to_string(), "BGM.at9".to_string()];
+        std::fs::write(
+            d.join("theme.xml"),
+            "<theme><HomeProperty><m_bgmFilePath>bgm.at9</m_bgmFilePath><m_bgParam><BackgroundParam>\
+             <m_imageFilePath>br1.png</m_imageFilePath></BackgroundParam></m_bgParam></HomeProperty>\
+             <InfomationBarProperty><m_newNoticeFilePath>newNotice.png</m_newNoticeFilePath></InfomationBarProperty></theme>",
+        )
+        .unwrap();
+        remove_stale_assets(&d, &old_refs);
+        let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["BGM.at9", "br1.png", "my_art.png", "newNotice.png", "readme.txt", "theme.xml"]);
+        std::fs::remove_dir_all(&d).ok();
+    }
 
     #[test]
     fn palette_png_keeps_alpha() {

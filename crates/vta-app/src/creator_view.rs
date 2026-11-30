@@ -1096,6 +1096,31 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
                         st.dirty = false;
                         st.editing = Some(dest.clone());
                         st.thumbs.clear();
+                        // Files of the theme now go by the names the saved
+                        // theme.xml gives them (an imported theme's notice2.png is
+                        // newNotice.png now, and the old name is gone): point the
+                        // creator's sources at those, so the next save finds them.
+                        let saved = vta_core::theme::parse_theme_xml(&dest.join("theme.xml"));
+                        let now_at = |id: &str| saved.assets.get(id).map(|rel| dest.join(rel)).filter(|p| p.is_file());
+                        let inside = |p: &str| !p.is_empty() && Path::new(p).starts_with(&dest);
+                        let ids: Vec<String> = st.sources.iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
+                        for id in ids {
+                            if let Some(p) = now_at(&id) {
+                                st.sources.insert(id, p.to_string_lossy().into_owned());
+                            }
+                        }
+                        if inside(&st.bgm) {
+                            if let Some(p) = now_at("bgm.at9") {
+                                st.bgm = p.to_string_lossy().into_owned();
+                            }
+                        }
+                        for (i, page) in st.pages.iter_mut().enumerate() {
+                            if inside(&page.src) {
+                                if let Some(p) = now_at(&format!("br{}.png", i + 2)) {
+                                    page.src = p.to_string_lossy().into_owned();
+                                }
+                            }
+                        }
                         crate::previews::record(&dest, &st.custom_previews);
                         for id in crate::previews::PREVIEW_IDS {
                             if !st.custom_previews.contains(id) {
