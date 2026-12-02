@@ -30,6 +30,8 @@ Then:
 
 The in-app updater keeps you on the same edition and preserves your settings and library.
 
+Every release is tested thoroughly before it is published: the code is checked by automated tests, and the app itself, including the themes it makes, is tried out by hand before a build goes up.
+
 ## Running from source
 
 Requires a current stable [Rust](https://rustup.rs/) toolchain.
