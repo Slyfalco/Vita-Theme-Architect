@@ -1,5 +1,9 @@
 # VitaTheme Architect
 
+<p align="center">
+  <img src="Assets/app_icon.png" alt="VitaTheme Architect icon" width="128">
+</p>
+
 A desktop app for creating, editing, importing, downloading and installing custom themes for the PlayStation Vita. It runs on Windows, macOS and Linux.
 
 > **v3** is a rebuild of the app in Rust with a new native interface (no Python, Qt or bundled browser). The theme format, your settings and your theme library carry over unchanged from v2.
@@ -14,6 +18,20 @@ A desktop app for creating, editing, importing, downloading and installing custo
 - **Import from your Vita** — pull themes back off the console.
 - **Background music** — play AT9 natively (with its loop points) and convert audio (WAV, MP3, FLAC, OGG and more) to the Vita's AT9 format.
 - **AI icon generator (optional)** — generate a matching set of app icons for a theme from its wallpapers. This is an optional component that downloads its own tools on first use; nothing heavy is bundled with the app.
+
+## Screenshots
+
+**Theme library** — your themes with their previews, music and details, ready to edit or send to the Vita.
+
+![Theme library](docs/screenshots/library.png)
+
+**Theme creator** — edit a theme with the live PS Vita simulator beside it.
+
+![Theme creator with the PS Vita simulator](docs/screenshots/creator.png)
+
+**System icons** — replace any of the 17 app icons, or keep the console's own.
+
+![System icons](docs/screenshots/system-icons.png)
 
 ## Download
 
