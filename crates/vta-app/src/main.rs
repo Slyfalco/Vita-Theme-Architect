@@ -77,6 +77,14 @@ pub(crate) fn show_toast(app: &AppWindow, text: &str, error: bool) {
 
 fn wire_shell(app: &App, ctx: Rc<settings_view::SettingsCtx>) {
     let shell = app.window.global::<Shell>();
+    // A blurred private value (the Vita's address) is drawn from this masked
+    // copy: every letter/digit the same character, so no part of it is on screen.
+    let mask = |s: &str| s.chars().map(|c| if c.is_alphanumeric() { '8' } else { c }).collect::<String>();
+    app.window.global::<TextUtil>().on_mask(move |s| mask(&s).into());
+    app.window.global::<TextUtil>().on_glyphs(move |s| {
+        let chars: Vec<slint::SharedString> = mask(&s).chars().map(|c| c.to_string().into()).collect();
+        slint::ModelRc::new(slint::VecModel::from(chars))
+    });
     shell.set_version(format!("v{CURRENT_VERSION}").into());
     shell.set_native_frame(cfg!(target_os = "macos"));
 
@@ -222,6 +230,8 @@ pub(crate) fn apply_settings(window: &AppWindow, settings: &Rc<RefCell<Settings>
         _ => "1337".into(),
     };
     shell.set_vita_address(if ip.is_empty() { "".into() } else { format!("{ip}:{port}").into() });
+    // (on by default: the address is shown blurred unless the user turns it off)
+    shell.set_hide_vita_address(s.flag("hide_vita_address", true));
     let library = library.borrow().root.clone();
     shell.set_library_path(library.to_string_lossy().as_ref().into());
 }

@@ -3,7 +3,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Density } from "palette.slint";
 import { Icons } from "icons.slint";
-import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Tag, Segment, SearchField, Dropdown, Panel, Caption } from "widgets.slint";
+import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Tag, Segment, SearchField, Dropdown, Panel, Caption, BlurText } from "widgets.slint";
 import { Library, ThemeRow, Shell } from "state.slint";
 
 // ---------------------------------------------------------------- toolbar rows
@@ -975,10 +975,11 @@ component StatusBar inherits Panel {
                     color: Palette.text-mid;
                     font-size: Type.body-sm;
                 }
-                Text {
+                // (the address blurred when hidden, see Settings → Connection)
+                BlurText {
                     text: Shell.vita-address != "" ? Shell.vita-address : "Not configured";
-                    color: Palette.text-hi;
-                    font-family: Palette.mono-font;
+                    blurred: Shell.hide-vita-address && Shell.vita-address != "";
+                    text-color: Palette.text-hi;
                     font-size: Type.label-md;
                 }
             }

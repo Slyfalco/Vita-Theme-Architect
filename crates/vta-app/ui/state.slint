@@ -37,6 +37,9 @@ export global Shell {
     in-out property <Page> page: Page.library;
     in property <string> version: "v3.0";
     in property <string> vita-address: "";
+    // Show the address blurred wherever it's displayed (Settings → Connection;
+    // on by default so it's never readable in screenshots or streams).
+    in property <bool> hide-vita-address: true;
     in property <string> library-path: "";
     in property <bool> maximized: false;
     // Set on macOS, which keeps its native window frame + controls.

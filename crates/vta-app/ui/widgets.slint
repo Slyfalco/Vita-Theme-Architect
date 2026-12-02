@@ -158,11 +158,82 @@ export component IconBtn inherits Rectangle {
     }
 }
 
+// Text helpers implemented in Rust.
+export global TextUtil {
+    // A private value with every letter and digit replaced by one fixed
+    // character (192.168.0.2 → 888.888.8.8): what a blurred value is drawn from,
+    // so nothing of the real value is ever on screen.
+    pure callback mask(string) -> string;
+    // The masked value one character at a time (for drawing it blurred).
+    pure callback glyphs(string) -> [string];
+}
+
+// Text that can be shown blurred: still visibly there (its length and colour),
+// but not readable — for private values like the PS Vita's IP address, so it
+// doesn't end up readable in screenshots or streams. Each character is drawn as
+// a soft blob through a real (Gaussian) shadow blur — from a masked copy
+// (TextUtil), never the real value; dots/colons as small blobs. Hovering it
+// shows the real value until the pointer leaves.
+export component BlurText inherits Rectangle {
+    in property <string> text;
+    in property <bool> blurred: true;
+    in property <bool> reveal-on-hover: true;
+    in property <color> text-color: Palette.text-hi;
+    in property <length> font-size: Type.label-md;
+    in property <string> font-family: Palette.mono-font;
+    // (a click passes on to whoever uses it, e.g. a field focusing its input)
+    callback clicked();
+    property <bool> hidden: root.blurred && !(root.reveal-on-hover && hover.has-hover);
+    property <string> shown: root.hidden ? TextUtil.mask(root.text) : root.text;
+    preferred-width: plain.preferred-width;
+    min-width: plain.preferred-width;
+    preferred-height: plain.preferred-height;
+    plain := Text {
+        text: root.shown;
+        color: root.hidden ? transparent : root.text-color;
+        font-size: root.font-size;
+        font-family: root.font-family;
+        vertical-alignment: center;
+        width: root.width;
+        height: root.height;
+    }
+    // One blurred blob per character, spaced like the (monospaced) text.
+    if root.hidden: Rectangle {
+        property <[string]> chars: TextUtil.glyphs(root.text);
+        property <length> cell: plain.preferred-width / max(1, self.chars.length);
+        width: root.width;
+        height: root.height;
+        for ch[i] in self.chars: Rectangle {
+            property <bool> big: ch != "." && ch != ":" && ch != " ";
+            width: self.big ? parent.cell * 0.66 : parent.cell * 0.3;
+            height: self.big ? root.font-size * 0.62 : parent.cell * 0.3;
+            x: i * parent.cell + (parent.cell - self.width) / 2;
+            y: (root.height - self.height) / 2 + (self.big ? 0 : root.font-size * 0.18);
+            border-radius: min(self.width, self.height) / 2;
+            visible: ch != " ";
+            background: root.text-color.transparentize(72%);
+            drop-shadow-blur: root.font-size * 0.42;
+            drop-shadow-color: root.text-color.transparentize(40%);
+        }
+    }
+    hover := TouchArea {
+        width: root.width;
+        height: root.height;
+        enabled: root.blurred;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Rounded status pill with a coloured dot ("● FTP 192.168.0.2:1337").
+
 export component StatusPill inherits Rectangle {
     horizontal-stretch: 0;
     width: pill-row.preferred-width;
     in property <string> text;
+    // A private part after the text (e.g. the Vita's address), blurred when
+    // `hide-secret` is set.
+    in property <string> secret;
+    in property <bool> hide-secret: false;
     in property <color> dot: Palette.success;
     in property <color> fg: Palette.success-text;
     in property <bool> glow: true;
@@ -190,6 +261,11 @@ export component StatusPill inherits Rectangle {
             font-family: Palette.mono-font;
             font-size: Type.label-md;
             vertical-alignment: center;
+        }
+        if root.secret != "": BlurText {
+            text: root.secret;
+            blurred: root.hide-secret;
+            text-color: root.fg;
         }
     }
 }
@@ -414,6 +490,9 @@ export component Field inherits Rectangle {
     in property <bool> mono: false;
     in property <bool> read-only: false;
     in property <string> suffix;
+    // Shown blurred (see BlurText) while not being edited; readable once clicked.
+    in property <bool> blur-when-idle: false;
+    property <bool> blurring: root.blur-when-idle && !input.has-focus && root.text != "";
     callback edited(string);
     height: Density.compact ? 34px : 46px;
     border-radius: Palette.radius-control;
@@ -437,12 +516,22 @@ export component Field inherits Rectangle {
                 text <=> root.text;
                 read-only: root.read-only;
                 input-type: root.password ? InputType.password : InputType.text;
-                color: Palette.text-hi;
+                color: root.blurring ? transparent : Palette.text-hi;
                 font-size: Type.body-md;
                 font-family: root.mono ? Palette.mono-font : Palette.ui-font;
                 vertical-alignment: center;
                 single-line: true;
                 edited => { root.edited(self.text); }
+            }
+            if root.blurring: BlurText {
+                x: 0;
+                height: parent.height;
+                text: root.text;
+                text-color: Palette.text-hi;
+                font-size: Type.body-md;
+                font-family: root.mono ? Palette.mono-font : Palette.ui-font;
+                // (clicking the blurred text edits it, like clicking the field)
+                clicked => { input.focus(); }
             }
             if root.text == "": Text {
                 text: root.placeholder;

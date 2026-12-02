@@ -34,6 +34,7 @@ export global SettingsState {
     // Connection
     in-out property <string> vita-ip;
     in-out property <string> vita-port: "1337";
+    in-out property <bool> hide-vita-address: true;
     in property <string> conn-status;
     in property <int> conn-state: 0;            // 0 none, 1 testing, 2 ok, 3 failed
     // AI icons
@@ -296,6 +297,8 @@ component ConnectionTab inherits VerticalLayout {
                 icon: Icons.storage;
                 has-icon: true;
                 mono: true;
+                // (blurred until clicked, when the address is hidden)
+                blur-when-idle: SettingsState.hide-vita-address;
             }
         }
         FormRow {
@@ -309,6 +312,11 @@ component ConnectionTab inherits VerticalLayout {
                 mono: true;
                 suffix: "PORT";
             }
+        }
+        CheckRow {
+            checked <=> SettingsState.hide-vita-address;
+            text: "Hide the PS Vita's address (shown blurred)";
+            hint: "Your Vita's IP address is shown blurred in the app — still visibly there, but not readable — so it doesn't show up in screenshots or streams. Click the address field to see or edit it.";
         }
         Rectangle {
             height: 1px;
@@ -681,7 +689,9 @@ export component SettingsPage inherits Rectangle {
                     if Shell.vita-address != "": VerticalLayout {
                         alignment: center;
                         StatusPill {
-                            text: "VitaShell FTP " + Shell.vita-address;
+                            text: "VitaShell FTP";
+                            secret: Shell.vita-address;
+                            hide-secret: Shell.hide-vita-address;
                             dot: Palette.accent;
                             fg: Palette.text-hi;
                             glow: false;

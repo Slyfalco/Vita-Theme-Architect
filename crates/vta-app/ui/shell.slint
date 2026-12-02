@@ -63,7 +63,9 @@ export component TitleBar inherits Rectangle {
             alignment: center;
             horizontal-stretch: 0;
             StatusPill {
-                text: "Vita FTP • " + Shell.vita-address;
+                text: "Vita FTP •";
+                secret: Shell.vita-address;
+                hide-secret: Shell.hide-vita-address;
                 dot: Palette.accent;
                 fg: Palette.accent;
                 glow: false;
