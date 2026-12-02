@@ -55,6 +55,7 @@ pub fn load(app: &AppWindow, ctx: &SettingsCtx) {
         ctx.dirs.load_path(&s.str_or("extras_library_path", ""), &ctx.dirs.default_extras_path()).to_string_lossy().as_ref().into(),
     );
     st.set_auto_update_check(s.flag("auto_update_check", true));
+    st.set_hide_vita_address(s.flag("hide_vita_address", true));
     // (read from the file: the converted copy is recorded there in the background)
     let sim = vta_core::settings::Settings::load(s.path()).str_or("sim_music_path", "");
     st.set_sim_music_path(if sim.is_empty() { String::new() } else { ctx.dirs.load_path(&sim, Path::new("")).to_string_lossy().into_owned() }.into());
@@ -109,6 +110,7 @@ fn save(app: &AppWindow, ctx: &SettingsCtx) -> Result<(), String> {
         s.set("vita_ip", st.get_vita_ip().to_string());
         s.set("vita_port", st.get_vita_port().to_string());
         s.set("auto_update_check", st.get_auto_update_check());
+        s.set("hide_vita_address", st.get_hide_vita_address());
         s.set("psvt_user_key", st.get_psvt_user_key().trim().to_string());
         s.set("psvt_key_prompt", st.get_psvt_key_prompt());
         if let Some(t) = ctx.themes.get(st.get_app_theme_index() as usize) {
