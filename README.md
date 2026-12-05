@@ -4,75 +4,82 @@
   <img src="Assets/app_icon.png" alt="VitaTheme Architect icon" width="128">
 </p>
 
-A desktop app for creating, editing, importing, downloading and installing custom themes for the PlayStation Vita. It runs on Windows, macOS and Linux.
+VitaTheme Architect is a desktop app for PS Vita custom themes. You can make your own themes, edit existing ones, keep your collection in one place, download themes other people have shared, and send them to your Vita. It runs on Windows, macOS and Linux.
 
-> **v3** is a rebuild of the app in Rust with a new native interface (no Python, Qt or bundled browser). The theme format, your settings and your theme library carry over unchanged from v2.
+Version 3 is a rewrite in Rust with a new interface. Themes, settings and your library from v2 all carry over.
 
-## Features
+## What it does
 
-- **Theme editor** — build a theme from wallpapers, icons, colours and background music, following the Vita's official theme format, with a live **PS Vita simulator** (lock screen, home pages, background waves, LiveArea, the theme's music and UI sounds).
-- **Import & export** — bring in existing themes from a folder or `.zip`, and manage your local theme library.
-- **Community browser** — browse, search and import themes shared by the community.
-- **Submit to the repository** — upload your theme (or a new version of it) to the community repository, with your uploader key attached automatically.
-- **Send to your Vita** — transfer themes straight to the console over Wi-Fi (FTP via VitaShell).
-- **Import from your Vita** — pull themes back off the console.
-- **Background music** — play AT9 natively (with its loop points) and convert audio (WAV, MP3, FLAC, OGG and more) to the Vita's AT9 format.
-- **AI icon generator (optional)** — generate a matching set of app icons for a theme from its wallpapers. This is an optional component that downloads its own tools on first use; nothing heavy is bundled with the app.
+- Make and edit themes: wallpapers, app icons, colours and background music, saved in the Vita's own theme format. A PS Vita simulator next to the editor shows the lock screen, home pages with the moving background waves, LiveArea, and plays the theme's music and system sounds, so you can see the theme before it goes on the console.
+- Import themes from a folder or a `.zip`, and manage them in your library.
+- Browse and search themes from the community, and import them.
+- Submit your own theme (or a new version of one) to the community repository.
+- Send themes to your Vita over Wi-Fi using VitaShell's FTP server, and pull themes back off it.
+- Play AT9 music in the app (including loops), and convert WAV, MP3, FLAC, OGG and other audio to AT9 for theme BGM.
+- Optional AI icon generator that makes a set of app icons to match a theme's wallpapers. It downloads what it needs the first time you use it, so it doesn't make the app itself any bigger.
 
 ## Screenshots
 
-**Theme library** — your themes with their previews, music and details, ready to edit or send to the Vita.
+The theme library:
 
 ![Theme library](docs/screenshots/library.png)
 
-**Theme creator** — edit a theme with the live PS Vita simulator beside it.
+Editing a theme, with the simulator on the right:
 
 ![Theme creator with the PS Vita simulator](docs/screenshots/creator.png)
 
-**System icons** — replace any of the 17 app icons, or keep the console's own.
+The system icons page. You can replace any of the 17 app icons or keep the console's own:
 
 ![System icons](docs/screenshots/system-icons.png)
 
 ## Download
 
-Get the latest build from the [Releases page](https://github.com/Slyfalco/Vita-Theme-Architect/releases/latest), picking by **OS + architecture + edition**:
+Builds are on the [Releases page](https://github.com/Slyfalco/Vita-Theme-Architect/releases/latest). Pick your OS, your architecture and an edition:
 
-- **OS / architecture** — Windows, macOS or Linux, each in **x64** and **arm64**. Most PCs are x64; Apple Silicon Macs (M1/M2/M3…) and newer ARM devices are arm64.
-- **Edition** — **AI** includes the AI icon generator; **Standard** is a smaller download without it.
+- Architecture: most PCs are x64. Apple Silicon Macs (M1, M2, M3 and later) and ARM laptops are arm64.
+- Edition: AI includes the icon generator. Standard leaves it out and is a smaller download.
 
-Then:
+Installing:
 
-- **Windows** — run the installer (`…-setup.exe`, or the small `…-online-setup.exe`) and choose your edition, or use the portable `.zip`.
-- **macOS** — open the `.dmg` and drag the app to Applications, or use the portable `.zip`.
-- **Linux** — download the `.AppImage`, make it executable (`chmod +x`) and run it; or extract the `.tar.gz` and run the app. Either way the system needs GTK 3, WebKitGTK 4.1 and xkbcommon (installed on most desktops; on Debian/Ubuntu: `libgtk-3-0 libwebkit2gtk-4.1-0 libxkbcommon-x11-0`). Settings and themes kept beside a portable AppImage live in a `VitaThemeArchitect-data` folder next to it.
+- Windows: run the installer (`-setup.exe`, or the small `-online-setup.exe` that downloads the rest), or unzip the portable `.zip`.
+- macOS: open the `.dmg` and drag the app into Applications, or use the `.zip`.
+- Linux: make the `.AppImage` executable (`chmod +x`) and run it, or extract the `.tar.gz`. You need GTK 3, WebKitGTK 4.1 and xkbcommon, which most desktops already have (on Debian/Ubuntu: `libgtk-3-0 libwebkit2gtk-4.1-0 libxkbcommon-x11-0`). A portable AppImage keeps its settings and themes in a `VitaThemeArchitect-data` folder next to it.
 
-The in-app updater keeps you on the same edition and preserves your settings and library.
+The app updates itself and stays on the edition you picked. Updating never touches your settings or library.
 
-Every release is tested thoroughly before it is published: the code is checked by automated tests, and the app itself, including the themes it makes, is tried out by hand before a build goes up.
+The builds aren't code-signed yet, so Windows SmartScreen or macOS Gatekeeper may warn you the first time. On Windows choose "More info" and then "Run anyway"; on a Mac, right-click the app and choose Open.
 
-The interface is built with [Slint](https://slint.dev).
+## Using it with your Vita
 
-<a href="https://slint.dev"><img src="docs/made-with-slint.png" alt="Made with Slint" width="160"></a>
+You need a Vita on custom firmware with VitaShell. Settings → Connection in the app walks you through starting VitaShell's FTP server and entering the Vita's IP address and port.
+
+## How this was made
+
+I used AI (Claude Code, by Anthropic) to help write the code and documentation for this project. I designed the app and decided how everything should work and look, directed the work step by step, reviewed what was produced, and changed or fixed the code myself wherever it needed it. Every release is tested by hand before it goes up, including putting the themes it makes on a real PS Vita, and the code also has automated tests.
+
+The same goes for [at9codec](https://github.com/Slyfalco/at9codec), the AT9 audio codec the app uses. It's a clean-room implementation, and its output was checked on real hardware.
 
 ## Running from source
 
-Requires a current stable [Rust](https://rustup.rs/) toolchain.
+You need a current stable [Rust](https://rustup.rs/) toolchain.
 
 ```bash
 cargo run -p vta-app --release
 ```
 
-- **Windows** — the MSVC build tools (Visual Studio Build Tools, "Desktop development with C++"). The repository submission window uses the system's WebView2 runtime, which Windows 10/11 already include.
-- **macOS** — the Xcode command-line tools.
-- **Linux** — GTK 3, WebKitGTK and ALSA development packages (for example on Debian/Ubuntu: `libgtk-3-dev libwebkit2gtk-4.1-dev libasound2-dev`).
+You'll also need:
 
-> The AT9 codec comes from the separate [at9codec](https://github.com/Slyfalco/at9codec) repository, which Cargo fetches automatically. During v3 development the workspace may point at a local checkout instead (see the `[patch]` section in `Cargo.toml`); in that case, clone at9codec next to this repository.
+- Windows: the MSVC build tools (Visual Studio Build Tools with "Desktop development with C++"). The theme submission window uses WebView2, which Windows 10 and 11 already have.
+- macOS: the Xcode command-line tools.
+- Linux: the GTK 3, WebKitGTK and ALSA development packages (on Debian/Ubuntu: `libgtk-3-dev libwebkit2gtk-4.1-dev libasound2-dev`).
 
-Online features (community browser, repository submission) are available in official builds only.
+Cargo downloads at9codec automatically. If `Cargo.toml` has a `[patch]` section pointing at a local copy, clone at9codec next to this repository.
 
-## Building a standalone app
+The community browser and theme submission only work in official builds.
 
-The `xtask` packager builds and packages the app for the current OS and architecture:
+## Building the app
+
+The `xtask` packager builds the app for the OS and architecture you're on:
 
 ```bash
 cargo run -p xtask --release -- package --edition ai        # with the AI icon generator
@@ -80,54 +87,25 @@ cargo run -p xtask --release -- package --edition standard  # without it
 cargo run -p xtask --release -- package --edition both
 ```
 
-The app folder and its `.zip` / `.tar.gz` (plus an `.AppImage` on Linux; `--no-appimage` skips it) are written to `dist/v3/`.
+The output goes to `dist/v3/`: the app folder, a `.zip` or `.tar.gz`, and on Linux an `.AppImage` too (add `--no-appimage` to skip it).
 
-## Platform notes
+The interface is built with [Slint](https://slint.dev).
 
-- **Windows, macOS and Linux** are supported, each on **x64** and **arm64**.
-- AT9 theme audio is handled by a first-party native codec built into the app — there are no external audio tools on any platform.
-
-## Using it with your Vita
-
-You'll need a Vita running custom firmware with **VitaShell**. In the app's **Settings → Connection** there's a step-by-step guide for starting VitaShell's FTP server and entering your Vita's IP address and port.
+<a href="https://slint.dev"><img src="docs/made-with-slint.png" alt="Made with Slint" width="160"></a>
 
 ## License
 
-VitaTheme Architect's own source code is released under the **VitaTheme Architect
-License** (see [`LICENSE`](LICENSE)): you may use, study, modify, and build the
-source, and redistribute the source and your modifications. The copyright
-holder's **official binary releases**, the **name/branding**, and the **online
-theme service** are reserved — official builds include integrity protection and
-should not be modified or passed off as official, and unofficial builds are not
-authorized to use the online service. Builds you compile yourself from source for
-your own use are not restricted by those reservations.
+The source code is under the VitaTheme Architect License (see [`LICENSE`](LICENSE)). You can use, study, modify and build it, and share the source and your changes. A few things are kept back: the official release builds, the name and branding, and the online theme service. Official builds have integrity protection and shouldn't be modified or passed off as official, and unofficial builds aren't allowed to use the online service. Anything you build from source for yourself isn't affected by that.
 
-**Credit the original creator.** If you redistribute the app or its source, or share
-a modified version or anything based on it, you must clearly credit the original
-creator, for example: *"Based on VitaTheme Architect by Slyfalco —
-https://github.com/Slyfalco/Vita-Theme-Architect"*, in its documentation or
-description and on its About/credits screen if it has one.
+If you share the app, its source, or anything based on it, credit the original, for example: *"Based on VitaTheme Architect by Slyfalco, https://github.com/Slyfalco/Vita-Theme-Architect"*, in the description or docs, and on the About or credits screen if it has one.
 
-> This is a summary, not legal advice.
+This is a summary, not legal advice.
 
 ## Third-party licenses
 
-This app is built on open-source components that keep their own licenses, which
-govern those components:
+The app uses open-source components that keep their own licenses:
 
-- **Slint** (user interface) — see the Slint project's licensing terms (https://slint.dev).
-- **at9codec** (AT9 audio) — uses at9codec, an independent clean-room AT9 codec
-  implementation written by Slyfalco (https://github.com/Slyfalco/at9codec); MIT
-  with an attribution requirement. Its license, including the notices of the
-  projects it was developed from, ships with the app as
-  `licenses/at9codec-LICENSE.txt`. at9codec is not affiliated with the owners of
-  the AT9 format.
-- **wry** (repository submission window) and other Rust crates such as **cpal**,
-  **image**, **zip** and **ureq** — under their respective permissive open-source
-  licenses (MIT / Apache-2.0 and similar).
-- The optional AI icon generator downloads its own Python runtime and libraries
-  (such as PyTorch and Diffusers) on first use; they are not bundled and keep their
-  own licenses.
-
-Each component's license applies to that component; see the respective projects
-for full terms.
+- Slint (interface): see https://slint.dev for its licensing.
+- at9codec (AT9 audio): a clean-room AT9 codec written by Slyfalco (https://github.com/Slyfalco/at9codec), MIT with an attribution requirement. Its license, with the notices of the projects it was developed from, ships with the app as `licenses/at9codec-LICENSE.txt`. at9codec isn't affiliated with the owners of the AT9 format.
+- wry (submission window), cpal, image, zip, ureq and other Rust crates, under their own permissive licenses (MIT, Apache-2.0 and similar).
+- The optional AI icon generator downloads its own Python runtime and libraries (such as PyTorch and Diffusers) the first time it's used. They aren't bundled and keep their own licenses.
