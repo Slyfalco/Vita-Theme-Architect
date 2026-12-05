@@ -55,7 +55,9 @@ You need a Vita on custom firmware with VitaShell. Settings → Connection in th
 
 ## How this was made
 
-I used AI (Claude Code, by Anthropic) to help write the code and documentation for this project. I designed the app and decided how everything should work and look, directed the work step by step, reviewed what was produced, and changed or fixed the code myself wherever it needed it. Every release is tested by hand before it goes up, including putting the themes it makes on a real PS Vita, and the code also has automated tests.
+Parts of this project's code and documentation were generated with AI (Claude Code, by Anthropic). I designed the app and decided how everything should work and look, directed the work step by step, reviewed what was produced, and changed or fixed the code myself wherever it needed it.
+
+It has been heavily tested. Every release is tried out by hand before it goes up, and the themes it makes are installed and checked on a real PS Vita, where they fully work. Every bug I found in testing was fixed before release, including the small things. The code also has automated tests.
 
 The same goes for [at9codec](https://github.com/Slyfalco/at9codec), the AT9 audio codec the app uses. It's a clean-room implementation, and its output was checked on real hardware.
 
