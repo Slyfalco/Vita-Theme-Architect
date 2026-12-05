@@ -20,6 +20,8 @@ Version 3 is a rewrite in Rust with a new interface. Themes, settings and your l
 
 ## Screenshots
 
+These are real screenshots of the app running, not AI-generated images.
+
 The theme library:
 
 ![Theme library](docs/screenshots/library.png)
