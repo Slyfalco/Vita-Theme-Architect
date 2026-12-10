@@ -39,7 +39,8 @@ pub struct Issue {
 pub enum EffectKind {
     /// Our own drawn wave (`<WaveRender>`): replaces the wave.
     WaveRender,
-    /// `hideWave="1"`: replaces the wave.
+    /// `hideWave="1"` on a plain effect: turns the wave off (effects on black). Not a wave of its
+    /// own, so it's never a wave-list tile; it still can't share a background with a custom wave.
     HidesWave,
     /// A solid full-screen picture / video on the wave layer: replaces the wave.
     Backdrop,
@@ -332,13 +333,12 @@ pub fn check(xml: &str, theme_dir: Option<&Path>) -> Vec<Issue> {
         warns.push((None, format!("custom wave {id} isn't used by any background (the Vita lists it under Unused Theme Waves)")));
     }
     for (id, e) in effects.iter().filter(|(id, _)| !used_fx.contains(id)) {
-        let m = if e.kind == EffectKind::Effect {
+        let m = if matches!(e.kind, EffectKind::Effect | EffectKind::HidesWave) {
             format!("effect {id} isn't used by any background (the plugin doesn't read it)")
         } else {
             let what = match e.kind {
                 EffectKind::WaveRender => "wave render",
-                EffectKind::Backdrop => "backdrop",
-                _ => "effect (hideWave)",
+                _ => "backdrop",
             };
             format!("{what} {id} replaces the wave but no background uses it (the Vita lists it under Unused Theme Waves)")
         };
