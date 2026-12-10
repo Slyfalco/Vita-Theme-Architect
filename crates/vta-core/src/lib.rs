@@ -13,6 +13,7 @@ pub mod settings;
 pub mod theme;
 pub mod txn;
 pub mod updater;
+pub mod v4rules;
 pub mod validation;
 pub mod vita;
 
