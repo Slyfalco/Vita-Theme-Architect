@@ -1,10 +1,10 @@
-//! check_v4 <theme folder or theme.xml>: lists what breaks the v4 theme rules (vta_core::v4rules).
+//! check_plugin_rules <theme folder or theme.xml>: lists what breaks the plugin theme rules (vta_core::plugin_rules).
 //! Exit code 1 when there are errors.
 use std::path::{Path, PathBuf};
-use vta_core::v4rules::{check, Severity};
+use vta_core::plugin_rules::{check, Severity};
 
 fn main() {
-    let arg = std::env::args().nth(1).expect("usage: check_v4 <theme folder or theme.xml>");
+    let arg = std::env::args().nth(1).expect("usage: check_plugin_rules <theme folder or theme.xml>");
     let p = PathBuf::from(arg);
     let (xml, mut dir) = if p.is_dir() { (p.join("theme.xml"), p.clone()) } else { (p.clone(), p.parent().unwrap_or(Path::new(".")).to_path_buf()) };
     if let Some(pics) = std::env::args().nth(2) {

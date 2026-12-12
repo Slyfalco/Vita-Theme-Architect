@@ -1,5 +1,5 @@
-//! v4 theme rules: the checks a theme.xml with v4 extras (custom waves, wave renders, backdrops,
-//! effects) must pass. The v4 editor runs `check` before saving and refuses to write a theme
+//! Plugin theme rules: the checks a theme.xml using the plugin's features (custom waves, wave renders, backdrops,
+//! effects) must pass. The editor runs `check` before saving and refuses to write a theme
 //! with errors; warnings are shown but don't block. The rules mirror what the Vita plugin does
 //! with the file, so a theme that passes here behaves the same on the console.
 //!
@@ -198,7 +198,7 @@ fn parse_effect(e: roxmltree::Node, theme_dir: Option<&Path>) -> Option<Effect> 
     Some(Effect { id, image, wave_layer, kind, layers, stream })
 }
 
-/// Checks a theme.xml's v4 extras against the rules. `theme_dir` (the folder holding the
+/// Checks a theme.xml's plugin parts against the rules. `theme_dir` (the folder holding the
 /// pictures) lets it tell backdrops from see-through layers and check picture formats; without
 /// it a full-screen picture counts as an effect.
 pub fn check(xml: &str, theme_dir: Option<&Path>) -> Vec<Issue> {

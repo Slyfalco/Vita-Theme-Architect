@@ -38,10 +38,44 @@ pub struct ThemeData {
     pub page_waves: BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub use_global_font_color: bool,
+    /// The parts the vtatheme plugin reads, kept exactly as read so a save never drops
+    /// them. Empty for every other theme, whose theme.xml stays byte-identical.
+    #[serde(default, skip_serializing_if = "PluginData::is_empty")]
+    pub plugin: PluginData,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// A theme.xml element kept as it is: its attributes (in order), its text and its children.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum XmlNode {
+    Element { name: String, attrs: Vec<(String, String)>, text: String, children: Vec<XmlNode> },
+    Comment(String),
+}
+
+/// The `BackgroundParam` children the plugin reads (beyond the five official ones).
+pub const PLUGIN_BACKGROUND_TAGS: [&str; 4] = ["m_customWave", "m_hideImage", "m_scrollAnimation", "m_effects"];
+/// The `HomeProperty` child holding the theme-wide plugin data.
+pub const PLUGIN_HOME_TAG: &str = "m_vtaExtensions";
+
+/// The theme's plugin parts, kept verbatim.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PluginData {
+    /// Background n (1..=10, as `br<n>`) -> its plugin children, in file order.
+    #[serde(default)]
+    pub backgrounds: BTreeMap<u32, Vec<XmlNode>>,
+    /// `HomeProperty/m_vtaExtensions` (theme-wide: custom waves, effects, animations, system
+    /// icons, music UI).
+    #[serde(default)]
+    pub extensions: Option<XmlNode>,
+}
+
+impl PluginData {
+    pub fn is_empty(&self) -> bool {
+        self.extensions.is_none() && self.backgrounds.values().all(Vec::is_empty)
+    }
 }
 
 impl Default for ThemeData {
@@ -55,6 +89,7 @@ impl Default for ThemeData {
             page_colors: BTreeMap::new(),
             page_waves: BTreeMap::new(),
             use_global_font_color: true,
+            plugin: PluginData::default(),
         }
     }
 }
@@ -252,6 +287,8 @@ pub fn parse_theme_xml_str(text: &str) -> Option<ThemeData> {
         }
     }
 
+    data.plugin = read_plugin_data(root);
+
     for i in 1..=10 {
         if let Some(color) = bg_param(i, "m_fontColor").filter(|c| !c.is_empty()) {
             data.page_colors.insert(format!("br{i}_color"), normalise_color(color));
@@ -261,6 +298,54 @@ pub fn parse_theme_xml_str(text: &str) -> Option<ThemeData> {
         }
     }
     Some(data)
+}
+
+/// An element (or comment) as an [`XmlNode`]. A leaf keeps its text exactly; a container keeps
+/// only its children (the text between them is indentation).
+fn to_node(node: roxmltree::Node) -> Option<XmlNode> {
+    if node.is_comment() {
+        return Some(XmlNode::Comment(node.text().unwrap_or("").to_string()));
+    }
+    if !node.is_element() {
+        return None;
+    }
+    let (text, children) = if node.children().any(|c| c.is_element()) {
+        (String::new(), node.children().filter_map(to_node).collect())
+    } else {
+        (node.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect(), Vec::new())
+    };
+    Some(XmlNode::Element {
+        name: node.tag_name().name().to_string(),
+        attrs: node.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect(),
+        text,
+        children,
+    })
+}
+
+fn first_child<'a, 'i>(node: roxmltree::Node<'a, 'i>, tag: &str) -> Option<roxmltree::Node<'a, 'i>> {
+    node.children().find(|c| c.is_element() && c.tag_name().name() == tag)
+}
+
+/// The plugin parts, from the paths the plugin reads: `HomeProperty/m_vtaExtensions` and the plugin
+/// children of `HomeProperty/m_bgParam/BackgroundParam[n]`.
+fn read_plugin_data(root: roxmltree::Node) -> PluginData {
+    let mut data = PluginData::default();
+    let Some(home) = first_child(root, "HomeProperty") else { return data };
+    data.extensions = first_child(home, PLUGIN_HOME_TAG).and_then(to_node);
+    if let Some(bg) = first_child(home, "m_bgParam") {
+        let params = bg.children().filter(|c| c.is_element() && c.tag_name().name() == "BackgroundParam");
+        for (i, param) in params.take(10).enumerate() {
+            let extras: Vec<XmlNode> = param
+                .children()
+                .filter(|c| c.is_element() && PLUGIN_BACKGROUND_TAGS.contains(&c.tag_name().name()))
+                .filter_map(to_node)
+                .collect();
+            if !extras.is_empty() {
+                data.backgrounds.insert(i as u32 + 1, extras);
+            }
+        }
+    }
+    data
 }
 
 /// Read a theme folder's `theme.xml`. A missing or malformed file gives the v2
@@ -276,7 +361,7 @@ pub fn parse_theme_xml(xml_path: &Path) -> ThemeData {
 /// Every file a theme.xml points to: the text of each element whose name ends
 /// in `FilePath`/`filePath` (wallpapers and their thumbnails, icons, BGM,
 /// previews, the lock screen's `m_filePath`…), including tags the model above
-/// doesn't read. Empty if the file can't be read.
+/// doesn't read, plus each plugin `Effect`'s `image`. Empty if the file can't be read.
 pub fn referenced_files(xml_path: &Path) -> Vec<String> {
     let Some(text) = std::fs::read(xml_path).ok().and_then(|b| decode_xml(&b)) else { return Vec::new() };
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
@@ -286,6 +371,12 @@ pub fn referenced_files(xml_path: &Path) -> Vec<String> {
         // (any letter case: the lock wallpaper's tag is m_filePath)
         .filter(|n| n.is_element() && n.tag_name().name().to_ascii_lowercase().ends_with("filepath"))
         .filter_map(|n| n.text().map(|t| t.trim().to_string()))
+        // a plugin effect's picture (or frame folder) is its `image` attribute
+        .chain(
+            doc.descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "Effect")
+                .filter_map(|n| n.attribute("image").map(|t| t.trim().to_string())),
+        )
         .filter(|t| !t.is_empty())
         .collect();
     out.sort();
@@ -305,11 +396,16 @@ struct El {
     attrs: &'static [(&'static str, &'static str)],
     text: String,
     children: Vec<El>,
+    /// Written instead of the above: a kept plugin element.
+    raw: Option<XmlNode>,
 }
 
 impl El {
     fn new(name: &'static str) -> Self {
-        El { name, attrs: &[], text: String::new(), children: Vec::new() }
+        El { name, attrs: &[], text: String::new(), children: Vec::new(), raw: None }
+    }
+    fn kept(node: &XmlNode) -> Self {
+        El { raw: Some(node.clone()), ..El::new("") }
     }
     /// `create_sub_element(parent, name, text)`: empty text leaves the element empty.
     fn leaf(&mut self, name: &'static str, text: &str) {
@@ -321,6 +417,12 @@ impl El {
         self.children.push(El::new(name));
         self.children.last_mut().unwrap()
     }
+    /// Background `i`'s kept plugin children.
+    fn keep_plugin_data(&mut self, data: &ThemeData, i: u32) {
+        for node in data.plugin.backgrounds.get(&i).into_iter().flatten() {
+            self.children.push(El::kept(node));
+        }
+    }
     fn localized(&mut self, name: &'static str, text: &str) {
         let el = self.child(name);
         el.leaf("m_default", text);
@@ -330,6 +432,10 @@ impl El {
         }
     }
     fn write(&self, out: &mut String, depth: usize) {
+        if let Some(node) = &self.raw {
+            write_node(node, out, depth);
+            return;
+        }
         let indent = "\t".repeat(depth);
         out.push_str(&indent);
         out.push('<');
@@ -348,6 +454,33 @@ impl El {
             out.push_str(&format!(">{}</{}>\n", escape(&self.text), self.name));
         } else {
             out.push_str("/>\n");
+        }
+    }
+}
+
+/// A kept element, in the same layout as the rest of the file.
+fn write_node(node: &XmlNode, out: &mut String, depth: usize) {
+    let indent = "\t".repeat(depth);
+    match node {
+        XmlNode::Comment(text) => out.push_str(&format!("{indent}<!--{text}-->\n")),
+        XmlNode::Element { name, attrs, text, children } => {
+            out.push_str(&indent);
+            out.push('<');
+            out.push_str(name);
+            for (k, v) in attrs {
+                out.push_str(&format!(" {k}=\"{}\"", escape(v)));
+            }
+            if !children.is_empty() {
+                out.push_str(">\n");
+                for c in children {
+                    write_node(c, out, depth + 1);
+                }
+                out.push_str(&format!("{indent}</{name}>\n"));
+            } else if !text.is_empty() {
+                out.push_str(&format!(">{}</{name}>\n", escape(text)));
+            } else {
+                out.push_str("/>\n");
+            }
         }
     }
 }
@@ -404,6 +537,7 @@ pub fn theme_xml_string(data: &ThemeData) -> String {
             bg.leaf("m_waveType", wave);
             bg.leaf("m_fontColor", font_color);
             bg.leaf("m_fontShadow", "1");
+            bg.keep_plugin_data(data, i);
         } else if i == 1 {
             // Page 1 always exists.
             let bg = bg_param.child("BackgroundParam");
@@ -412,7 +546,11 @@ pub fn theme_xml_string(data: &ThemeData) -> String {
             bg.leaf("m_waveType", get(&data.page_waves, "br1_wave", "12"));
             bg.leaf("m_fontColor", global_font_color);
             bg.leaf("m_fontShadow", "1");
+            bg.keep_plugin_data(data, i);
         }
+    }
+    if let Some(ext) = &data.plugin.extensions {
+        home.children.push(El::kept(ext));
     }
     if let Some(bgm) = asset("bgm.at9") {
         home.leaf("m_bgmFilePath", bgm);

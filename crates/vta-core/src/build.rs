@@ -422,12 +422,16 @@ pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> 
     // What the theme used before this save (editing): what it stops using is
     // removed at the end.
     let old_refs = crate::theme::referenced_files(&dest.join("theme.xml"));
+    // The plugin parts (custom waves, effects...) aren't edited here: a save keeps the ones it had.
+    let old_xml = dest.join("theme.xml");
+    let plugin = if old_xml.is_file() { crate::theme::parse_theme_xml(&old_xml).plugin } else { Default::default() };
     let mut warnings = Vec::new();
     let mut data = ThemeData {
         title: Some(input.title.clone()),
         author: Some(input.author.clone()),
         version: Some(input.version.clone()),
         use_global_font_color: input.use_global_font_color,
+        plugin,
         ..Default::default()
     };
     // Plan the steps so progress is meaningful.
