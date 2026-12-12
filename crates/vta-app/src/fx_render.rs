@@ -31,41 +31,68 @@ impl StageFx {
 const W: u32 = 960;
 const H: u32 = 544;
 
-/// A picture, premultiplied RGBA as floats 0..1.
+type Px = Rgba8Pixel;
+
+/// x / 255, rounded, for x up to 255 * 255 * 2.
+#[inline]
+fn div255(x: u32) -> u32 {
+    (x + 128 + ((x + 128) >> 8)) >> 8
+}
+
+/// Puts premultiplied `s` (0..255 each) over `d`.
+#[inline]
+fn over(d: &mut Px, s: [u32; 4]) {
+    if s[3] == 0 && s[0] | s[1] | s[2] == 0 {
+        return;
+    }
+    let keep = 255 - s[3].min(255);
+    d.r = (s[0] + div255(d.r as u32 * keep)).min(255) as u8;
+    d.g = (s[1] + div255(d.g as u32 * keep)).min(255) as u8;
+    d.b = (s[2] + div255(d.b as u32 * keep)).min(255) as u8;
+    d.a = (s[3] + div255(d.a as u32 * keep)).min(255) as u8;
+}
+
+/// A picture, premultiplied RGBA.
 struct Tex {
     w: usize,
     h: usize,
-    px: Vec<[f32; 4]>,
+    px: Vec<[u8; 4]>,
 }
 
 impl Tex {
     fn load(path: &Path) -> Option<Tex> {
         let img = image::open(path).ok()?.to_rgba8();
         let (w, h) = (img.width() as usize, img.height() as usize);
-        let px = img
-            .pixels()
-            .map(|p| {
-                let a = p[3] as f32 / 255.0;
-                [p[0] as f32 / 255.0 * a, p[1] as f32 / 255.0 * a, p[2] as f32 / 255.0 * a, a]
-            })
-            .collect();
-        Some(Tex { w, h, px })
+        Some(Tex::from_straight(img.as_raw(), w, h))
     }
 
-    /// Bilinear sample at (u, v) in 0..1.
-    fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+    fn from_straight(raw: &[u8], w: usize, h: usize) -> Tex {
+        let px = raw
+            .chunks_exact(4)
+            .map(|p| {
+                let a = p[3] as u32;
+                [div255(p[0] as u32 * a) as u8, div255(p[1] as u32 * a) as u8, div255(p[2] as u32 * a) as u8, p[3]]
+            })
+            .collect();
+        Tex { w, h, px }
+    }
+
+    /// Bilinear sample at (u, v) in 0..1, premultiplied 0..255.
+    #[inline]
+    fn sample(&self, u: f32, v: f32) -> [u32; 4] {
         let x = (u * self.w as f32 - 0.5).clamp(0.0, self.w as f32 - 1.0);
         let y = (v * self.h as f32 - 0.5).clamp(0.0, self.h as f32 - 1.0);
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
-        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-        let p = |x: usize, y: usize| self.px[y * self.w + x];
-        let (a, b, c, d) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
-        let mut out = [0.0; 4];
+        let fx = ((x - x0 as f32) * 256.0) as u32;
+        let fy = ((y - y0 as f32) * 256.0) as u32;
+        let (a, b) = (self.px[y0 * self.w + x0], self.px[y0 * self.w + x1]);
+        let (c, d) = (self.px[y1 * self.w + x0], self.px[y1 * self.w + x1]);
+        let mut out = [0; 4];
         for i in 0..4 {
-            let top = a[i] + (b[i] - a[i]) * fx;
-            let bot = c[i] + (d[i] - c[i]) * fx;
-            out[i] = top + (bot - top) * fy;
+            let top = a[i] as u32 * (256 - fx) + b[i] as u32 * fx;
+            let bot = c[i] as u32 * (256 - fx) + d[i] as u32 * fx;
+            out[i] = (top * (256 - fy) + bot * fy + (1 << 15)) >> 16;
         }
         out
     }
@@ -73,7 +100,9 @@ impl Tex {
 
 enum Layer {
     Particles { emitter: Emitter, sim: EmitterSim, tex: Option<Rc<Tex>> },
-    Wave { id: i32, sim: WaveSim, sky: Option<(Sky, [f32; 4])> },
+    /// A drawn wave, and its sky and wave composited for the plugin frame it was last drawn at
+    /// (the plugin draws 30 frames a second; the preview shows each until the next).
+    Wave { id: i32, sim: WaveSim, sky: Option<(Sky, [f32; 4])>, cache: Option<(i32, Vec<Px>)> },
 }
 
 impl Layer {
@@ -129,10 +158,10 @@ impl FxStage {
                 }
                 (StageFx::Wave { id, fx, sky }, Some(Layer::Wave { mut sim, .. })) => {
                     sim.set(&fx);
-                    Layer::Wave { id, sim, sky }
+                    Layer::Wave { id, sim, sky, cache: None }
                 }
                 (StageFx::Wave { id, fx, sky }, _) => match WaveSim::new(&fx) {
-                    Some(sim) => Layer::Wave { id, sim, sky },
+                    Some(sim) => Layer::Wave { id, sim, sky, cache: None },
                     None => continue,
                 },
             };
@@ -160,9 +189,9 @@ impl FxStage {
     }
 
     pub fn render(&mut self) -> Frame {
-        let mut bufs = [None, None, None];
+        let mut bufs: [Option<SharedPixelBuffer<Px>>; 3] = [None, None, None];
         let mut hides_wave = false;
-        waverender::set_music(self.music.then_some(self.clock));
+        let music = self.music.then_some(self.clock);
         for l in &mut self.layers {
             match l {
                 Layer::Particles { emitter, sim, tex } => {
@@ -173,112 +202,111 @@ impl FxStage {
                         (_, false) => 1,
                         (_, true) => 2,
                     };
-                    let buf = bufs[k].get_or_insert_with(|| vec![[0.0f32; 4]; (W * H) as usize]);
+                    let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
                     for s in sim.sprites(emitter, 1.0) {
                         draw_sprite(buf, tex, s.x, s.y, s.size, s.rot, emitter.color, s.alpha);
                     }
                 }
                 // the wave layer, behind the page picture, where the stock wave is
-                Layer::Wave { sim, sky, .. } => {
+                Layer::Wave { sim, sky, cache, .. } => {
                     hides_wave = true;
-                    let buf = bufs[0].get_or_insert_with(|| vec![[0.0f32; 4]; (W * H) as usize]);
-                    if let Some((y, area)) = sky {
-                        draw_sky(buf, y, *area);
+                    let frame = sim.frame();
+                    if cache.as_ref().map(|c| c.0) != Some(frame) {
+                        waverender::set_music(music);
+                        let mut px = vec![Px::default(); (W * H) as usize];
+                        if let Some((y, area)) = sky {
+                            draw_sky(&mut px, y, *area);
+                        }
+                        let area = sim.fx().area;
+                        let (w, h, raw) = sim.draw();
+                        draw_picture(&mut px, &raw, w as usize, h as usize, area);
+                        *cache = Some((frame, px));
                     }
-                    let area = sim.fx().area;
-                    let (w, h, px) = sim.draw();
-                    draw_picture(buf, &px, w as usize, h as usize, area);
+                    let src = &cache.as_ref().unwrap().1;
+                    match &mut bufs[0] {
+                        None => {
+                            let mut b = SharedPixelBuffer::new(W, H);
+                            b.make_mut_slice().copy_from_slice(src);
+                            bufs[0] = Some(b);
+                        }
+                        Some(b) => {
+                            for (d, s) in b.make_mut_slice().iter_mut().zip(src) {
+                                over(d, [s.r as u32, s.g as u32, s.b as u32, s.a as u32]);
+                            }
+                        }
+                    }
                 }
             }
         }
-        let [a, b, c] = bufs.map(|b| b.map(to_image).unwrap_or_default());
+        let [a, b, c] = bufs.map(|b| b.map(Image::from_rgba8_premultiplied).unwrap_or_default());
         Frame { behind_picture: a, behind_icons: b, front: c, hides_wave }
     }
 }
 
 /// A WaveRender's sky: its gradient over its area (solid).
-fn draw_sky(buf: &mut [[f32; 4]], y: &Sky, area: [f32; 4]) {
-    let (x0, y0) = (area[0].max(0.0) as u32, area[1].max(0.0) as u32);
-    let x1 = ((area[0] + area[2]) as u32).min(W);
-    let y1 = ((area[1] + area[3]) as u32).min(H);
+fn draw_sky(buf: &mut [Px], y: &Sky, area: [f32; 4]) {
+    let (x0, y0) = (area[0].max(0.0) as usize, area[1].max(0.0) as u32);
+    let x1 = ((area[0] + area[2]).max(0.0) as usize).min(W as usize);
+    let y1 = ((area[1] + area[3]).max(0.0) as u32).min(H);
+    if x0 >= x1 {
+        return;
+    }
     for py in y0..y1 {
         let f = ((py as f32 + 0.5 - area[1]) / area[3].max(1.0)).clamp(0.0, 1.0);
         let c = waverender::sky_at(y, f);
-        for px in x0..x1 {
-            let d = &mut buf[(py * W + px) as usize];
-            *d = [c[0], c[1], c[2], 1.0];
-        }
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let px = Px { r: q(c[0]), g: q(c[1]), b: q(c[2]), a: 255 };
+        let row = py as usize * W as usize;
+        buf[row + x0..row + x1].fill(px);
     }
 }
 
 /// A straight-RGBA picture stretched (bilinear) over `area`, blended over what's there.
-fn draw_picture(buf: &mut [[f32; 4]], px: &[u8], w: usize, h: usize, area: [f32; 4]) {
-    if w == 0 || h == 0 {
+fn draw_picture(buf: &mut [Px], raw: &[u8], w: usize, h: usize, area: [f32; 4]) {
+    if w == 0 || h == 0 || area[2] <= 0.0 || area[3] <= 0.0 {
         return;
     }
-    let tex = Tex {
-        w,
-        h,
-        px: px
-            .chunks(4)
-            .map(|p| {
-                let a = p[3] as f32 / 255.0;
-                [p[0] as f32 / 255.0 * a, p[1] as f32 / 255.0 * a, p[2] as f32 / 255.0 * a, a]
-            })
-            .collect(),
-    };
+    let tex = Tex::from_straight(raw, w, h);
     let (x0, y0) = (area[0].max(0.0) as u32, area[1].max(0.0) as u32);
-    let x1 = ((area[0] + area[2]).ceil() as u32).min(W);
-    let y1 = ((area[1] + area[3]).ceil() as u32).min(H);
+    let x1 = ((area[0] + area[2]).ceil().max(0.0) as u32).min(W);
+    let y1 = ((area[1] + area[3]).ceil().max(0.0) as u32).min(H);
     for py in y0..y1 {
         let v = (py as f32 + 0.5 - area[1]) / area[3];
+        let row = (py * W) as usize;
         for qx in x0..x1 {
             let u = (qx as f32 + 0.5 - area[0]) / area[2];
-            let s = tex.sample(u, v);
-            let d = &mut buf[(py * W + qx) as usize];
-            let keep = 1.0 - s[3];
-            for i in 0..4 {
-                d[i] = s[i] + d[i] * keep;
-            }
+            over(&mut buf[row + qx as usize], tex.sample(u, v));
         }
     }
 }
 
-fn draw_sprite(buf: &mut [[f32; 4]], tex: &Tex, cx: f32, cy: f32, size: f32, rot: f32, tint: [f32; 3], alpha: f32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_sprite(buf: &mut [Px], tex: &Tex, cx: f32, cy: f32, size: f32, rot: f32, tint: [f32; 3], alpha: f32) {
     if size < 0.5 || alpha <= 0.0 {
         return;
     }
+    let t = |v: f32| (v.clamp(0.0, 1.0) * alpha.clamp(0.0, 1.0) * 256.0) as u32;
+    let (tr, tg, tb, ta) = (t(tint[0]), t(tint[1]), t(tint[2]), t(1.0));
     let (sin, cos) = rot.sin_cos();
     let half = size * 0.5 * (sin.abs() + cos.abs());
     let x0 = (cx - half).floor().max(0.0) as i32;
     let x1 = (cx + half).ceil().min(W as f32 - 1.0) as i32;
     let y0 = (cy - half).floor().max(0.0) as i32;
     let y1 = (cy + half).ceil().min(H as f32 - 1.0) as i32;
+    let inv = 1.0 / size;
     for y in y0..=y1 {
+        let dy = y as f32 + 0.5 - cy;
+        let row = (y as u32 * W) as usize;
         for x in x0..=x1 {
-            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let dx = x as f32 + 0.5 - cx;
             // into the picture's own (unturned) square
-            let u = (dx * cos + dy * sin) / size + 0.5;
-            let v = (-dx * sin + dy * cos) / size + 0.5;
+            let u = (dx * cos + dy * sin) * inv + 0.5;
+            let v = (-dx * sin + dy * cos) * inv + 0.5;
             if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                 continue;
             }
             let p = tex.sample(u, v);
-            let src = [p[0] * tint[0] * alpha, p[1] * tint[1] * alpha, p[2] * tint[2] * alpha, p[3] * alpha];
-            let d = &mut buf[(y as u32 * W + x as u32) as usize];
-            let keep = 1.0 - src[3];
-            for i in 0..4 {
-                d[i] = src[i] + d[i] * keep;
-            }
+            over(&mut buf[row + x as usize], [p[0] * tr >> 8, p[1] * tg >> 8, p[2] * tb >> 8, p[3] * ta >> 8]);
         }
     }
-}
-
-fn to_image(buf: Vec<[f32; 4]>) -> Image {
-    let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(W, H);
-    for (o, p) in px.make_mut_slice().iter_mut().zip(&buf) {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        *o = Rgba8Pixel { r: q(p[0]), g: q(p[1]), b: q(p[2]), a: q(p[3]) };
-    }
-    Image::from_rgba8_premultiplied(px)
 }

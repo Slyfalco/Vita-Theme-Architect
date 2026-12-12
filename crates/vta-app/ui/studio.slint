@@ -605,21 +605,21 @@ export component StudioPage inherits Rectangle {
                         clicked => { Studio.restart(); }
                     }
                     Btn {
-                        text: Studio.music ? "Music: made-up tune" : "Music: off";
+                        // (same width either way: the button lights up while a made-up tune plays)
+                        text: "Music";
                         icon: Icons.music-note;
                         has-icon: true;
                         compact: true;
                         kind: Studio.music ? ButtonKind.secondary : ButtonKind.ghost;
                         clicked => { Studio.music = !Studio.music; }
                     }
-                    Text {
-                        text: Studio.show-area ? "Drag the box to move where the particles start." : "The preview runs the plugin's own code and maths.";
-                        color: Palette.text-lo;
-                        font-size: Type.body-sm;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text {
+                    text: Studio.show-area ? "Drag the box on the preview to move where the particles start." : "The preview runs the plugin's own code and maths, like the Vita.";
+                    color: Palette.text-lo;
+                    font-size: Type.label-md;
+                    overflow: elide;
                 }
                 // Examples to start from
                 Panel {

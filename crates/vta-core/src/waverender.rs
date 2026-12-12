@@ -569,6 +569,11 @@ impl WaveSim {
         &self.g
     }
 
+    /// The plugin frame the clock is at (the picture only changes when this does).
+    pub fn frame(&self) -> i32 {
+        self.frame
+    }
+
     /// New settings: the wave carries on (a new picture size starts it again).
     pub fn set(&mut self, g: &WaveFx) {
         if (g.pw, g.ph) != (self.g.pw, self.g.ph) {
@@ -664,5 +669,27 @@ mod tests {
                 assert!((x - y).abs() < 1e-3, "layer {i}: {x} vs {y}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod designer_tests {
+    use super::*;
+
+    /// The designer's steps on a preset: a new layer, then its style and colour.
+    #[test]
+    fn a_new_layer_takes_its_settings() {
+        let XmlNode::Element { mut children, .. } = PRESETS[0].effect() else { panic!() };
+        let wr = &mut children[0];
+        let before = read(wr).unwrap().layers as usize;
+        edit(wr, Edit::AddLayer);
+        edit(wr, Edit::Layer(before, "style", "dots".into()));
+        edit(wr, Edit::Layer(before, "color", color_text([0.2, 1.0, 0.0])));
+        let g = read(wr).unwrap();
+        assert_eq!(g.layers as usize, before + 1);
+        let l = g.layer[before];
+        assert_eq!(l.style, 4);
+        assert_eq!(l.color, [0.2, 1.0, 0.0]);
+        println!("edge {:?} alpha {} glow {}", l.edge, l.alpha, l.glow);
     }
 }

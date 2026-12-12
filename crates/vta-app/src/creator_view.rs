@@ -1451,13 +1451,16 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         c.set_sim_spin_frames(ModelRc::new(VecModel::from(frames)));
     });
 
-    // The simulator's background wave: ~30 fps while the creator shows the home
-    // screen; cross-fades to the next page's wave type when the page changes.
+    // The simulator's background wave and effects: 60 fps, like the Vita's home screen, while
+    // the creator shows it; cross-fades to the next page's wave type when the page changes.
     let a = app.as_weak();
     let started = std::time::Instant::now();
+    let last = std::cell::Cell::new(std::time::Instant::now());
     let wave_timer = slint::Timer::default();
-    wave_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
+    wave_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), move || {
         let Some(app) = a.upgrade() else { return };
+        let now = std::time::Instant::now();
+        let dt = (now - last.replace(now)).as_secs_f32().min(0.1);
         sync_sim_bgm(&app);
         let c = app.global::<Creator>();
         let target = SIM_WAVES.with(|w| w.borrow().get(c.get_sim_page().max(0) as usize).copied().unwrap_or(DEFAULT_WAVE));
@@ -1484,7 +1487,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
             (f.0, f.1, k * k * (3.0 - 2.0 * k))
         });
         // (a drawn wave or a backdrop takes the stock wave's place: it's off, as on the Vita)
-        let wave = if sim_effects(&c, 0.033) {
+        let wave = if sim_effects(&c, dt) {
             Image::default()
         } else {
             crate::wave::frame(from, to, fade, started.elapsed().as_secs_f32())

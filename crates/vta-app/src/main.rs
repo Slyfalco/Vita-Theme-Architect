@@ -392,6 +392,30 @@ fn dev_preselect(app: &App) {
                 app.window.global::<Studio>().invoke_toggle_layer(r);
             }
         }
+        // (VTA_DEV_STUDIO_DO="layer=2;l.style=4;wave.add=1;...": select a layer row / set a field)
+        if let Ok(steps) = std::env::var("VTA_DEV_STUDIO_DO") {
+            let st = app.window.global::<Studio>();
+            for step in steps.split(';') {
+                let Some((k, v)) = step.split_once('=') else { continue };
+                match (k.trim(), v.trim().parse::<f32>()) {
+                    ("layer", Ok(v)) => st.invoke_select_layer(v as i32),
+                    ("remove", Ok(v)) => {
+                        // (a layer row: its effect id)
+                        if let Some(l) = slint::Model::row_data(&st.get_layers(), v as usize) {
+                            st.invoke_remove_layer(l.id);
+                        }
+                    }
+                    ("move", _) => {
+                        if let Some((x, y)) = v.split_once(',') {
+                            st.invoke_move_area(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+                        }
+                    }
+                    ("music", _) => st.set_music(true),
+                    (k, Ok(v)) => st.invoke_set_field(k.into(), v),
+                    _ => {}
+                }
+            }
+        }
         if std::env::var("VTA_DEV_STUDIO_TAB").is_ok() {
             app.window.global::<Studio>().set_example_tab(1);
         }

@@ -15,6 +15,18 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# Debug builds: the previews draw every frame on the CPU (and the wave preview runs the
+# plugin's C code), which is far too slow unoptimised, so libraries and vta-core are optimised
+# and the app itself lightly.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.vta-core]
+opt-level = 3
+
 # Fast local testing: release-level speed, but debug assertions stay on so the
 # dev-only paths (the .dev theme-list access, VTA_DEV_* hooks) still work. Not
 # used for packaging. Run: cargo run -p vta-app --profile devfast

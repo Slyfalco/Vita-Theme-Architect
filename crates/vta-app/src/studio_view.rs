@@ -32,7 +32,9 @@ struct State {
     fields: Rc<VecModel<StudioField>>,
     pictures: HashMap<String, Image>,
     last: Instant,
-    started: Instant,
+    /// The preview's clock (it stops while paused), and what a paused frame last showed.
+    clock: f32,
+    still: Option<(usize, u64, u64, bool)>,
     timer: Option<slint::Timer>,
 }
 
@@ -48,7 +50,8 @@ thread_local! {
         fields: Rc::new(VecModel::default()),
         pictures: HashMap::new(),
         last: Instant::now(),
-        started: Instant::now(),
+        clock: 0.0,
+        still: None,
         timer: None,
     });
 }
@@ -959,6 +962,31 @@ fn tick(app: &AppWindow) {
     if app.global::<Shell>().get_page() != crate::Page::Studio {
         return;
     }
+    let t0 = Instant::now();
+    tick_frame(app);
+    dev_frame_log(t0.elapsed().as_secs_f32());
+}
+
+/// (VTA_DEV_FPS=<file>: the average time a preview frame takes, every 2 seconds)
+fn dev_frame_log(secs: f32) {
+    thread_local!(static LOG: RefCell<(f32, u32, Option<Instant>)> = const { RefCell::new((0.0, 0, None)) });
+    let Some(path) = std::env::var_os("VTA_DEV_FPS") else { return };
+    LOG.with(|l| {
+        let mut l = l.borrow_mut();
+        l.0 += secs;
+        l.1 += 1;
+        let start = *l.2.get_or_insert_with(Instant::now);
+        if start.elapsed().as_secs_f32() >= 2.0 {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{:.2} ms/frame, {} frames in {:.1} s", l.0 / l.1 as f32 * 1000.0, l.1, start.elapsed().as_secs_f32());
+            }
+            *l = (0.0, 0, Some(Instant::now()));
+        }
+    });
+}
+
+fn tick_frame(app: &AppWindow) {
     let s = app.global::<Studio>();
     let pages = creator::home_pages();
     ST.with(|st| {
@@ -976,11 +1004,19 @@ fn tick(app: &AppWindow) {
         st.stage.music = s.get_music();
         if s.get_playing() {
             st.stage.step(dt);
+            st.clock += dt;
+            st.still = None;
+        } else {
+            // paused: nothing moves, so draw once and then only after a change
+            let now = (key.0, key.1, key.2, s.get_music());
+            if st.still == Some(now) {
+                return;
+            }
+            st.still = Some(now);
         }
         let f = st.stage.render();
         let wave = pages.get(st.page).map(|p| p.2).unwrap_or(0);
-        let secs = st.started.elapsed().as_secs_f32();
-        s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame(wave, wave, 1.0, secs) });
+        s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame(wave, wave, 1.0, st.clock) });
         s.set_fx_behind_picture(f.behind_picture);
         s.set_fx_behind_icons(f.behind_icons);
         s.set_fx_front(f.front);
@@ -1062,7 +1098,8 @@ pub fn wire(app: &AppWindow) {
     });
     let a = app.as_weak();
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
+    // 60 fps, like the Vita's home screen
+    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), move || {
         if let Some(app) = a.upgrade() {
             tick(&app);
         }
