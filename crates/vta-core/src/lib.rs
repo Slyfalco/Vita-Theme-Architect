@@ -16,6 +16,8 @@ pub mod txn;
 pub mod updater;
 pub mod plugin_rules;
 pub mod validation;
+pub mod vita_wave;
+pub mod vita_wave_stock;
 pub mod waverender;
 pub mod vita;
 

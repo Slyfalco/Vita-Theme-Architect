@@ -1490,7 +1490,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let wave = if sim_effects(&c, dt) {
             Image::default()
         } else {
-            crate::wave::frame(from, to, fade, started.elapsed().as_secs_f32())
+            crate::wave::frame(crate::wave::Sim::Creator, from, to, fade, started.elapsed().as_secs_f32())
         };
         c.set_sim_wave(wave);
     });

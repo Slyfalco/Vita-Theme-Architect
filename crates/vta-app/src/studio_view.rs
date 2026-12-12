@@ -1016,7 +1016,7 @@ fn tick_frame(app: &AppWindow) {
         }
         let f = st.stage.render();
         let wave = pages.get(st.page).map(|p| p.2).unwrap_or(0);
-        s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame(wave, wave, 1.0, st.clock) });
+        s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame(crate::wave::Sim::Studio, wave, wave, 1.0, st.clock) });
         s.set_fx_behind_picture(f.behind_picture);
         s.set_fx_behind_icons(f.behind_icons);
         s.set_fx_front(f.front);
