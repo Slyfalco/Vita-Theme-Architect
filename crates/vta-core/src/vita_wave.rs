@@ -539,9 +539,12 @@ impl VitaWave {
         let mut out = vec![[0.0; 3]; G * G];
         for y in 0..G {
             for x in 0..G {
+                // the textures are read at the texel's own place (the mesh reads this one there
+                // too); only the edge fade counts v from the other end
+                let (tu, tv) = ((x as f32 + 0.5) / G as f32 - hp, (y as f32 + 0.5) / G as f32 - hp);
                 let uv = [(x as f32 + 0.5) / G as f32, 1.0 - (y as f32 + 0.5) / G as f32];
-                let p = tex(pos, uv[0] - hp, uv[1] - hp);
-                let n = tex(nor, uv[0] - hp, uv[1] - hp);
+                let p = tex(pos, tu, tv);
+                let n = tex(nor, tu, tv);
                 let n = norm(n);
                 let nw = norm(add(add(scale(row(0), n[0]), scale(row(1), n[1])), scale(row(2), n[2])));
                 let wp = add(add(add(scale(row(0), p[0]), scale(row(1), p[1])), scale(row(2), p[2])), row(3));
