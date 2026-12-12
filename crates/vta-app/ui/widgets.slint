@@ -76,6 +76,9 @@ export component Btn inherits Rectangle {
         : Palette.text-hi;
 
     min-height: (root.compact || Density.compact ? 32px : 40px) * root.scale;
+    // a button keeps its own height: a row with room to spare never stretches it tall
+    max-height: self.min-height;
+    vertical-stretch: 0;
     border-radius: Palette.radius-control;
     opacity: root.enabled ? 1 : 0.55;
     background: root.kind == ButtonKind.primary
