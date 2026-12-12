@@ -426,6 +426,10 @@ fn dev_preselect(app: &App) {
     if let Some(p) = std::env::var("VTA_DEV_SIMPAGE").ok().and_then(|v| v.parse().ok()) {
         app.window.global::<Creator>().set_sim_page(p);
     }
+    // (VTA_DEV_STOCKLOOK: the simulator shows the theme without the plugin)
+    if std::env::var("VTA_DEV_STOCKLOOK").is_ok() {
+        app.window.global::<Creator>().set_sim_plugin_look(false);
+    }
     if std::env::var("VTA_DEV_SIMLOCK").is_ok() {
         app.window.global::<Creator>().set_sim_locked(true);
     }

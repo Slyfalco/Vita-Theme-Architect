@@ -140,6 +140,10 @@ export global Creator {
     in property <image> sim-fx-behind-picture;
     in property <image> sim-fx-behind-icons;
     in property <image> sim-fx-front;
+    // the theme uses the vtatheme plugin: the simulator can show it with the plugin or as a Vita
+    // without it (stock waves, every page picture, no effects)
+    in property <bool> sim-uses-plugin: false;
+    in-out property <bool> sim-plugin-look: true;
     callback sim-sound(string);
     // Muted by default: no sounds and no BGM. Unmuted, the theme's BGM streams
     // (looping) while the home screen shows, as on the console.
@@ -1186,6 +1190,11 @@ export component VitaStage inherits Rectangle {
     property <int> wall-from: 0;
     property <int> wall-to: 0;
     property <float> wall-at: -100000;
+    // (a page set before the stage first shows: its own wallpaper, not page 1's)
+    init => {
+        self.wall-from = self.page;
+        self.wall-to = self.page;
+    }
     changed page => {
         self.wall-from = clamp((self.t - self.wall-at - 300) / 250, 0, 1) >= 0.5 ? self.wall-to : self.wall-from;
         self.wall-to = self.page;
@@ -2482,6 +2491,18 @@ component SimPanel inherits Panel {
                 scale: 0.8;
                 tooltip: Creator.sim-muted ? "Unmute: play the theme's BGM and sounds" : "Mute";
                 clicked => { Creator.sim-muted = !Creator.sim-muted; }
+            }
+        }
+        // The theme uses the vtatheme plugin: see it with the plugin, or on a Vita without it.
+        if Creator.sim-uses-plugin: Rectangle {
+            height: 32px;
+            border-radius: 8px;
+            background: Palette.inset;
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 3px;
+                Segment { min-width: 0px; horizontal-stretch: 1; text: "With vtatheme plugin"; selected: Creator.sim-plugin-look; clicked => { Creator.sim-plugin-look = true; } }
+                Segment { min-width: 0px; horizontal-stretch: 1; text: "Without plugin (stock)"; selected: !Creator.sim-plugin-look; clicked => { Creator.sim-plugin-look = false; } }
             }
         }
         Rectangle {

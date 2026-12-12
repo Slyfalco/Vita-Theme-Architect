@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use vta_core::build::{self, BuildInput};
 use vta_core::library::LibraryTheme;
-use vta_core::theme::PluginData;
+use vta_core::theme::{PluginData, XmlNode};
+use vta_core::vita_wave::WaveValues;
 
 /// v2's default colours (Colors tab), without the stray '#' v2 kept on untouched
 /// defaults: the official format is bare AARRGGBB.
@@ -216,7 +217,13 @@ thread_local! {
     static SIM_LOOP_EDIT: RefCell<(String, std::time::Instant)> = RefCell::new((String::new(), std::time::Instant::now()));
     /// The temporary AT9 made for a non-AT9 BGM (deleted when replaced).
     static SIM_TEMP_AT9: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    static WAVE_FADE: RefCell<(i32, i32, Option<std::time::Instant>)> = const { RefCell::new((DEFAULT_WAVE, DEFAULT_WAVE, None)) };
+    /// The cross-fade between page waves: from, to, and when it started.
+    static WAVE_FADE: RefCell<(WaveValues, WaveValues, Option<std::time::Instant>)> =
+        RefCell::new((crate::wave::stock(DEFAULT_WAVE), crate::wave::stock(DEFAULT_WAVE), None));
+    /// Every simulator page's picture as the theme has it (the plugin can hide some).
+    static SIM_PAGE_IMGS: RefCell<Vec<Image>> = const { RefCell::new(Vec::new()) };
+    /// The plugin data and look the simulator's pages were last shown with.
+    static SIM_LOOK_KEY: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) };
 }
 
 fn image_from_png(bytes: &[u8]) -> Image {
@@ -584,7 +591,9 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
         c.set_sim_friend_icon(b.icon.clone());
     }
     c.set_sim_bubbles(ModelRc::new(VecModel::from(bubbles)));
-    c.set_sim_pages(ModelRc::new(VecModel::from(pages)));
+    SIM_PAGE_IMGS.with(|p| *p.borrow_mut() = pages);
+    SIM_LOOK_KEY.with(|k| k.set(None));
+    apply_sim_look(c, &st.plugin);
     // Labels use the font colour as given (a 4K console recording shows them at
     // full brightness; low-resolution screenshots only look darker because the
     // thin strokes blend with the shadow).
@@ -953,12 +962,14 @@ pub(crate) fn page_effects_preview(page: u32, hidden: &BTreeSet<i32>) -> Vec<cra
 /// page's stock wave.
 fn sim_effects(c: &Creator, dt: f32) -> bool {
     let page = c.get_sim_page().max(0);
-    let gen = plugin_gen();
+    // (the stock look has none: a gen no plugin data has)
+    let gen = if sim_plugin_look(c) { plugin_gen() } else { u64::MAX };
     SIM_FX.with(|s| {
         let mut s = s.borrow_mut();
         let (stage, at_page, at_gen) = &mut *s;
         if *at_page != page || *at_gen != gen {
-            stage.set(page_effects_preview(page as u32 + 1, &BTreeSet::new()), *at_page != page);
+            let fx = if gen == u64::MAX { Vec::new() } else { page_effects_preview(page as u32 + 1, &BTreeSet::new()) };
+            stage.set(fx, *at_page != page);
             *at_page = page;
             *at_gen = gen;
         }
@@ -975,6 +986,44 @@ fn sim_effects(c: &Creator, dt: f32) -> bool {
         c.set_sim_fx_front(f.front);
         c.set_sim_fx_on(true);
         f.hides_wave
+    })
+}
+
+/// Whether the simulator shows the theme as the plugin draws it (otherwise as a Vita without it).
+fn sim_plugin_look(c: &Creator) -> bool {
+    c.get_sim_plugin_look() && c.get_sim_uses_plugin()
+}
+
+/// The wave values simulator page `page` (0-based) shows: its custom wave with the plugin look,
+/// otherwise its stock wave.
+fn sim_page_wave(c: &Creator, page: usize) -> WaveValues {
+    let custom = if sim_plugin_look(c) { plugin(|p| vta_core::custom_waves::page_values(p, page as u32 + 1)) } else { None };
+    custom.unwrap_or_else(|| crate::wave::stock(SIM_WAVES.with(|w| w.borrow().get(page).copied().unwrap_or(DEFAULT_WAVE))))
+}
+
+/// Shows the simulator's pages with the plugin look or the stock look: with the plugin, a page
+/// that hides its picture (`m_hideImage`) shows only its wave and effects.
+fn apply_sim_look(c: &Creator, p: &PluginData) {
+    let uses = !p.is_empty();
+    if c.get_sim_uses_plugin() != uses {
+        c.set_sim_uses_plugin(uses);
+    }
+    let look = c.get_sim_plugin_look() && uses;
+    let pages: Vec<Image> = SIM_PAGE_IMGS.with(|imgs| {
+        imgs.borrow()
+            .iter()
+            .enumerate()
+            .map(|(i, img)| if look && hides_picture(p, i as u32 + 1) { Image::default() } else { img.clone() })
+            .collect()
+    });
+    c.set_sim_pages(ModelRc::new(VecModel::from(pages)));
+    SIM_LOOK_KEY.with(|k| k.set(Some((plugin_gen(), look))));
+}
+
+/// Background `page` (1..=10) has `m_hideImage` on.
+pub(crate) fn hides_picture(p: &PluginData, page: u32) -> bool {
+    p.backgrounds.get(&page).is_some_and(|kids| {
+        kids.iter().any(|k| matches!(k, XmlNode::Element { name, text, .. } if name == "m_hideImage" && text.trim().parse::<i32>().is_ok_and(|v| v != 0)))
     })
 }
 
@@ -1463,7 +1512,11 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let dt = (now - last.replace(now)).as_secs_f32().min(0.1);
         sync_sim_bgm(&app);
         let c = app.global::<Creator>();
-        let target = SIM_WAVES.with(|w| w.borrow().get(c.get_sim_page().max(0) as usize).copied().unwrap_or(DEFAULT_WAVE));
+        let look = (plugin_gen(), sim_plugin_look(&c));
+        if SIM_LOOK_KEY.with(|k| k.get()) != Some(look) {
+            STATE.with(|s| apply_sim_look(&c, &s.borrow().plugin));
+        }
+        let target = sim_page_wave(&c, c.get_sim_page().max(0) as usize);
         if app.global::<Shell>().get_page() != crate::Page::Creator || c.get_sim_locked() {
             // Behind the lock screen (or away from the creator) the home wave is
             // simply the page's wave: unlocking or coming back shows it as it
@@ -1475,7 +1528,9 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
             let mut f = f.borrow_mut();
             if f.1 != target {
                 // Start from wherever the current fade has got to.
-                *f = (f.1, target, Some(std::time::Instant::now()));
+                let k = f.2.map(|s| (s.elapsed().as_secs_f32() / 1.1).min(1.0)).unwrap_or(1.0);
+                let now = crate::wave::morph(&f.0, &f.1, k * k * (3.0 - 2.0 * k));
+                *f = (now, target, Some(std::time::Instant::now()));
             }
             // The console takes about a second to morph one wave into the next.
             let fade = f.2.map(|s| s.elapsed().as_secs_f32() / 1.1).unwrap_or(1.0);
@@ -1490,7 +1545,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let wave = if sim_effects(&c, dt) {
             Image::default()
         } else {
-            crate::wave::frame(crate::wave::Sim::Creator, from, to, fade, started.elapsed().as_secs_f32())
+            crate::wave::frame(crate::wave::Sim::Creator, &from, &to, fade, started.elapsed().as_secs_f32())
         };
         c.set_sim_wave(wave);
     });

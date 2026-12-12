@@ -74,7 +74,7 @@ pub fn render(app: &AppWindow, page1_wave: i32, done: impl FnOnce(Result<Rendere
         Err(e) => return done(Err(fail(&e))),
     };
     copy_sim(&app.global::<Creator>(), &snap.global::<Creator>());
-    snap.set_wave(crate::wave::frame(crate::wave::Sim::Snapshot, page1_wave, page1_wave, 1.0, 0.0));
+    snap.set_wave(crate::wave::frame_values(crate::wave::Sim::Snapshot, crate::wave::stock(page1_wave), 0.0));
     // Shown off screen (the renderer only has its graphics device once the
     // window has drawn), captured a moment later, then closed.
     snap.window().set_position(slint::PhysicalPosition::new(-32000, -32000));

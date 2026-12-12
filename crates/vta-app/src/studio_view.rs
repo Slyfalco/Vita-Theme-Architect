@@ -375,8 +375,13 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
                 removable: true,
             });
         }
-        p.backgrounds.get(&n).is_some_and(|kids| {
-            kids.iter().any(|k| matches!(k, XmlNode::Element { name, text, .. } if name == "m_customWave" && text.trim() != "0"))
+        vta_core::custom_waves::page_wave(p, n).map(|id| {
+            let found = vta_core::custom_waves::find(p, id);
+            let name = found.and_then(|w| match w {
+                XmlNode::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == "name").map(|(_, v)| v.trim().to_string()),
+                _ => None,
+            });
+            (id, found.map(vta_core::custom_waves::based_on), name.filter(|n| !n.is_empty()))
         })
     });
     let file = std::path::Path::new(&src).file_name().map(|f| f.to_string_lossy().into_owned());
@@ -392,13 +397,19 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
         kind: "wave".into(),
         shown: s.get_show_wave(),
         id: 0,
-        title: "Stock wave".into(),
-        detail: if drawn_wave {
-            format!("Off: the drawn wave takes its place (stock {wave} without the plugin)")
-        } else if custom_wave {
-            format!("Custom · stock {wave} without plugin")
-        } else {
-            format!("Stock wave {wave}")
+        title: match custom_wave {
+            Some((_, Some(_), _)) if !drawn_wave => "Custom wave",
+            _ => "Stock wave",
+        }
+        .into(),
+        detail: match custom_wave {
+            _ if drawn_wave => format!("Off: the drawn wave takes its place (stock {wave} without the plugin)"),
+            Some((id, Some(base), name)) => format!(
+                "{} · based on stock {base} · stock {wave} without the plugin",
+                name.unwrap_or_else(|| format!("Wave {id}"))
+            ),
+            Some((id, None, _)) => format!("Custom wave {id} is missing: stock wave {wave} shows"),
+            None => format!("Stock wave {wave}"),
         }
         .into(),
         removable: false,
@@ -1015,8 +1026,10 @@ fn tick_frame(app: &AppWindow) {
             st.still = Some(now);
         }
         let f = st.stage.render();
-        let wave = pages.get(st.page).map(|p| p.2).unwrap_or(0);
-        s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame(crate::wave::Sim::Studio, wave, wave, 1.0, st.clock) });
+        let stock = pages.get(st.page).map(|p| p.2).unwrap_or(0);
+        let values = creator::plugin(|p| vta_core::custom_waves::page_values(p, page_no(st.page)))
+            .unwrap_or_else(|| crate::wave::stock(stock));
+        s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame_values(crate::wave::Sim::Studio, values, st.clock) });
         s.set_fx_behind_picture(f.behind_picture);
         s.set_fx_behind_icons(f.behind_icons);
         s.set_fx_front(f.front);

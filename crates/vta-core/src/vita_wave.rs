@@ -286,7 +286,7 @@ impl WaveValues {
     pub fn stock(slot: usize) -> WaveValues {
         WaveValues(STOCK[slot.min(31)])
     }
-    fn f(&self, off: usize) -> f32 {
+    pub fn f(&self, off: usize) -> f32 {
         self.0[off / 4]
     }
     fn v3(&self, off: usize) -> V3 {

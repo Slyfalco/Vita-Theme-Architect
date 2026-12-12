@@ -40,9 +40,9 @@ pub fn morph(a: &WaveValues, b: &WaveValues, t: f32) -> WaveValues {
     WaveValues(std::array::from_fn(|i| a.0[i] + (b.0[i] - a.0[i]) * t))
 }
 
-/// One frame of stock wave `from` morphing into `to` by `fade` (0..1), at `secs` on `sim`'s clock.
-pub fn frame(sim: Sim, from: i32, to: i32, fade: f32, secs: f32) -> Image {
-    let values = if from == to || fade >= 1.0 { stock(to) } else { morph(&stock(from), &stock(to), fade) };
+/// One frame of wave `from` morphing into `to` by `fade` (0..1), at `secs` on `sim`'s clock.
+pub fn frame(sim: Sim, from: &WaveValues, to: &WaveValues, fade: f32, secs: f32) -> Image {
+    let values = if from == to || fade >= 1.0 { *to } else { morph(from, to, fade) };
     frame_values(sim, values, secs)
 }
 
