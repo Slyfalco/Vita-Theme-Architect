@@ -6,6 +6,7 @@ import { ScrollView, Slider } from "std-widgets.slint";
 import { Palette, Type, Density } from "palette.slint";
 import { Icons } from "icons.slint";
 import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Tag, Segment, Panel, Caption, Field, CheckRow, FormRow, SearchField, Dropdown } from "widgets.slint";
+import { Studio } from "studio.slint";
 
 export struct AssetSlot {
     id: string,
@@ -135,6 +136,11 @@ export global Creator {
     in property <bool> sim-custom-dots: false;
     in property <int> page1-wave: 0;            // home page 1's background wave type
     in property <image> sim-wave;               // animated background wave frame
+    // the plugin's effects on the simulator page (Home Screen Studio), three see-through layers
+    in property <bool> sim-fx-on;
+    in property <image> sim-fx-behind-picture;
+    in property <image> sim-fx-behind-icons;
+    in property <image> sim-fx-front;
     callback sim-sound(string);
     // Muted by default: no sounds and no BGM. Unmuted, the theme's BGM streams
     // (looping) while the home screen shows, as on the console.
@@ -1089,6 +1095,11 @@ component VitaStage inherits Rectangle {
     in property <image> dot-other;
     in property <bool> custom-dots;
     in property <image> wave;
+    // the plugin's effects (see Creator.sim-fx-*)
+    in property <bool> fx-on;
+    in property <image> fx-behind-picture;
+    in property <image> fx-behind-icons;
+    in property <image> fx-front;
     in property <int> unlock-request;   // bumped by the "Home Screen" button
     in property <[image]> spin-frames;  // the launched bubble spinning in 3D
     callback launch(int);
@@ -1315,6 +1326,14 @@ component VitaStage inherits Rectangle {
         source: root.wave;
         image-fit: fill;
     }
+    // Effects behind the page picture (they show where it's see-through).
+    if root.fx-on: Image {
+        x: root.home-x;
+        width: root.width;
+        height: root.height;
+        source: root.fx-behind-picture;
+        image-fit: fill;
+    }
     // The page wallpaper. Unlike the bubbles it doesn't scroll: on the console
     // the old image fades away when the page changes, briefly showing the wave
     // beneath, then the next page's image loads and fades in (a page with no
@@ -1346,6 +1365,14 @@ component VitaStage inherits Rectangle {
         source: root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url("");
         image-fit: cover;
         opacity: clamp((root.t - root.wall-at - 300) / 250, 0, 1);
+    }
+    // Effects in front of the page picture, behind the icons.
+    if root.fx-on: Image {
+        x: root.home-x;
+        width: root.width;
+        height: root.height;
+        source: root.fx-behind-icons;
+        image-fit: fill;
     }
     // After unlocking, the home fades up from black.
     Rectangle {
@@ -1432,6 +1459,14 @@ component VitaStage inherits Rectangle {
                 overflow: elide;
             }
         }
+    }
+    // Effects in front of the icons.
+    if root.fx-on: Image {
+        x: root.home-x;
+        width: root.width;
+        height: root.height;
+        source: root.fx-front;
+        image-fit: fill;
     }
     // Page indicator down the left edge (screen_current / screen_other).
     if root.page-count > 1 && root.folder-index < 0: VerticalLayout {
@@ -2472,6 +2507,10 @@ component SimPanel inherits Panel {
                 dot-other: Creator.sim-dot-other;
                 custom-dots: Creator.sim-custom-dots;
                 wave: Creator.sim-wave;
+                fx-on: Creator.sim-fx-on;
+                fx-behind-picture: Creator.sim-fx-behind-picture;
+                fx-behind-icons: Creator.sim-fx-behind-icons;
+                fx-front: Creator.sim-fx-front;
                 unlock-request: Creator.sim-unlock-request;
                 spin-frames: Creator.sim-spin-frames;
                 launch(i) => { Creator.sim-launch(i); }
@@ -2818,6 +2857,17 @@ export component CreatorPage inherits Rectangle {
                     clicked => { Creator.tab = 3; }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: Density.narrow ? "Studio" : "Home Screen Studio";
+                        icon: Icons.stacks;
+                        has-icon: true;
+                        compact: Density.compact;
+                        kind: ButtonKind.secondary;
+                        clicked => { Studio.open(); }
+                    }
+                }
                 if Creator.ai-available: VerticalLayout {
                     alignment: center;
                     Btn {

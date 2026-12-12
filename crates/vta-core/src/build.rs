@@ -280,6 +280,12 @@ pub struct BuildInput {
     /// Page n (2..=10) -> AARRGGBB (used when not using one global font colour).
     pub page_colors: BTreeMap<u32, String>,
     pub use_global_font_color: bool,
+    /// The theme's plugin parts (custom waves, effects...) as edited; `None` keeps the ones the
+    /// theme already had.
+    pub plugin: Option<crate::theme::PluginData>,
+    /// Files the plugin parts use (effect pictures): theme file name -> source path, copied as
+    /// they are (the plugin reads them itself).
+    pub plugin_files: BTreeMap<String, String>,
 }
 
 impl BuildInput {
@@ -422,9 +428,13 @@ pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> 
     // What the theme used before this save (editing): what it stops using is
     // removed at the end.
     let old_refs = crate::theme::referenced_files(&dest.join("theme.xml"));
-    // The plugin parts (custom waves, effects...) aren't edited here: a save keeps the ones it had.
+    // The plugin parts (custom waves, effects...): as edited, or else the ones the theme had.
     let old_xml = dest.join("theme.xml");
-    let plugin = if old_xml.is_file() { crate::theme::parse_theme_xml(&old_xml).plugin } else { Default::default() };
+    let plugin = match &input.plugin {
+        Some(p) => p.clone(),
+        None if old_xml.is_file() => crate::theme::parse_theme_xml(&old_xml).plugin,
+        None => Default::default(),
+    };
     let mut warnings = Vec::new();
     let mut data = ThemeData {
         title: Some(input.title.clone()),
@@ -478,6 +488,15 @@ pub fn build_theme(dest: &Path, input: &BuildInput, progress: BuildProgress) -> 
         }
         for (_, _, name, _) in &steps {
             std::fs::copy(scratch.join(name), dest.join(name)).map_err(|e| format!("Could not write {name}: {e}"))?;
+        }
+        for (name, src) in &input.plugin_files {
+            if name.contains(['/', '\\', ':']) || name.contains("..") {
+                return Err(format!("{name} is not a plain file name."));
+            }
+            let to = dest.join(name);
+            if Path::new(src) != to {
+                std::fs::copy(src, &to).map_err(|e| format!("Could not write {name}: {e}"))?;
+            }
         }
         Ok(())
     })();

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use vta_core::build::{self, BuildInput};
 use vta_core::library::LibraryTheme;
+use vta_core::theme::PluginData;
 
 /// v2's default colours (Colors tab), without the stray '#' v2 kept on untouched
 /// defaults: the official format is bare AARRGGBB.
@@ -171,6 +172,10 @@ struct State {
     auto_existing: HashMap<String, String>,
     thumbs: HashMap<String, (Image, String)>,
     templates: HashMap<String, Image>,
+    /// The theme's plugin parts (custom waves, effects...), edited in the Home Screen Studio.
+    plugin: PluginData,
+    /// Pictures the plugin parts got in this session: theme file name -> source file.
+    plugin_files: BTreeMap<String, String>,
 }
 
 /// Closes the simulator's BGM player before the app exits (while its thread is still running).
@@ -865,7 +870,104 @@ fn refresh(app: &AppWindow) {
     });
 }
 
-fn mark_dirty(app: &AppWindow) {
+// ------------------------------------------------- the Home Screen Studio's view of the theme
+
+thread_local! {
+    /// Counts plugin edits, so the previews know to pick them up.
+    static PLUGIN_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The simulator page's effects.
+    static SIM_FX: RefCell<(crate::fx_render::FxStage, i32, u64)> = RefCell::new((Default::default(), -1, 0));
+}
+
+fn bump_plugin() {
+    PLUGIN_GEN.with(|g| g.set(g.get() + 1));
+}
+
+pub(crate) fn plugin_gen() -> u64 {
+    PLUGIN_GEN.with(|g| g.get())
+}
+
+/// The theme's home pages: (page 1..=10, wallpaper file or "", stock wave).
+pub(crate) fn home_pages() -> Vec<(u32, String, i32)> {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let first = (1, st.sources.get("br1.png").cloned().unwrap_or_default(), st.page1_wave);
+        std::iter::once(first)
+            .chain(st.pages.iter().enumerate().map(|(i, p)| (i as u32 + 2, p.src.clone(), p.wave)))
+            .collect()
+    })
+}
+
+pub(crate) fn theme_title(app: &AppWindow) -> String {
+    app.global::<Creator>().get_title().to_string()
+}
+
+pub(crate) fn plugin<R>(f: impl FnOnce(&PluginData) -> R) -> R {
+    STATE.with(|s| f(&s.borrow().plugin))
+}
+
+/// Changes the plugin parts (and the pictures they got); the theme is then unsaved.
+pub(crate) fn edit_plugin<R>(app: &AppWindow, f: impl FnOnce(&mut PluginData, &mut BTreeMap<String, String>) -> R) -> R {
+    let r = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let st = &mut *st;
+        f(&mut st.plugin, &mut st.plugin_files)
+    });
+    bump_plugin();
+    mark_dirty(app);
+    r
+}
+
+/// Where a picture the plugin parts name is: one added in this session, else the theme's own.
+pub(crate) fn plugin_file(name: &str) -> Option<PathBuf> {
+    STATE.with(|s| {
+        let st = s.borrow();
+        if let Some(p) = st.plugin_files.get(name) {
+            return Some(PathBuf::from(p));
+        }
+        st.editing.as_ref().map(|d| d.join(name)).filter(|p| p.is_file())
+    })
+}
+
+/// Page `page`'s particle effects, with their pictures, as the previews draw them.
+pub(crate) fn page_emitters(page: u32) -> Vec<(vta_core::effects::Emitter, PathBuf)> {
+    plugin(|p| {
+        vta_core::effects::page_effects(p, page)
+            .into_iter()
+            .filter_map(|id| vta_core::effects::effect(p, id).and_then(vta_core::effects::Emitter::read))
+            .filter_map(|e| plugin_file(&e.image).map(|f| (e, f)))
+            .collect()
+    })
+}
+
+/// The simulator's effects for this frame (pages are 0-based there).
+fn sim_effects(c: &Creator, dt: f32) {
+    let page = c.get_sim_page().max(0);
+    let gen = plugin_gen();
+    SIM_FX.with(|s| {
+        let mut s = s.borrow_mut();
+        let (stage, at_page, at_gen) = &mut *s;
+        if *at_page != page || *at_gen != gen {
+            stage.set(page_emitters(page as u32 + 1), *at_page != page);
+            *at_page = page;
+            *at_gen = gen;
+        }
+        if stage.is_empty() {
+            if c.get_sim_fx_on() {
+                c.set_sim_fx_on(false);
+            }
+            return;
+        }
+        stage.step(dt);
+        let f = stage.render();
+        c.set_sim_fx_behind_picture(f.behind_picture);
+        c.set_sim_fx_behind_icons(f.behind_icons);
+        c.set_sim_fx_front(f.front);
+        c.set_sim_fx_on(true);
+    });
+}
+
+pub(crate) fn mark_dirty(app: &AppWindow) {
     STATE.with(|s| s.borrow_mut().dirty = true);
     app.global::<Creator>().set_dirty(true);
 }
@@ -877,6 +979,7 @@ fn reset(app: &AppWindow) {
         *st = State { use_global: true, page1_wave: DEFAULT_WAVE, templates, ..Default::default() };
         st.colors = DEFAULT_COLORS.iter().map(|(id, _, _, v)| (id.to_string(), v.to_string())).collect();
     });
+    bump_plugin();
     let c = app.global::<Creator>();
     c.set_tab(0);
     // Like the console, the simulator wakes on the lock screen.
@@ -958,7 +1061,9 @@ pub fn edit_theme(app: &AppWindow, theme: &LibraryTheme) {
         }
         st.use_global = all_same;
         st.page1_wave = data.page_waves.get("br1_wave").and_then(|w| w.trim().parse().ok()).unwrap_or(12);
+        st.plugin = data.plugin.clone();
     });
+    bump_plugin();
     let c = app.global::<Creator>();
     c.set_title(data.title.clone().unwrap_or_default().into());
     c.set_author(data.author.clone().unwrap_or_default().into());
@@ -1003,6 +1108,20 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
             bgm_loop_start: c.get_loop_start().trim().parse().ok(),
             colors: st.colors.clone(),
             use_global_font_color: st.use_global,
+            plugin: Some(st.plugin.clone()),
+            // (only the pictures the plugin parts still use)
+            plugin_files: {
+                let used = vta_core::effects::all_effects(&st.plugin)
+                    .into_iter()
+                    .filter_map(|n| match n {
+                        vta_core::theme::XmlNode::Element { attrs, .. } => {
+                            attrs.iter().find(|(k, _)| k == "image").map(|(_, v)| v.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<String>>();
+                st.plugin_files.iter().filter(|(k, _)| used.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+            },
             ..Default::default()
         };
         if let Some(r) = &rendered {
@@ -1354,6 +1473,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
             (f.0, f.1, k * k * (3.0 - 2.0 * k))
         });
         c.set_sim_wave(crate::wave::frame(from, to, fade, started.elapsed().as_secs_f32()));
+        sim_effects(&c, 0.033);
     });
     WAVE_TIMER.with(|slot| *slot.borrow_mut() = Some(wave_timer));
 
@@ -1438,7 +1558,18 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let app = a.unwrap();
         // As in v2: clearing a page also clears every page after it (pages must
         // stay contiguous; v2 cascade-cleared the later page inputs).
-        STATE.with(|s| s.borrow_mut().pages.truncate(page as usize - 2));
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.pages.truncate(page as usize - 2);
+            // the removed pages' plugin parts go with them
+            for n in page as u32..=10 {
+                for id in vta_core::effects::page_effects(&st.plugin, n) {
+                    vta_core::effects::remove_effect(&mut st.plugin, n, id);
+                }
+                st.plugin.backgrounds.remove(&n);
+            }
+        });
+        bump_plugin();
         mark_dirty(&app);
         refresh(&app);
     });

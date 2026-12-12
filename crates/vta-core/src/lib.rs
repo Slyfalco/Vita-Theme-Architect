@@ -1,6 +1,7 @@
 //! Core (UI-independent) logic for VitaTheme Architect v3.
 
 pub mod build;
+pub mod effects;
 pub mod iconai;
 pub mod iconai_net;
 pub mod import;

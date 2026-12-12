@@ -15,8 +15,9 @@ import { CommunityPage, Community, RemoteTheme, PageButton } from "community.sli
 import { SubmitWindow, ThemeExists, ThemeExistsLayer, ExistingTheme } from "submit.slint";
 import { IconGenPage, IconGen, GenIcon, ReqRow } from "icongen.slint";
 import { ImageSearchLayer, ImageSearch, SearchItem } from "imagesearch.slint";
+import { StudioPage, Studio, StudioPageItem, StudioLayer, StudioField, StudioExample } from "studio.slint";
 
-export { Palette, TextUtil, Shell, Library, Page, ThemeRow, ThemeDetail, Splash, Dialog, DialogButton, DialogIcon, PickItem, ButtonKind, SettingsState, Creator, ColorPicker, AssetSlot, PageSlot, ColorSlot, IconGroup, Community, RemoteTheme, PageButton, SubmitWindow, ThemeExists, ExistingTheme, IconGen, GenIcon, ReqRow, ImageSearch, SearchItem, SimSnapshot }
+export { Palette, TextUtil, Shell, Library, Page, ThemeRow, ThemeDetail, Splash, Dialog, DialogButton, DialogIcon, PickItem, ButtonKind, SettingsState, Creator, ColorPicker, AssetSlot, PageSlot, ColorSlot, IconGroup, Community, RemoteTheme, PageButton, SubmitWindow, ThemeExists, ExistingTheme, IconGen, GenIcon, ReqRow, ImageSearch, SearchItem, SimSnapshot, Studio, StudioPageItem, StudioLayer, StudioField, StudioExample }
 
 import "fonts/Inter-Regular.ttf";
 import "fonts/Inter-Medium.ttf";
@@ -62,12 +63,14 @@ export component AppWindow inherits Window {
     property <string> page-title: Shell.page == Page.library ? "Theme Library"
         : Shell.page == Page.creator ? "Theme Creator"
         : Shell.page == Page.icongen ? "AI Icons"
+        : Shell.page == Page.studio ? "Home Screen Studio"
         : Shell.page == Page.community ? "Community Browser" : "Settings";
 
     keys := FocusScope {
         key-pressed(event) => {
             if (Dialog.open || Dialog.progress-open || Dialog.picker-open || ColorPicker.open) { return accept; }
             if (Shell.page == Page.icongen && event.text == Key.Escape) { IconGen.close(); return accept; }
+            if (Shell.page == Page.studio && event.text == Key.Escape) { Studio.close(); return accept; }
             if (Shell.page == Page.icongen && event.text == Key.F5 && IconGen.can-generate && !IconGen.busy) { IconGen.generate(); return accept; }
             if (event.modifiers.control) {
                 if (Shell.page == Page.settings && (event.text == "s" || event.text == "S")) { SettingsState.save(); return accept; }
@@ -115,9 +118,11 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     Breadcrumb {
                         current: root.page-title;
-                        parent-page: Shell.page == Page.icongen ? "Theme Creator" : "";
+                        parent-page: Shell.page == Page.icongen || Shell.page == Page.studio ? "Theme Creator" : "";
                         // (the generator's own close: stops a run and tidies up first)
-                        parent-clicked => { IconGen.close(); }
+                        parent-clicked => {
+                            if Shell.page == Page.studio { Studio.close(); } else { IconGen.close(); }
+                        }
                     }
                     Rectangle {
                         vertical-stretch: 1;
@@ -128,6 +133,7 @@ export component AppWindow inherits Window {
                         if Shell.page == Page.community: CommunityPage { }
                         if Shell.page == Page.settings: SettingsPage { }
                         if Shell.page == Page.icongen: IconGenPage { }
+                        if Shell.page == Page.studio: StudioPage { }
                     }
                 }
             }

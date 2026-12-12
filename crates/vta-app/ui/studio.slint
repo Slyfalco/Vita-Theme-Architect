@@ -1,0 +1,575 @@
+// The Home Screen Studio: the creator's own screen for what the vtatheme plugin adds to a theme
+// (effects now; custom waves, animations and the rest as they come). Pages come from the
+// creator; this screen only adds the plugin's parts to them. The canvas runs the plugin's maths.
+
+import { ScrollView, Slider, LineEdit } from "std-widgets.slint";
+import { Palette, Type, Density } from "palette.slint";
+import { Icons } from "icons.slint";
+import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Segment, Panel, Caption, Toggle } from "widgets.slint";
+
+export struct StudioPageItem {
+    page: int,
+    thumb: image,
+    has-thumb: bool,
+    detail: string,
+}
+
+export struct StudioLayer {
+    // "wave", "picture" or "effect"
+    kind: string,
+    id: int,
+    title: string,
+    detail: string,
+    removable: bool,
+}
+
+// One setting in the inspector. kind: 0 number (slider), 1 switch, 2 choice, 3 colour swatch.
+export struct StudioField {
+    key: string,
+    label: string,
+    group: string,
+    first: bool,
+    kind: int,
+    value: float,
+    minimum: float,
+    maximum: float,
+    step: float,
+    unit: string,
+    options: [string],
+    swatch: color,
+}
+
+export struct StudioExample {
+    key: string,
+    name: string,
+    about: string,
+    thumb: image,
+}
+
+export global Studio {
+    in property <string> theme-title;
+    in property <bool> plugin-used;
+    in property <[StudioPageItem]> pages;
+    in property <int> page;
+    in property <[StudioLayer]> layers;
+    in property <int> layer: -1;
+    in property <int> effect-count;
+    in property <int> effect-limit: 4;
+    in property <[StudioField]> fields;
+    in property <string> inspector-title;
+    in property <string> inspector-note;
+    in property <[StudioExample]> examples;
+    // the canvas
+    in property <image> wave;
+    in property <image> picture;
+    in property <image> fx-behind-picture;
+    in property <image> fx-behind-icons;
+    in property <image> fx-front;
+    in property <bool> show-area;
+    in property <float> area-x;
+    in property <float> area-y;
+    in property <float> area-w;
+    in property <float> area-h;
+    in-out property <bool> playing: true;
+    callback open();
+    callback close();
+    callback select-page(int);
+    callback select-layer(int);
+    callback set-field(string, float);
+    callback add-example(string);
+    callback remove-layer(int);
+    callback change-picture();
+    callback restart();
+    callback move-area(float, float);
+}
+
+// A number: typed, or dragged on its slider. (Both stay in step with the value Rust holds,
+// also after the user has moved them, which ends their plain bindings.)
+component NumberRow inherits VerticalLayout {
+    in property <StudioField> f;
+    property <float> value: root.f.value;
+    changed value => {
+        slider.value = root.value;
+        num.text = round(root.value * 100) / 100;
+    }
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.f.label;
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        num := LineEdit {
+            width: 76px;
+            height: 28px;
+            font-size: Type.body-sm;
+            horizontal-alignment: right;
+            text: round(root.f.value * 100) / 100;
+            accepted(t) => { Studio.set-field(root.f.key, t.to-float()); }
+        }
+        Text {
+            text: root.f.unit;
+            width: 34px;
+            color: Palette.text-lo;
+            font-size: Type.label-md;
+            vertical-alignment: center;
+        }
+    }
+    slider := Slider {
+        minimum: root.f.minimum;
+        maximum: root.f.maximum;
+        step: root.f.step;
+        value: root.f.value;
+        changed(v) => { Studio.set-field(root.f.key, v); }
+    }
+}
+
+component FieldRow inherits VerticalLayout {
+    in property <StudioField> f;
+    spacing: 6px;
+    if root.f.first: VerticalLayout {
+        padding-top: 10px;
+        spacing: 2px;
+        Caption { text: root.f.group; }
+        Rectangle { height: 1px; background: Palette.outline.transparentize(50%); }
+    }
+    if root.f.kind == 0: NumberRow { f: root.f; }
+    if root.f.kind == 1: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.f.label;
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: root.f.value > 0.5;
+                toggled(on) => { Studio.set-field(root.f.key, on ? 1 : 0); }
+            }
+        }
+    }
+    if root.f.kind == 2: VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: root.f.label;
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+        }
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: Palette.inset;
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 2px;
+                for o[i] in root.f.options: Segment {
+                    text: o;
+                    selected: round(root.f.value) == i;
+                    horizontal-stretch: 1;
+                    clicked => { Studio.set-field(root.f.key, i); }
+                }
+            }
+        }
+    }
+    if root.f.kind == 3: HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: root.f.label;
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: 64px;
+            height: 26px;
+            border-radius: 6px;
+            background: root.f.swatch;
+            border-width: 1px;
+            border-color: Palette.outline;
+        }
+    }
+}
+
+component PageRow inherits Rectangle {
+    in property <StudioPageItem> item;
+    in property <bool> selected;
+    callback clicked();
+    height: 58px;
+    border-radius: 10px;
+    background: root.selected ? Palette.surface3 : touch.has-hover ? Palette.surface2 : transparent;
+    border-width: root.selected ? 1px : 0;
+    border-color: Palette.accent.transparentize(40%);
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 10px;
+        Rectangle {
+            width: 82px;
+            border-radius: 6px;
+            clip: true;
+            background: Palette.inset;
+            if root.item.has-thumb: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.thumb;
+                image-fit: cover;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: "Page " + root.item.page;
+                color: Palette.text-hi;
+                font-size: Type.body-md;
+                font-weight: 600;
+            }
+            Text {
+                text: root.item.detail;
+                color: Palette.text-lo;
+                font-size: Type.label-md;
+                overflow: elide;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component LayerRow inherits Rectangle {
+    in property <StudioLayer> item;
+    in property <bool> selected;
+    callback clicked();
+    height: 46px;
+    border-radius: 8px;
+    background: root.selected ? Palette.primary.transparentize(78%) : touch.has-hover ? Palette.surface2 : transparent;
+    border-width: root.selected ? 1px : 0;
+    border-color: Palette.accent.transparentize(40%);
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.item.kind == "wave" ? Icons.view-agenda : root.item.kind == "picture" ? Icons.wallpaper : Icons.auto-awesome;
+                size: 18px;
+                tint: root.item.kind == "effect" ? Palette.accent : Palette.text-mid;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.title;
+                color: root.item.kind == "effect" ? Palette.text-hi : Palette.text-mid;
+                font-size: Type.body-sm;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.detail;
+                color: Palette.text-lo;
+                font-size: Type.label-sm;
+                overflow: elide;
+            }
+        }
+        if root.item.removable: VerticalLayout {
+            alignment: center;
+            IconBtn {
+                icon: Icons.delete;
+                tooltip: "Remove from this page";
+                icon-size: 16px;
+                clicked => { Studio.remove-layer(root.item.id); }
+            }
+        }
+    }
+}
+
+component ExampleCard inherits Rectangle {
+    in property <StudioExample> item;
+    in property <bool> enabled;
+    width: 188px;
+    height: 84px;
+    border-radius: 10px;
+    background: touch.has-hover && root.enabled ? Palette.surface3 : Palette.surface2;
+    border-width: 1px;
+    border-color: touch.has-hover && root.enabled ? Palette.accent.transparentize(30%) : Palette.outline.transparentize(50%);
+    opacity: root.enabled ? 1 : 0.5;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        Rectangle {
+            width: 52px;
+            height: 52px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 8px;
+            background: #0b0d1a;
+            Image {
+                width: 40px;
+                height: 40px;
+                source: root.item.thumb;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.item.name;
+                color: Palette.text-hi;
+                font-size: Type.body-sm;
+                font-weight: 600;
+            }
+            Text {
+                text: root.item.about;
+                color: Palette.text-lo;
+                font-size: Type.label-sm;
+                wrap: word-wrap;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled { Studio.add-example(root.item.key); }
+        }
+    }
+}
+
+export component StudioPage inherits Rectangle {
+    VerticalLayout {
+        padding-left: 28px;
+        padding-right: 28px;
+        padding-bottom: 16px;
+        spacing: 14px;
+        // Header
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Home Screen Studio";
+                        color: Palette.text-mid;
+                        font-size: Type.body-sm;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        KeyChip { text: Studio.plugin-used ? "USES THE VTATHEME PLUGIN" : "PLUGIN NOT USED YET"; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text {
+                    text: Studio.theme-title != "" ? Studio.theme-title : "Untitled Theme";
+                    color: Palette.text-hi;
+                    font-size: Type.headline-xl;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: "Back to Creator";
+                    icon: Icons.palette;
+                    has-icon: true;
+                    hotkey: "Esc";
+                    kind: ButtonKind.secondary;
+                    clicked => { Studio.close(); }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            vertical-stretch: 1;
+            // Pages and layers
+            Panel {
+                width: Density.narrow ? 250px : 290px;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Caption { text: "HOME PAGES"; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        min-height: 120px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            for p[i] in Studio.pages: PageRow {
+                                item: p;
+                                selected: i == Studio.page;
+                                clicked => { Studio.select-page(i); }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Pages are set up on the creator's Home Pages tab.";
+                        color: Palette.text-lo;
+                        font-size: Type.label-md;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 6px; }
+                    HorizontalLayout {
+                        Caption { text: "LAYERS ON PAGE " + (Studio.page + 1); horizontal-stretch: 1; }
+                        Text {
+                            text: Studio.effect-count + "/" + Studio.effect-limit + " effects";
+                            color: Palette.text-lo;
+                            font-size: Type.label-md;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        vertical-stretch: 1;
+                        alignment: start;
+                        for l[i] in Studio.layers: LayerRow {
+                            item: l;
+                            selected: i == Studio.layer;
+                            clicked => { Studio.select-layer(i); }
+                        }
+                    }
+                }
+            }
+            // The canvas
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 12px;
+                Panel {
+                    vertical-stretch: 1;
+                    fit := Rectangle {
+                        x: 14px;
+                        y: 14px;
+                        width: parent.width - 28px;
+                        height: parent.height - 28px;
+                        property <length> cw: min(self.width, self.height * 960 / 544);
+                        property <float> k: self.cw / 960px;
+                        canvas := Rectangle {
+                            x: (parent.width - parent.cw) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.cw;
+                            height: parent.cw * 544 / 960;
+                            clip: true;
+                            background: black;
+                            border-radius: 6px;
+                            Image { width: parent.width; height: parent.height; source: Studio.wave; image-fit: fill; }
+                            Image { width: parent.width; height: parent.height; source: Studio.fx-behind-picture; image-fit: fill; }
+                            Image { width: parent.width; height: parent.height; source: Studio.picture; image-fit: cover; }
+                            Image { width: parent.width; height: parent.height; source: Studio.fx-behind-icons; image-fit: fill; }
+                            Image { width: parent.width; height: parent.height; source: Studio.fx-front; image-fit: fill; }
+                            // where the selected effect's particles start; drag to move it
+                            if Studio.show-area: area := Rectangle {
+                                x: Studio.area-x * fit.k * 1px;
+                                y: Studio.area-y * fit.k * 1px;
+                                width: max(Studio.area-w * fit.k * 1px, 6px);
+                                height: max(Studio.area-h * fit.k * 1px, 6px);
+                                border-width: 2px;
+                                border-color: Palette.accent;
+                                background: Palette.accent.transparentize(85%);
+                                drag := TouchArea {
+                                    mouse-cursor: move;
+                                    moved => {
+                                        Studio.move-area((self.mouse-x - self.pressed-x) / fit.k / 1px, (self.mouse-y - self.pressed-y) / fit.k / 1px);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Btn {
+                        text: Studio.playing ? "Pause" : "Play";
+                        icon: Studio.playing ? Icons.pause : Icons.play-arrow;
+                        has-icon: true;
+                        compact: true;
+                        kind: ButtonKind.secondary;
+                        clicked => { Studio.playing = !Studio.playing; }
+                    }
+                    Btn {
+                        text: "Page comes into view";
+                        icon: Icons.refresh;
+                        has-icon: true;
+                        compact: true;
+                        kind: ButtonKind.ghost;
+                        clicked => { Studio.restart(); }
+                    }
+                    Text {
+                        text: Studio.show-area ? "Drag the box to move where the particles start." : "The preview runs the plugin's own maths, like the Vita.";
+                        color: Palette.text-lo;
+                        font-size: Type.body-sm;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+                // Examples to start from
+                Panel {
+                    height: 140px;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            Caption { text: "ADD AN EFFECT TO PAGE " + (Studio.page + 1) + " · START FROM AN EXAMPLE"; horizontal-stretch: 1; }
+                        }
+                        ScrollView {
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                for ex in Studio.examples: ExampleCard {
+                                    item: ex;
+                                    enabled: Studio.effect-count < Studio.effect-limit;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Inspector
+            Panel {
+                width: Density.narrow ? 300px : 340px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 6px;
+                    Text {
+                        text: Studio.inspector-title;
+                        color: Palette.text-hi;
+                        font-size: Type.headline-md;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    if Studio.inspector-note != "": Text {
+                        text: Studio.inspector-note;
+                        color: Palette.text-mid;
+                        font-size: Type.body-sm;
+                        wrap: word-wrap;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding-right: 12px;
+                            padding-bottom: 12px;
+                            spacing: 8px;
+                            alignment: start;
+                            for f in Studio.fields: FieldRow { f: f; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

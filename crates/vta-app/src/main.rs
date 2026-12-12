@@ -24,6 +24,8 @@ mod tasks;
 mod updater_view;
 mod wave;
 mod sim_art;
+mod fx_render;
+mod studio_view;
 
 use library_view::{LibraryState, SharedLibrary};
 use slint::winit_030::winit::window::ResizeDirection;
@@ -376,6 +378,11 @@ fn dev_preselect(app: &App) {
     if let Some(t) = std::env::var("VTA_DEV_CTAB").ok().and_then(|v| v.parse().ok()) {
         app.window.global::<Creator>().set_tab(t);
     }
+    // (VTA_DEV_STUDIO=<page>: the Home Screen Studio on that page, after VTA_DEV_EDIT)
+    if let Some(p) = std::env::var("VTA_DEV_STUDIO").ok().and_then(|v| v.parse::<i32>().ok()) {
+        app.window.global::<Studio>().invoke_open();
+        app.window.global::<Studio>().invoke_select_page(p.max(1) - 1);
+    }
     if std::env::var("VTA_DEV_ICONGEN").is_ok() {
         app.window.global::<Creator>().invoke_open_icon_generator();
     }
@@ -496,6 +503,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 submit_view::wire(&app.window, &app.library, &app.settings);
                 DATA_DIRS.with(|d| *d.borrow_mut() = Some(app.dirs.clone()));
                 icongen_view::wire(&app.window);
+                studio_view::wire(&app.window);
                 ai_storage_view::wire(&app.window, &app.dirs);
                 // Saves/imports a previous run didn't finish, before listing.
                 tasks::recover_library(&app.library.borrow().root.clone());
