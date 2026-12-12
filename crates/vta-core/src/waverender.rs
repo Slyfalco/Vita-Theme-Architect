@@ -1,0 +1,668 @@
+//! The plugin's own drawn waves (`<WaveRender>` in an `<Effect>`): read from and written to
+//! theme.xml like the plugin reads them (vtatheme `xml.c` parse_wavefx / parse_wlayer), and drawn
+//! by the plugin's very own code (native/waverender, compiled in), so the preview is the Vita's.
+
+use crate::effects::fmt_num;
+use crate::theme::XmlNode;
+
+pub const LAYERS: usize = 4;
+const MUSIC_BARS: usize = 16;
+
+/// Layer styles (`WR_*`), in the plugin's order, with their theme.xml names.
+pub const STYLES: [&str; 7] = ["ribbon", "line", "fill", "fillUp", "dots", "bars", "sheet"];
+/// Curve shapes (`WS_*`).
+pub const SHAPES: [&str; 8] = ["sine", "saw", "square", "triangle", "noise", "flat", "spectrum", "spectrumMid"];
+/// Music bands (`MB_*`): level bass mid treble beat, then bar0..bar15.
+pub const BANDS: [&str; 5] = ["level", "bass", "mid", "treble", "beat"];
+
+/// The plugin's `vta_wlayer`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Layer {
+    pub style: u8,
+    pub shape: u8,
+    pub mirror: u8,
+    pub count: u8,
+    pub strands: u8,
+    pub strand_k: f32,
+    pub twist: f32,
+    pub tilt: f32,
+    pub rise: f32,
+    pub color2: [f32; 3],
+    pub edge2: [f32; 3],
+    pub cycle: f32,
+    pub col_band: u8,
+    pub rip_band: u8,
+    pub has2: u8,
+    pub along: u8,
+    pub color_end: [f32; 3],
+    pub edge_end: [f32; 3],
+    pub col_music: f32,
+    pub ripple: f32,
+    pub spd_band: u8,
+    pub spd_music: f32,
+    pub color: [f32; 3],
+    pub edge: [f32; 3],
+    pub alpha: f32,
+    pub glow: f32,
+    pub height: f32,
+    pub thick: f32,
+    pub speed: f32,
+    pub freq: f32,
+    pub phase: f32,
+    pub y: f32,
+    pub amp_band: i32,
+    pub amp_music: f32,
+    pub glow_band: i32,
+    pub glow_music: f32,
+}
+
+/// The plugin's `vta_wavefx`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WaveFx {
+    pub on: i32,
+    /// x y w h on the 960x544 screen.
+    pub area: [f32; 4],
+    /// The picture's size: half the area (widths a multiple of 16).
+    pub pw: i32,
+    pub ph: i32,
+    pub layers: i32,
+    /// `blend="add"`.
+    pub add: i32,
+    pub layer: [Layer; LAYERS],
+}
+
+/// The plugin's `vta_skyfx`: a gradient behind the wave.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Sky {
+    pub on: i32,
+    pub top: [f32; 3],
+    pub horizon: [f32; 3],
+    pub bottom: [f32; 3],
+    pub at: f32,
+    pub band: i32,
+    pub amt: f32,
+}
+
+extern "C" {
+    fn vta_app_wr_layout(o: *mut i32);
+    fn vta_app_wr_new(g: *const WaveFx, fps: f32) -> *mut std::ffi::c_void;
+    fn vta_app_wr_set(v: *mut std::ffi::c_void, g: *const WaveFx);
+    fn vta_app_wr_music(playing: i32, level: f32, bass: f32, mid: f32, treble: f32, beat: f32, bars: *const f32);
+    fn vta_app_wr_frame(v: *mut std::ffi::c_void, f: i32, rgba: *mut u8);
+    fn vta_app_wr_free(v: *mut std::ffi::c_void);
+}
+
+/// Whether these Rust structs match the compiled C ones.
+pub fn layout_matches() -> bool {
+    let mut o = [0i32; 7];
+    unsafe { vta_app_wr_layout(o.as_mut_ptr()) };
+    let l = Layer::default();
+    let base = &l as *const Layer as usize;
+    o == [
+        std::mem::size_of::<Layer>() as i32,
+        (&l.color as *const _ as usize - base) as i32,
+        (&l.glow_music as *const _ as usize - base) as i32,
+        std::mem::size_of::<WaveFx>() as i32,
+        std::mem::offset_of!(WaveFx, layer) as i32,
+        std::mem::size_of::<Sky>() as i32,
+        (&l.spd_music as *const _ as usize - base) as i32,
+    ]
+}
+
+// ------------------------------------------------------------------ reading (xml.c)
+
+fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+fn floats(s: &str) -> Vec<f32> {
+    s.split_whitespace().map_while(|w| w.parse::<f32>().ok()).filter(|v| v.is_finite()).collect()
+}
+
+fn float_attr(a: &[(String, String)], name: &str, v: &mut f32, lo: f32, hi: f32) {
+    if let Some(&x) = attr(a, name).map(floats).as_ref().and_then(|f| f.first()) {
+        if x >= lo && x <= hi {
+            *v = x;
+        }
+    }
+}
+
+fn rgb_attr(a: &[(String, String)], name: &str, rgb: &mut [f32; 3]) {
+    if let Some(v) = attr(a, name).map(floats) {
+        if v.len() >= 3 {
+            for i in 0..3 {
+                rgb[i] = v[i].clamp(0.0, 1.0);
+            }
+        }
+    }
+}
+
+/// "band n" (music): the band (MB_* + 1, 0 if unknown) and its amount.
+fn band_attr(a: &[(String, String)], name: &str) -> Option<(i32, f32)> {
+    let s = attr(a, name)?.trim();
+    let (w, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+    let band = match BANDS.iter().position(|b| *b == w) {
+        Some(i) => i as i32,
+        None => {
+            let k: usize = w.strip_prefix("bar").filter(|d| (1..=2).contains(&d.len()))?.parse().ok()?;
+            if k >= MUSIC_BARS {
+                return None;
+            }
+            5 + k as i32
+        }
+    };
+    let m = floats(rest).first().copied().unwrap_or(0.0).clamp(-1.0, 10.0);
+    Some((band + 1, m))
+}
+
+/// `parse_wlayer`: one layer's settings (what the element doesn't set stays).
+fn read_layer(a: &[(String, String)], l: &mut Layer) {
+    if let Some(i) = attr(a, "style").and_then(|s| STYLES.iter().position(|w| *w == s.trim())) {
+        l.style = i as u8;
+    }
+    if let Some(i) = attr(a, "shape").and_then(|s| SHAPES.iter().position(|w| *w == s.trim())) {
+        l.shape = i as u8;
+    }
+    let mut f = l.mirror as f32;
+    float_attr(a, "mirror", &mut f, 0.0, 1.0);
+    l.mirror = (f >= 0.5) as u8;
+    let mut f = l.count as f32;
+    float_attr(a, "count", &mut f, 2.0, 64.0);
+    l.count = f as u8;
+    float_attr(a, "tilt", &mut l.tilt, -1.0, 1.0);
+    float_attr(a, "twist", &mut l.twist, 0.0, 8.0);
+    let mut f = l.strands as f32;
+    float_attr(a, "strands", &mut f, 0.0, 32.0);
+    l.strands = f as u8;
+    float_attr(a, "rise", &mut l.rise, -1.0, 1.0);
+    float_attr(a, "colorCycle", &mut l.cycle, 0.0, 600.0);
+    rgb_attr(a, "color", &mut l.color);
+    rgb_attr(a, "edge", &mut l.edge);
+    if attr(a, "color2").is_some() || attr(a, "edge2").is_some() {
+        if l.has2 == 0 {
+            l.color2 = l.color;
+            l.edge2 = l.edge;
+        }
+        l.has2 = 1;
+    }
+    rgb_attr(a, "color2", &mut l.color2);
+    if attr(a, "colorEnd").is_some() || attr(a, "edgeEnd").is_some() {
+        if l.along == 0 {
+            l.color_end = l.color;
+            l.edge_end = l.edge;
+        }
+        l.along = 1;
+    }
+    rgb_attr(a, "colorEnd", &mut l.color_end);
+    rgb_attr(a, "edgeEnd", &mut l.edge_end);
+    rgb_attr(a, "edge2", &mut l.edge2);
+    float_attr(a, "alpha", &mut l.alpha, 0.0, 1.0);
+    float_attr(a, "glow", &mut l.glow, 0.0, 1.0);
+    float_attr(a, "height", &mut l.height, 0.0, 0.5);
+    float_attr(a, "thickness", &mut l.thick, 0.01, 0.5);
+    float_attr(a, "speed", &mut l.speed, -10.0, 10.0);
+    float_attr(a, "waves", &mut l.freq, 0.1, 8.0);
+    float_attr(a, "phase", &mut l.phase, -100.0, 100.0);
+    float_attr(a, "y", &mut l.y, 0.0, 1.0);
+    if let Some((b, m)) = band_attr(a, "music") {
+        (l.amp_band, l.amp_music) = (b, m);
+    }
+    if let Some((b, m)) = band_attr(a, "glowMusic") {
+        (l.glow_band, l.glow_music) = (b, m);
+    }
+    if let Some((b, m)) = band_attr(a, "colorMusic") {
+        (l.col_band, l.col_music) = (b as u8, m);
+    }
+    if let Some((b, m)) = band_attr(a, "ripple") {
+        (l.rip_band, l.ripple) = (b as u8, m);
+    }
+    if let Some((b, m)) = band_attr(a, "speedMusic") {
+        (l.spd_band, l.spd_music) = (b as u8, m);
+    }
+}
+
+/// A layer's settings before the WaveRender's own attributes (the plugin's defaults).
+pub fn default_layer() -> Layer {
+    Layer {
+        style: 0,
+        color: [0.30, 0.50, 1.00],
+        edge: [0.85, 0.92, 1.00],
+        alpha: 0.30,
+        glow: 0.90,
+        height: 0.22,
+        thick: 0.10,
+        speed: 1.0,
+        freq: 1.0,
+        y: 0.5,
+        count: 24,
+        twist: 1.0,
+        strand_k: 1.0,
+        ..Layer::default()
+    }
+}
+
+fn layer_elements(children: &[XmlNode]) -> impl Iterator<Item = &[(String, String)]> {
+    children.iter().filter_map(|c| match c {
+        XmlNode::Element { name, attrs, .. } if name == "Layer" => Some(attrs.as_slice()),
+        _ => None,
+    })
+}
+
+/// `parse_wavefx`: a `<WaveRender>` element.
+pub fn read(wr: &XmlNode) -> Option<WaveFx> {
+    let XmlNode::Element { name, attrs: a, children, .. } = wr else { return None };
+    if name != "WaveRender" {
+        return None;
+    }
+    let mut g = WaveFx { on: 1, area: [0.0, 150.0, 960.0, 320.0], ..WaveFx::default() };
+    if let Some(v) = attr(a, "area").map(floats) {
+        if v.len() >= 4 && v[2] >= 64.0 && v[3] >= 32.0 && v[2] <= 960.0 && v[3] <= 544.0 {
+            g.area = [v[0], v[1], v[2], v[3]];
+        }
+    }
+    g.pw = (((g.area[2] / 2.0) as i32 + 15) & !15).min(480);
+    g.ph = ((g.area[3] / 2.0) as i32).clamp(16, 272);
+    let mut d = default_layer();
+    read_layer(a, &mut d);
+    g.add = (attr(a, "blend").map(str::trim) == Some("add")) as i32;
+    for la in layer_elements(children).take(LAYERS) {
+        let l = &mut g.layer[g.layers as usize];
+        *l = d;
+        l.phase += 1.7 * g.layers as f32;
+        read_layer(la, l);
+        g.layers += 1;
+    }
+    if g.layers == 0 {
+        let mut n = 3.0;
+        float_attr(a, "layers", &mut n, 1.0, LAYERS as f32);
+        g.layers = n as i32;
+        for i in 0..g.layers as usize {
+            let l = &mut g.layer[i];
+            *l = d;
+            // copies differ a little: shape, speed and fade (the back ones fainter)
+            l.phase += 1.7 * i as f32;
+            l.freq *= 1.0 + 0.3 * i as f32;
+            l.speed *= 1.0 + 0.2 * i as f32;
+            let fade = 1.0 - 0.22 * (g.layers as usize - 1 - i) as f32;
+            l.alpha *= fade;
+            l.glow *= fade;
+        }
+    }
+    Some(g)
+}
+
+/// The `<Sky>` inside a WaveRender, and its area (the whole screen unless set).
+pub fn read_sky(wr: &XmlNode) -> Option<(Sky, [f32; 4])> {
+    let XmlNode::Element { children, .. } = wr else { return None };
+    let XmlNode::Element { attrs: a, .. } =
+        children.iter().find(|c| matches!(c, XmlNode::Element { name, .. } if name == "Sky"))?
+    else {
+        return None;
+    };
+    let mut y = Sky {
+        on: 1,
+        top: [0.02, 0.03, 0.12],
+        horizon: [0.10, 0.18, 0.45],
+        bottom: [0.03, 0.05, 0.18],
+        at: 0.6,
+        ..Sky::default()
+    };
+    rgb_attr(a, "top", &mut y.top);
+    rgb_attr(a, "horizon", &mut y.horizon);
+    rgb_attr(a, "bottom", &mut y.bottom);
+    float_attr(a, "at", &mut y.at, 0.01, 0.99);
+    if let Some((b, m)) = band_attr(a, "music") {
+        (y.band, y.amt) = (b, m);
+    }
+    let mut area = [0.0, 0.0, 960.0, 544.0];
+    if let Some(v) = attr(a, "area").map(floats) {
+        for (i, x) in v.into_iter().take(4).enumerate() {
+            area[i] = x;
+        }
+    }
+    Some((y, area))
+}
+
+/// The sky's colour at `f` (0 top .. 1 bottom), as fx.c's sky_fill.
+pub fn sky_at(y: &Sky, f: f32) -> [f32; 3] {
+    let mut c = [0.0; 3];
+    for n in 0..3 {
+        let v = if f < y.at {
+            y.top[n] + (y.horizon[n] - y.top[n]) * (f / y.at)
+        } else {
+            y.horizon[n] + (y.bottom[n] - y.horizon[n]) * ((f - y.at) / (1.0 - y.at))
+        };
+        c[n] = v.clamp(0.0, 1.0);
+    }
+    c
+}
+
+// ------------------------------------------------------------------ writing
+
+fn set(attrs: &mut Vec<(String, String)>, name: &str, value: Option<String>) {
+    let at = attrs.iter().position(|(k, _)| k == name);
+    match (at, value) {
+        (Some(i), Some(v)) => attrs[i].1 = v,
+        (None, Some(v)) => attrs.push((name.to_string(), v)),
+        (Some(i), None) => {
+            attrs.remove(i);
+        }
+        (None, None) => {}
+    }
+}
+
+fn rgb_text(c: [f32; 3]) -> String {
+    c.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(" ")
+}
+
+/// Gives the WaveRender explicit `<Layer>`s (one per layer it shows), so each can be changed on
+/// its own; what each shows stays the same.
+fn materialize_layers(wr: &mut XmlNode) {
+    let Some(g) = read(wr) else { return };
+    let XmlNode::Element { attrs, children, .. } = wr else { return };
+    if layer_elements(children).next().is_some() {
+        return;
+    }
+    // the WaveRender's own attributes stay the defaults; each copy's differences go on its Layer
+    let mut d = default_layer();
+    read_layer(attrs, &mut d);
+    set(attrs, "layers", None);
+    for i in 0..g.layers as usize {
+        let l = &g.layer[i];
+        let mut la: Vec<(String, String)> = Vec::new();
+        let base_phase = d.phase + 1.7 * i as f32;
+        if (l.phase - base_phase).abs() > 1e-4 {
+            la.push(("phase".into(), fmt_num(l.phase - 1.7 * i as f32)));
+        }
+        for (name, v, dv) in [
+            ("waves", l.freq, d.freq),
+            ("speed", l.speed, d.speed),
+            ("alpha", l.alpha, d.alpha),
+            ("glow", l.glow, d.glow),
+        ] {
+            if (v - dv).abs() > 1e-4 {
+                la.push((name.into(), fmt_num(v)));
+            }
+        }
+        children.push(XmlNode::Element { name: "Layer".into(), attrs: la, text: String::new(), children: Vec::new() });
+    }
+}
+
+/// One setting of the WaveRender as the designer changes it.
+pub enum Edit<'a> {
+    Area([f32; 4]),
+    Add(bool),
+    /// A layer's attribute (its theme.xml name) and text.
+    Layer(usize, &'a str, String),
+    Sky(&'a str, String),
+    AddLayer,
+    RemoveLayer(usize),
+}
+
+/// Changes a `<WaveRender>` element; everything else in it (music, comments) stays.
+pub fn edit(wr: &mut XmlNode, e: Edit) {
+    match e {
+        Edit::Area(a) => {
+            if let XmlNode::Element { attrs, .. } = wr {
+                set(attrs, "area", Some(a.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(" ")));
+            }
+        }
+        Edit::Add(on) => {
+            if let XmlNode::Element { attrs, .. } = wr {
+                set(attrs, "blend", on.then(|| "add".into()));
+            }
+        }
+        Edit::Layer(i, name, value) => {
+            materialize_layers(wr);
+            let XmlNode::Element { children, .. } = wr else { return };
+            if let Some(XmlNode::Element { attrs, .. }) =
+                children.iter_mut().filter(|c| matches!(c, XmlNode::Element { name, .. } if name == "Layer")).nth(i)
+            {
+                set(attrs, name, Some(value));
+            }
+        }
+        Edit::Sky(name, value) => {
+            let XmlNode::Element { children, .. } = wr else { return };
+            let i = match children.iter().position(|c| matches!(c, XmlNode::Element { name, .. } if name == "Sky")) {
+                Some(i) => i,
+                None => {
+                    children.insert(0, XmlNode::Element { name: "Sky".into(), attrs: Vec::new(), text: String::new(), children: Vec::new() });
+                    0
+                }
+            };
+            if let XmlNode::Element { attrs, .. } = &mut children[i] {
+                set(attrs, name, Some(value));
+            }
+        }
+        Edit::AddLayer => {
+            materialize_layers(wr);
+            let Some(g) = read(wr) else { return };
+            if g.layers as usize >= LAYERS {
+                return;
+            }
+            let XmlNode::Element { children, .. } = wr else { return };
+            children.push(XmlNode::Element {
+                name: "Layer".into(),
+                attrs: vec![("y".into(), fmt_num(0.4 + 0.1 * g.layers as f32)), ("alpha".into(), "0.2".into())],
+                text: String::new(),
+                children: Vec::new(),
+            });
+        }
+        Edit::RemoveLayer(i) => {
+            materialize_layers(wr);
+            let XmlNode::Element { children, .. } = wr else { return };
+            if layer_elements(children).count() <= 1 {
+                return;
+            }
+            let mut k = 0;
+            children.retain(|c| {
+                let layer = matches!(c, XmlNode::Element { name, .. } if name == "Layer");
+                let keep = !(layer && k == i);
+                k += layer as usize;
+                keep
+            });
+        }
+    }
+}
+
+/// Text for a colour setting.
+pub fn color_text(c: [f32; 3]) -> String {
+    rgb_text(c)
+}
+
+// ------------------------------------------------------------------ presets
+
+/// A wave to start from: its `<WaveRender>` as written in theme.xml.
+pub struct Preset {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+    pub xml: &'static str,
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        key: "ps3",
+        name: "PS3 style",
+        about: "Soft white see-through sheets on a deep red sky.",
+        xml: r#"<WaveRender area="0 120 960 330" blend="add" style="sheet" color="0.75 0.85 1" edge="1 1 1" alpha="0.35" glow="0.5" speedMusic="level 0.5"><Sky top="0.30 0.02 0.08" horizon="0.62 0.12 0.22" bottom="0.25 0.02 0.07" at="0.5"/><Layer thickness="0.22" height="0.16" twist="1.2" speed="0.5" waves="0.7"/><Layer thickness="0.16" height="0.16" twist="1.6" speed="0.6" waves="0.9" phase="2.1" y="0.52"/><Layer thickness="0.07" height="0.16" twist="0.8" speed="0.7" waves="1.1" phase="4" alpha="0.2" glow="0.7" strands="6"/></WaveRender>"#,
+    },
+    Preset {
+        key: "psp",
+        name: "PSP style",
+        about: "A broad sheet with fine light strands, on blue.",
+        xml: r#"<WaveRender area="0 120 960 330" blend="add" style="sheet" color="0.8 0.9 1" edge="1 1 1" glow="0.6"><Sky top="0.05 0.10 0.30" horizon="0.18 0.32 0.65" bottom="0.05 0.10 0.28" at="0.5"/><Layer thickness="0.25" height="0.12" twist="1" speed="0.4" waves="0.6" alpha="0.3" strands="10"/><Layer thickness="0.18" height="0.12" twist="1.4" speed="0.55" waves="0.8" phase="2.5" alpha="0.25"/></WaveRender>"#,
+    },
+    Preset {
+        key: "vita",
+        name: "Modern Vita style",
+        about: "A blue sheet and two glowing lines that swing with the bass.",
+        xml: r#"<WaveRender area="0 120 960 330" blend="add" color="0.35 0.55 1" edge="0.9 0.95 1" tilt="0.4" music="bass 0.4"><Sky top="0.01 0.02 0.08" horizon="0.05 0.10 0.25" bottom="0.01 0.02 0.07" at="0.55"/><Layer style="sheet" thickness="0.2" height="0.18" twist="1.3" alpha="0.3" glow="0.55"/><Layer style="line" thickness="0.03" glow="0.7" height="0.2" phase="1.2"/><Layer style="line" thickness="0.02" glow="0.5" height="0.22" phase="2.6" waves="1.3"/></WaveRender>"#,
+    },
+    Preset {
+        key: "ribbons",
+        name: "Glow ribbons",
+        about: "Three glowing ribbons that shift colour and pulse with the beat.",
+        xml: r#"<WaveRender area="0 150 960 320" layers="3" music="bass 0.5" glowMusic="beat 0.35" speedMusic="level 0.8" tilt="0.6" rise="-0.15" ripple="beat 0.2" colorEnd="0.8 0.15 0.5" edgeEnd="1 0.75 0.9" color2="0.75 0.3 0.9" colorCycle="12"><Sky top="0.02 0.02 0.10" horizon="0.35 0.12 0.40" bottom="0.04 0.03 0.14" at="0.62" music="bass 0.25"/></WaveRender>"#,
+    },
+    Preset {
+        key: "spectrum",
+        name: "Spectrum",
+        about: "The music's spectrum as a filled wave and a mirrored line.",
+        xml: r#"<WaveRender area="0 100 960 360"><Layer style="fill" shape="spectrum" y="0.9" height="0.35" color="0.2 0.1 0.5" edge="0.6 0.8 1" alpha="0.5"/><Layer style="line" shape="spectrumMid" mirror="1" y="0.45" height="0.2" thickness="0.03" edge="1 0.6 0.9"/></WaveRender>"#,
+    },
+    Preset {
+        key: "bars",
+        name: "Equaliser bars",
+        about: "Mirrored bars that jump with the music and change colour.",
+        xml: r#"<WaveRender area="0 120 960 320"><Sky top="0.04 0.02 0.08" horizon="0.25 0.08 0.25" bottom="0.04 0.02 0.08" at="0.5" music="bass 0.2"/><Layer style="bars" count="32" mirror="1" thickness="0.03" height="0.3" music="bass 0.6" color="0.3 0.5 1" edge="0.85 0.92 1" color2="0.9 0.2 0.5" edge2="1 0.8 0.6" colorCycle="4" colorMusic="beat 0.5"/></WaveRender>"#,
+    },
+    Preset {
+        key: "fireflies",
+        name: "Noise ribbon and fireflies",
+        about: "A wandering green ribbon with glowing dots.",
+        xml: r#"<WaveRender area="0 150 960 320"><Sky top="0.01 0.04 0.05" horizon="0.05 0.22 0.20" bottom="0.01 0.04 0.05" at="0.55"/><Layer shape="noise" alpha="0.25" color="0.1 0.5 0.4" edge="0.5 1 0.8" colorEnd="0.6 0.25 0.05" edgeEnd="1 0.85 0.4" music="mid 0.6"/><Layer style="dots" count="20" thickness="0.035" y="0.45" phase="1" edge="0.3 1 0.6" edgeEnd="1 0.4 0.3" glowMusic="treble 0.8"/></WaveRender>"#,
+    },
+    Preset {
+        key: "shapes",
+        name: "Shape lines",
+        about: "Saw, square and triangle lines, one above the other.",
+        xml: r#"<WaveRender area="0 120 960 330"><Layer style="line" shape="saw" y="0.25"/><Layer style="line" shape="square" y="0.5"/><Layer style="line" shape="triangle" y="0.75"/></WaveRender>"#,
+    },
+];
+
+impl Preset {
+    /// The preset as an `<Effect>` (its id is set when it's added).
+    pub fn effect(&self) -> XmlNode {
+        let doc = roxmltree::Document::parse(self.xml).expect("presets are valid XML");
+        XmlNode::Element {
+            name: "Effect".into(),
+            attrs: vec![("id".into(), "1".into())],
+            text: String::new(),
+            children: vec![crate::theme::node_from_xml(doc.root_element())],
+        }
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
+/// A WaveRender running in the preview, drawn by the plugin's own code.
+pub struct WaveSim {
+    ptr: *mut std::ffi::c_void,
+    g: WaveFx,
+    frame: i32,
+    carry: f32,
+}
+
+pub const FPS: f32 = 30.0;
+
+impl WaveSim {
+    pub fn new(g: &WaveFx) -> Option<WaveSim> {
+        let ptr = unsafe { vta_app_wr_new(g, FPS) };
+        (!ptr.is_null()).then_some(WaveSim { ptr, g: *g, frame: 0, carry: 0.0 })
+    }
+
+    pub fn fx(&self) -> &WaveFx {
+        &self.g
+    }
+
+    /// New settings: the wave carries on (a new picture size starts it again).
+    pub fn set(&mut self, g: &WaveFx) {
+        if (g.pw, g.ph) != (self.g.pw, self.g.ph) {
+            if let Some(n) = WaveSim::new(g) {
+                let f = self.frame;
+                *self = n;
+                self.frame = f;
+            }
+            return;
+        }
+        self.g = *g;
+        unsafe { vta_app_wr_set(self.ptr, g) };
+    }
+
+    /// Moves the clock on by `dt` seconds (frames at the plugin's 30 fps).
+    pub fn step(&mut self, dt: f32) {
+        self.carry += dt * FPS;
+        let n = self.carry.floor();
+        self.carry -= n;
+        self.frame = self.frame.wrapping_add(n as i32) % 108_000;
+    }
+
+    /// The current frame: straight RGBA, pw x ph (stretched over the area to show).
+    pub fn draw(&mut self) -> (u32, u32, Vec<u8>) {
+        let (w, h) = (self.g.pw as u32, self.g.ph as u32);
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        unsafe { vta_app_wr_frame(self.ptr, self.frame, out.as_mut_ptr()) };
+        (w, h, out)
+    }
+}
+
+impl Drop for WaveSim {
+    fn drop(&mut self) {
+        unsafe { vta_app_wr_free(self.ptr) };
+    }
+}
+
+/// The music the previews play along to: quiet, or a made-up tune (like the plugin's test
+/// harness), so music settings can be seen without a song.
+pub fn set_music(t: Option<f32>) {
+    match t {
+        None => unsafe { vta_app_wr_music(0, 0.0, 0.0, 0.0, 0.0, 0.0, std::ptr::null()) },
+        Some(t) => {
+            let mut bars = [0f32; MUSIC_BARS];
+            for (i, b) in bars.iter_mut().enumerate() {
+                *b = (0.75 - 0.035 * i as f32 + 0.2 * (t * 3.0 + i as f32 * 0.7).sin()).max(0.0);
+            }
+            let bass = 0.5 + 0.4 * (t * 4.0).sin();
+            let beat = (1.0 - (t * 2.0).fract() * 4.0).max(0.0);
+            let mid = 0.45 + 0.3 * (t * 2.3 + 1.0).sin();
+            let treble = 0.4 + 0.3 * (t * 5.1).sin();
+            unsafe { vta_app_wr_music(1, 0.5, bass, mid, treble, beat, bars.as_ptr()) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structs_match_the_plugin() {
+        assert!(layout_matches());
+    }
+
+    #[test]
+    fn presets_read_and_draw() {
+        for p in PRESETS {
+            let e = p.effect();
+            let XmlNode::Element { children, .. } = &e else { panic!() };
+            let g = read(&children[0]).unwrap_or_else(|| panic!("{}", p.key));
+            assert!(g.layers >= 1, "{}", p.key);
+            let mut s = WaveSim::new(&g).unwrap();
+            s.step(2.0);
+            let (w, h, px) = s.draw();
+            assert_eq!(px.len(), (w * h * 4) as usize);
+            assert!(px.chunks(4).any(|p| p[3] > 0), "{} draws nothing", p.key);
+        }
+    }
+
+    #[test]
+    fn copies_become_layers_without_changing_the_look() {
+        let p = &PRESETS[3]; // layers="3", no <Layer>s
+        let XmlNode::Element { children, .. } = p.effect() else { panic!() };
+        let mut wr = children[0].clone();
+        let before = read(&wr).unwrap();
+        materialize_layers(&mut wr);
+        let after = read(&wr).unwrap();
+        assert_eq!(before.layers, after.layers);
+        for i in 0..before.layers as usize {
+            let (a, b) = (before.layer[i], after.layer[i]);
+            for (x, y) in [(a.phase, b.phase), (a.freq, b.freq), (a.speed, b.speed), (a.alpha, b.alpha), (a.glow, b.glow)] {
+                assert!((x - y).abs() < 1e-3, "layer {i}: {x} vs {y}");
+            }
+        }
+    }
+}

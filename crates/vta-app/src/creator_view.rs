@@ -929,26 +929,36 @@ pub(crate) fn plugin_file(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Page `page`'s particle effects, with their pictures, as the previews draw them.
-pub(crate) fn page_emitters(page: u32) -> Vec<(vta_core::effects::Emitter, PathBuf)> {
+/// Page `page`'s effects as the previews show them (`hidden`: effect ids left out).
+pub(crate) fn page_effects_preview(page: u32, hidden: &BTreeSet<i32>) -> Vec<crate::fx_render::StageFx> {
+    use crate::fx_render::StageFx;
     plugin(|p| {
         vta_core::effects::page_effects(p, page)
             .into_iter()
-            .filter_map(|id| vta_core::effects::effect(p, id).and_then(vta_core::effects::Emitter::read))
-            .filter_map(|e| plugin_file(&e.image).map(|f| (e, f)))
+            .filter(|id| !hidden.contains(id))
+            .filter_map(|id| {
+                let node = vta_core::effects::effect(p, id)?;
+                if let Some(e) = vta_core::effects::Emitter::read(node) {
+                    return plugin_file(&e.image).map(|f| StageFx::Particles(e, f));
+                }
+                let wr = vta_core::effects::child_element(node, "WaveRender")?;
+                let fx = vta_core::waverender::read(wr)?;
+                Some(StageFx::Wave { id, fx, sky: vta_core::waverender::read_sky(wr) })
+            })
             .collect()
     })
 }
 
-/// The simulator's effects for this frame (pages are 0-based there).
-fn sim_effects(c: &Creator, dt: f32) {
+/// The simulator's effects for this frame (pages are 0-based there). True when they hide the
+/// page's stock wave.
+fn sim_effects(c: &Creator, dt: f32) -> bool {
     let page = c.get_sim_page().max(0);
     let gen = plugin_gen();
     SIM_FX.with(|s| {
         let mut s = s.borrow_mut();
         let (stage, at_page, at_gen) = &mut *s;
         if *at_page != page || *at_gen != gen {
-            stage.set(page_emitters(page as u32 + 1), *at_page != page);
+            stage.set(page_effects_preview(page as u32 + 1, &BTreeSet::new()), *at_page != page);
             *at_page = page;
             *at_gen = gen;
         }
@@ -956,7 +966,7 @@ fn sim_effects(c: &Creator, dt: f32) {
             if c.get_sim_fx_on() {
                 c.set_sim_fx_on(false);
             }
-            return;
+            return false;
         }
         stage.step(dt);
         let f = stage.render();
@@ -964,7 +974,8 @@ fn sim_effects(c: &Creator, dt: f32) {
         c.set_sim_fx_behind_icons(f.behind_icons);
         c.set_sim_fx_front(f.front);
         c.set_sim_fx_on(true);
-    });
+        f.hides_wave
+    })
 }
 
 pub(crate) fn mark_dirty(app: &AppWindow) {
@@ -1472,8 +1483,13 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
             let k = fade.min(1.0);
             (f.0, f.1, k * k * (3.0 - 2.0 * k))
         });
-        c.set_sim_wave(crate::wave::frame(from, to, fade, started.elapsed().as_secs_f32()));
-        sim_effects(&c, 0.033);
+        // (a drawn wave or a backdrop takes the stock wave's place: it's off, as on the Vita)
+        let wave = if sim_effects(&c, 0.033) {
+            Image::default()
+        } else {
+            crate::wave::frame(from, to, fade, started.elapsed().as_secs_f32())
+        };
+        c.set_sim_wave(wave);
     });
     WAVE_TIMER.with(|slot| *slot.borrow_mut() = Some(wave_timer));
 

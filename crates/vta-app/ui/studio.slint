@@ -5,7 +5,8 @@
 import { ScrollView, Slider, LineEdit } from "std-widgets.slint";
 import { Palette, Type, Density } from "palette.slint";
 import { Icons } from "icons.slint";
-import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Segment, Panel, Caption, Toggle } from "widgets.slint";
+import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Segment, Panel, Caption, Toggle, Dropdown } from "widgets.slint";
+import { Creator, VitaStage } from "creator.slint";
 
 export struct StudioPageItem {
     page: int,
@@ -15,15 +16,17 @@ export struct StudioPageItem {
 }
 
 export struct StudioLayer {
-    // "wave", "picture" or "effect"
+    // "icons", "effect", "picture" or "wave"
     kind: string,
+    shown: bool,
     id: int,
     title: string,
     detail: string,
     removable: bool,
 }
 
-// One setting in the inspector. kind: 0 number (slider), 1 switch, 2 choice, 3 colour swatch.
+// One setting in the inspector. kind: 0 number (slider), 1 switch, 2 choice, 3 colour swatch,
+// 4 button (sets 1).
 export struct StudioField {
     key: string,
     label: string,
@@ -59,6 +62,8 @@ export global Studio {
     in property <string> inspector-title;
     in property <string> inspector-note;
     in property <[StudioExample]> examples;
+    in property <[StudioExample]> wave-presets;
+    in-out property <int> example-tab;
     // the canvas
     in property <image> wave;
     in property <image> picture;
@@ -71,12 +76,18 @@ export global Studio {
     in property <float> area-w;
     in property <float> area-h;
     in-out property <bool> playing: true;
+    in-out property <bool> music;
+    in property <bool> show-wave: true;
+    in property <bool> show-picture: true;
+    in property <bool> show-icons: true;
     callback open();
     callback close();
     callback select-page(int);
     callback select-layer(int);
     callback set-field(string, float);
     callback add-example(string);
+    callback add-wave(string);
+    callback toggle-layer(int);
     callback remove-layer(int);
     callback change-picture();
     callback restart();
@@ -155,7 +166,32 @@ component FieldRow inherits VerticalLayout {
             }
         }
     }
-    if root.f.kind == 2: VerticalLayout {
+    if root.f.kind == 2 && root.f.options.length > 3: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.f.label;
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Dropdown {
+            min-width: 150px;
+            options: root.f.options;
+            current-index: round(root.f.value);
+            selected(i) => { Studio.set-field(root.f.key, i); }
+        }
+    }
+    if root.f.kind == 4: HorizontalLayout {
+        alignment: end;
+        Btn {
+            text: root.f.label;
+            compact: true;
+            kind: ButtonKind.ghost;
+            clicked => { Studio.set-field(root.f.key, 1); }
+        }
+    }
+    if root.f.kind == 2 && root.f.options.length <= 3: VerticalLayout {
         spacing: 4px;
         Text {
             text: root.f.label;
@@ -247,6 +283,7 @@ component PageRow inherits Rectangle {
 
 component LayerRow inherits Rectangle {
     in property <StudioLayer> item;
+    in property <int> index;
     in property <bool> selected;
     callback clicked();
     height: 46px;
@@ -259,13 +296,24 @@ component LayerRow inherits Rectangle {
         clicked => { root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 4px;
         padding-right: 4px;
-        spacing: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            IconBtn {
+                icon: root.item.shown ? Icons.visibility : Icons.visibility-off;
+                tint: root.item.shown ? Palette.text-mid : Palette.text-lo.transparentize(60%);
+                tooltip: root.item.shown ? "Hide in the preview" : "Show in the preview";
+                icon-size: 16px;
+                clicked => { Studio.toggle-layer(root.index); }
+            }
+        }
         VerticalLayout {
             alignment: center;
             Icon {
-                source: root.item.kind == "wave" ? Icons.view-agenda : root.item.kind == "picture" ? Icons.wallpaper : Icons.auto-awesome;
+                source: root.item.kind == "wave" ? Icons.view-agenda : root.item.kind == "picture" ? Icons.wallpaper
+                : root.item.kind == "icons" ? Icons.apps : Icons.auto-awesome;
                 size: 18px;
                 tint: root.item.kind == "effect" ? Palette.accent : Palette.text-mid;
             }
@@ -302,7 +350,9 @@ component LayerRow inherits Rectangle {
 component ExampleCard inherits Rectangle {
     in property <StudioExample> item;
     in property <bool> enabled;
-    width: 188px;
+    in property <bool> wide;
+    callback picked(string);
+    width: root.wide ? 230px : 188px;
     height: 84px;
     border-radius: 10px;
     background: touch.has-hover && root.enabled ? Palette.surface3 : Palette.surface2;
@@ -312,16 +362,20 @@ component ExampleCard inherits Rectangle {
     HorizontalLayout {
         padding: 10px;
         spacing: 10px;
-        Rectangle {
-            width: 52px;
-            height: 52px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 8px;
-            background: #0b0d1a;
-            Image {
-                width: 40px;
-                height: 40px;
-                source: root.item.thumb;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: root.wide ? 92px : 52px;
+                height: 52px;
+                border-radius: 8px;
+                clip: true;
+                background: #0b0d1a;
+                Image {
+                    width: root.wide ? parent.width : 40px;
+                    height: root.wide ? parent.height : 40px;
+                    source: root.item.thumb;
+                    image-fit: root.wide ? ImageFit.cover : ImageFit.contain;
+                }
             }
         }
         VerticalLayout {
@@ -344,7 +398,7 @@ component ExampleCard inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
-            if root.enabled { Studio.add-example(root.item.key); }
+            if root.enabled { root.picked(root.item.key); }
         }
     }
 }
@@ -433,12 +487,19 @@ export component StudioPage inherits Rectangle {
                             font-size: Type.label-md;
                         }
                     }
+                    Text {
+                        text: "The info bar and notifications always show.";
+                        color: Palette.text-lo;
+                        font-size: Type.label-md;
+                        wrap: word-wrap;
+                    }
                     VerticalLayout {
                         spacing: 3px;
                         vertical-stretch: 1;
                         alignment: start;
                         for l[i] in Studio.layers: LayerRow {
                             item: l;
+                            index: i;
                             selected: i == Studio.layer;
                             clicked => { Studio.select-layer(i); }
                         }
@@ -466,11 +527,46 @@ export component StudioPage inherits Rectangle {
                             clip: true;
                             background: black;
                             border-radius: 6px;
-                            Image { width: parent.width; height: parent.height; source: Studio.wave; image-fit: fill; }
-                            Image { width: parent.width; height: parent.height; source: Studio.fx-behind-picture; image-fit: fill; }
-                            Image { width: parent.width; height: parent.height; source: Studio.picture; image-fit: cover; }
-                            Image { width: parent.width; height: parent.height; source: Studio.fx-behind-icons; image-fit: fill; }
-                            Image { width: parent.width; height: parent.height; source: Studio.fx-front; image-fit: fill; }
+                            VitaStage {
+                                width: parent.width;
+                                height: parent.height;
+                                interactive: false;
+                                show-wave: Studio.show-wave;
+                                show-picture: Studio.show-picture;
+                                show-icons: Studio.show-icons;
+                                page: Studio.page;
+                                locked: false;
+                                pages: Creator.sim-pages;
+                                font-colors: Creator.sim-font-colors;
+                                bubbles: Creator.sim-bubbles;
+                                lockpaper: Creator.sim-lockpaper;
+                                has-lockpaper: Creator.sim-has-lockpaper;
+                                lock-tint: Creator.sim-lock-tint;
+                                clock: Creator.sim-clock;
+                                ampm: Creator.sim-ampm;
+                                date: Creator.sim-date;
+                                bar-color: Creator.sim-bar-color;
+                                indicator-color: Creator.sim-indicator-color;
+                                date-color: Creator.sim-date-color;
+                                notify-border: Creator.sim-notify-border;
+                                notify-bg: Creator.sim-notify-bg;
+                                notify-font: Creator.sim-notify-font;
+                                friend-icon: Creator.sim-friend-icon;
+                                notice: Creator.sim-notice;
+                                new-notice: Creator.sim-new-notice;
+                                notice-font: Creator.sim-notice-font;
+                                notice-glow: Creator.sim-notice-glow;
+                                notifications: Creator.sim-notifications;
+                                dot-current: Creator.sim-dot-current;
+                                dot-other: Creator.sim-dot-other;
+                                custom-dots: Creator.sim-custom-dots;
+                                folder-first: Creator.sim-folder-first;
+                                wave: Studio.wave;
+                                fx-on: true;
+                                fx-behind-picture: Studio.fx-behind-picture;
+                                fx-behind-icons: Studio.fx-behind-icons;
+                                fx-front: Studio.fx-front;
+                            }
                             // where the selected effect's particles start; drag to move it
                             if Studio.show-area: area := Rectangle {
                                 x: Studio.area-x * fit.k * 1px;
@@ -508,8 +604,16 @@ export component StudioPage inherits Rectangle {
                         kind: ButtonKind.ghost;
                         clicked => { Studio.restart(); }
                     }
+                    Btn {
+                        text: Studio.music ? "Music: made-up tune" : "Music: off";
+                        icon: Icons.music-note;
+                        has-icon: true;
+                        compact: true;
+                        kind: Studio.music ? ButtonKind.secondary : ButtonKind.ghost;
+                        clicked => { Studio.music = !Studio.music; }
+                    }
                     Text {
-                        text: Studio.show-area ? "Drag the box to move where the particles start." : "The preview runs the plugin's own maths, like the Vita.";
+                        text: Studio.show-area ? "Drag the box to move where the particles start." : "The preview runs the plugin's own code and maths.";
                         color: Palette.text-lo;
                         font-size: Type.body-sm;
                         vertical-alignment: center;
@@ -524,15 +628,31 @@ export component StudioPage inherits Rectangle {
                         padding: 14px;
                         spacing: 8px;
                         HorizontalLayout {
-                            Caption { text: "ADD AN EFFECT TO PAGE " + (Studio.page + 1) + " · START FROM AN EXAMPLE"; horizontal-stretch: 1; }
+                            spacing: 6px;
+                            Caption { text: "ADD TO PAGE " + (Studio.page + 1) + " · START FROM AN EXAMPLE"; horizontal-stretch: 1; vertical-alignment: center; }
+                            Segment { text: "Particles"; selected: Studio.example-tab == 0; clicked => { Studio.example-tab = 0; } }
+                            Segment { text: "Waves"; selected: Studio.example-tab == 1; clicked => { Studio.example-tab = 1; } }
                         }
                         ScrollView {
                             HorizontalLayout {
                                 spacing: 10px;
                                 alignment: start;
-                                for ex in Studio.examples: ExampleCard {
-                                    item: ex;
-                                    enabled: Studio.effect-count < Studio.effect-limit;
+                                if Studio.example-tab == 0: HorizontalLayout {
+                                    spacing: 10px;
+                                    for ex in Studio.examples: ExampleCard {
+                                        item: ex;
+                                        enabled: Studio.effect-count < Studio.effect-limit;
+                                        picked(k) => { Studio.add-example(k); }
+                                    }
+                                }
+                                if Studio.example-tab == 1: HorizontalLayout {
+                                    spacing: 10px;
+                                    for ex in Studio.wave-presets: ExampleCard {
+                                        item: ex;
+                                        wide: true;
+                                        enabled: true;
+                                        picked(k) => { Studio.add-wave(k); }
+                                    }
                                 }
                             }
                         }

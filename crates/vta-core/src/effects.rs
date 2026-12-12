@@ -432,6 +432,18 @@ fn is(n: &XmlNode, want: &str) -> bool {
     matches!(n, XmlNode::Element { name, .. } if name == want)
 }
 
+/// An element's first child element of that name.
+pub fn child_element<'a>(n: &'a XmlNode, name: &str) -> Option<&'a XmlNode> {
+    let XmlNode::Element { children, .. } = n else { return None };
+    child(children, name)
+}
+
+/// The same, to change.
+pub fn child_element_mut<'a>(n: &'a mut XmlNode, name: &str) -> Option<&'a mut XmlNode> {
+    let XmlNode::Element { children, .. } = n else { return None };
+    children.iter_mut().find(|c| is(c, name))
+}
+
 fn children_mut(n: &mut XmlNode) -> &mut Vec<XmlNode> {
     match n {
         XmlNode::Element { children, .. } => children,

@@ -302,6 +302,11 @@ pub fn parse_theme_xml_str(text: &str) -> Option<ThemeData> {
 
 /// An element (or comment) as an [`XmlNode`]. A leaf keeps its text exactly; a container keeps
 /// only its children (the text between them is indentation).
+/// An element (from any XML text) as kept plugin data.
+pub fn node_from_xml(node: roxmltree::Node) -> XmlNode {
+    to_node(node).unwrap_or(XmlNode::Comment(String::new()))
+}
+
 fn to_node(node: roxmltree::Node) -> Option<XmlNode> {
     if node.is_comment() {
         return Some(XmlNode::Comment(node.text().unwrap_or("").to_string()));

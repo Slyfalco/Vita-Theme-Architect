@@ -16,6 +16,7 @@ pub mod txn;
 pub mod updater;
 pub mod plugin_rules;
 pub mod validation;
+pub mod waverender;
 pub mod vita;
 
 /// The app version (the v2 `CURRENT_VERSION`): must match the release tag and the

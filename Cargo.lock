@@ -6421,6 +6421,7 @@ dependencies = [
  "at9codec",
  "base64 0.22.1",
  "cbc",
+ "cc",
  "color_quant 2.0.0",
  "encoding_rs",
  "flate2",

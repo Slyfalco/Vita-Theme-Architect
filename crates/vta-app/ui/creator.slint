@@ -6,7 +6,6 @@ import { ScrollView, Slider } from "std-widgets.slint";
 import { Palette, Type, Density } from "palette.slint";
 import { Icons } from "icons.slint";
 import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Tag, Segment, Panel, Caption, Field, CheckRow, FormRow, SearchField, Dropdown } from "widgets.slint";
-import { Studio } from "studio.slint";
 
 export struct AssetSlot {
     id: string,
@@ -169,6 +168,7 @@ export global Creator {
     callback build();
     callback cancel();
     callback open-icon-generator();
+    callback open-studio();
     callback global-font-toggled(bool);
     callback icon-filter-changed();
 }
@@ -1054,7 +1054,13 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
 //   away to close; the folder opens into a large glass circle; the notice
 //   circle (top right) opens a speech bubble over a dimmed screen.
 // Times are in milliseconds from `t` (the animation clock).
-component VitaStage inherits Rectangle {
+export component VitaStage inherits Rectangle {
+    // the Home Screen Studio shows it to look at only, with layers it can hide (the info bar and
+    // the notice always show)
+    in property <bool> interactive: true;
+    in property <bool> show-wave: true;
+    in property <bool> show-picture: true;
+    in property <bool> show-icons: true;
     in property <[image]> pages;
     in property <[color]> font-colors;
     in property <[SimBubble]> bubbles;
@@ -1325,6 +1331,7 @@ component VitaStage inherits Rectangle {
         height: root.height;
         source: root.wave;
         image-fit: fill;
+        visible: root.show-wave;
     }
     // Effects behind the page picture (they show where it's see-through).
     if root.fx-on: Image {
@@ -1356,6 +1363,7 @@ component VitaStage inherits Rectangle {
         height: root.height;
         source: root.wall-from < root.pages.length ? root.pages[root.wall-from] : @image-url("");
         image-fit: cover;
+        visible: root.show-picture;
         opacity: 1 - clamp((root.t - root.wall-at) / 200, 0, 1);
     }
     Image {
@@ -1364,6 +1372,7 @@ component VitaStage inherits Rectangle {
         height: root.height;
         source: root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url("");
         image-fit: cover;
+        visible: root.show-picture;
         opacity: clamp((root.t - root.wall-at - 300) / 250, 0, 1);
     }
     // Effects in front of the page picture, behind the icons.
@@ -1383,6 +1392,7 @@ component VitaStage inherits Rectangle {
     }
     // The bubbles, on their own strip (page pitch 512/544), moving in step.
     Rectangle {
+        visible: root.show-icons;
         x: root.home-x;
         y: -root.page * root.pitch + root.pull;
         animate y { duration: ta.pressed ? 0ms : 380ms; easing: cubic-bezier(0.2, 0.9, 0.3, 1.04); }
@@ -1469,7 +1479,7 @@ component VitaStage inherits Rectangle {
         image-fit: fill;
     }
     // Page indicator down the left edge (screen_current / screen_other).
-    if root.page-count > 1 && root.folder-index < 0: VerticalLayout {
+    if root.show-icons && root.page-count > 1 && root.folder-index < 0: VerticalLayout {
         property <length> dot: root.height * 22 / 544;
         // (measured on the console: 22 px apart, centred ~20 px from the edge)
         x: root.width * 0.012 + root.home-x;
@@ -2299,6 +2309,7 @@ component VitaStage inherits Rectangle {
         triggered => { root.wheel-cool = false; }
     }
     ta := TouchArea {
+        enabled: root.interactive;
         // A normal arrow, like a touch screen; a hand only over what can be
         // pressed, and the grab hand only while actually dragging.
         mouse-cursor: self.pressed && (abs(root.drag-y) > 8px || abs(root.drag-x) > 8px) ? MouseCursor.grabbing
@@ -2865,7 +2876,7 @@ export component CreatorPage inherits Rectangle {
                         has-icon: true;
                         compact: Density.compact;
                         kind: ButtonKind.secondary;
-                        clicked => { Studio.open(); }
+                        clicked => { Creator.open-studio(); }
                     }
                 }
                 if Creator.ai-available: VerticalLayout {

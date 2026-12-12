@@ -382,6 +382,19 @@ fn dev_preselect(app: &App) {
     if let Some(p) = std::env::var("VTA_DEV_STUDIO").ok().and_then(|v| v.parse::<i32>().ok()) {
         app.window.global::<Studio>().invoke_open();
         app.window.global::<Studio>().invoke_select_page(p.max(1) - 1);
+        // (VTA_DEV_STUDIO_WAVE=<preset>: that drawn wave on the page)
+        if let Ok(w) = std::env::var("VTA_DEV_STUDIO_WAVE") {
+            app.window.global::<Studio>().invoke_add_wave(w.into());
+        }
+        // (VTA_DEV_STUDIO_HIDE=<layer rows>: hide those preview layers, e.g. "0,3")
+        if let Ok(rows) = std::env::var("VTA_DEV_STUDIO_HIDE") {
+            for r in rows.split(',').filter_map(|r| r.trim().parse::<i32>().ok()) {
+                app.window.global::<Studio>().invoke_toggle_layer(r);
+            }
+        }
+        if std::env::var("VTA_DEV_STUDIO_TAB").is_ok() {
+            app.window.global::<Studio>().set_example_tab(1);
+        }
     }
     if std::env::var("VTA_DEV_ICONGEN").is_ok() {
         app.window.global::<Creator>().invoke_open_icon_generator();
