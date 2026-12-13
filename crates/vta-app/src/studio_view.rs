@@ -1211,6 +1211,11 @@ fn dev_frame_log(secs: f32) {
 fn tick_frame(app: &AppWindow) {
     let s = app.global::<Studio>();
     let pages = creator::home_pages();
+    // (a swipe on the preview changed the page: the list and the layers follow)
+    let swiped = s.get_page();
+    if swiped >= 0 && swiped as usize != ST.with(|st| st.borrow().page) && (swiped as usize) < pages.len() {
+        select_page(app, swiped);
+    }
     ST.with(|st| {
         let mut st = st.borrow_mut();
         let now = Instant::now();
@@ -1322,6 +1327,7 @@ pub fn wire(app: &AppWindow) {
             move_area(&app, dx, dy);
         }
     });
+    s.on_tilt(|hover, x, y| crate::wave::set_tilt(crate::wave::Sim::Studio, hover.then_some((x, y))));
     s.on_restart(move || {
         ST.with(|st| st.borrow_mut().stage_key = (usize::MAX, 0, 0));
     });

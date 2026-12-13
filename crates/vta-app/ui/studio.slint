@@ -64,7 +64,8 @@ export global Studio {
     in property <string> theme-title;
     in property <bool> plugin-used;
     in property <[StudioPageItem]> pages;
-    in property <int> page;
+    // (in-out: swiping the preview changes it too)
+    in-out property <int> page;
     in property <[StudioLayer]> layers;
     in property <int> layer: -1;
     in property <int> effect-count;
@@ -109,6 +110,8 @@ export global Studio {
     callback change-picture();
     callback restart();
     callback move-area(float, float);
+    // the mouse over the preview stands in for tilting the Vita
+    callback tilt(bool, float, float);
 }
 
 // Every inspector row: the label on the left (one line), the control in a fixed-width column on
@@ -621,11 +624,11 @@ export component StudioPage inherits Rectangle {
                             VitaStage {
                                 width: parent.width;
                                 height: parent.height;
-                                interactive: false;
+                                // (as interactive as the creator's: swipes, apps, LiveArea, notifications)
                                 show-wave: Studio.show-wave;
                                 show-picture: Studio.show-picture && !Studio.hide-picture;
                                 show-icons: Studio.show-icons;
-                                page: Studio.page;
+                                page <=> Studio.page;
                                 locked: false;
                                 pages: Creator.sim-pages;
                                 font-colors: Creator.sim-font-colors;
@@ -647,7 +650,7 @@ export component StudioPage inherits Rectangle {
                                 new-notice: Creator.sim-new-notice;
                                 notice-font: Creator.sim-notice-font;
                                 notice-glow: Creator.sim-notice-glow;
-                                notifications: Creator.sim-notifications;
+                                notifications <=> Creator.sim-notifications;
                                 dot-current: Creator.sim-dot-current;
                                 dot-other: Creator.sim-dot-other;
                                 custom-dots: Creator.sim-custom-dots;
@@ -657,6 +660,14 @@ export component StudioPage inherits Rectangle {
                                 fx-behind-picture: Studio.fx-behind-picture;
                                 fx-behind-icons: Studio.fx-behind-icons;
                                 fx-front: Studio.fx-front;
+                                unlock-request: Creator.sim-unlock-request;
+                                spin-frames: Creator.sim-spin-frames;
+                                open-apps: Creator.sim-open-apps;
+                                launch(i) => { Creator.sim-launch(i); }
+                                app-opened(i) => { Creator.sim-app-opened(i); }
+                                app-closed(i) => { Creator.sim-app-closed(i); }
+                                sound(s) => { Creator.sim-sound(s); }
+                                tilt(h, x, y) => { Studio.tilt(h, x, y); }
                             }
                             // where the selected effect's particles start; drag to move it
                             if Studio.show-area: area := Rectangle {

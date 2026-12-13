@@ -27,6 +27,24 @@ struct State {
 
 thread_local! {
     static SIMS: RefCell<HashMap<Sim, State>> = RefCell::new(HashMap::new());
+    /// How each preview's Vita is tilted (the mouse over it), x and y in -1..1.
+    static TILT: RefCell<HashMap<Sim, (f32, f32)>> = RefCell::new(HashMap::new());
+}
+
+/// How far the mouse at a preview's edge tilts the Vita, of its full range.
+const HAND: f32 = 0.35;
+
+/// The mouse over a preview (x, y in 0..1 across it) tilts its Vita; `None` when it leaves.
+pub fn set_tilt(sim: Sim, at: Option<(f32, f32)>) {
+    TILT.with(|t| {
+        let mut t = t.borrow_mut();
+        match at {
+            // the preview's edges are a hand's tilt, not the Vita's full range (flat on a table
+            // or held upright)
+            Some((x, y)) => t.insert(sim, ((x * 2.0 - 1.0) * HAND, (1.0 - y * 2.0) * HAND)),
+            None => t.remove(&sim),
+        };
+    });
 }
 
 /// Stock wave `n` (anything out of range is the default wave).
@@ -52,6 +70,7 @@ pub fn frame_values(sim: Sim, values: WaveValues, secs: f32) -> Image {
         let mut sims = s.borrow_mut();
         let st = sims.entry(sim).or_insert_with(|| State { wave: VitaWave::new(values), last: None });
         st.wave.set_values(values);
+        st.wave.set_tilt(TILT.with(|t| t.borrow().get(&sim).copied()));
         let dt = st.last.map(|l| (secs - l).clamp(0.0, 0.25)).unwrap_or(0.0);
         st.last = Some(secs);
         st.wave.advance(dt);

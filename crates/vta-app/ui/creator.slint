@@ -145,6 +145,8 @@ export global Creator {
     in property <bool> sim-uses-plugin: false;
     in-out property <bool> sim-plugin-look: true;
     callback sim-sound(string);
+    // the mouse over the sim stands in for tilting the Vita (hovering, x and y 0..1)
+    callback sim-tilt(bool, float, float);
     // Muted by default: no sounds and no BGM. Unmuted, the theme's BGM streams
     // (looping) while the home screen shows, as on the console.
     in-out property <bool> sim-muted: true;
@@ -1059,6 +1061,14 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
 //   circle (top right) opens a speech bubble over a dimmed screen.
 // Times are in milliseconds from `t` (the animation clock).
 export component VitaStage inherits Rectangle {
+    // the mouse over the stage stands in for the Vita's motion sensor: (hovering, x, y in 0..1)
+    callback tilt(bool, float, float);
+    property <bool> sensor-in: ta.has-hover;
+    property <float> sensor-x: ta.mouse-x / max(1px, root.width);
+    property <float> sensor-y: ta.mouse-y / max(1px, root.height);
+    changed sensor-in => { root.tilt(root.sensor-in, root.sensor-x, root.sensor-y); }
+    changed sensor-x => { root.tilt(root.sensor-in, root.sensor-x, root.sensor-y); }
+    changed sensor-y => { root.tilt(root.sensor-in, root.sensor-x, root.sensor-y); }
     // the Home Screen Studio shows it to look at only, with layers it can hide (the info bar and
     // the notice always show)
     in property <bool> interactive: true;
@@ -2553,6 +2563,7 @@ component SimPanel inherits Panel {
                 page <=> Creator.sim-page;
                 locked <=> Creator.sim-locked;
                 sound(s) => { Creator.sim-sound(s); }
+                tilt(h, x, y) => { Creator.sim-tilt(h, x, y); }
             }
         }
         HorizontalLayout {

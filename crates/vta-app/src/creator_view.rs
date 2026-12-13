@@ -1476,6 +1476,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         STATE.with(|s| set_validation(&c, &s.borrow(), ready));
     });
 
+    c.on_sim_tilt(|hover, x, y| crate::wave::set_tilt(crate::wave::Sim::Creator, hover.then_some((x, y))));
     let a = app.as_weak();
     c.on_sim_sound(move |name| {
         if a.upgrade().is_some_and(|app| !app.global::<Creator>().get_sim_muted()) {

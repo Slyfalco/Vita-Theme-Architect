@@ -363,6 +363,49 @@ fn xform(p: [f32; 4], m: &M4) -> [f32; 4] {
 fn translate(t: V3) -> M4 {
     [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [t[0], t[1], t[2], 1.0]]
 }
+/// A rotation matrix's quaternion (the inverse of `quat_matrix`).
+fn matrix_quat(m: &M4) -> [f32; 4] {
+    let tr = m[0][0] + m[1][1] + m[2][2];
+    if tr > 0.0 {
+        let w = (1.0 + tr).sqrt() * 0.5;
+        let k = 0.25 / w;
+        [(m[1][2] - m[2][1]) * k, (m[2][0] - m[0][2]) * k, (m[0][1] - m[1][0]) * k, w]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let x = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 0.5;
+        let k = 0.25 / x;
+        [x, (m[0][1] + m[1][0]) * k, (m[2][0] + m[0][2]) * k, (m[1][2] - m[2][1]) * k]
+    } else if m[1][1] > m[2][2] {
+        let y = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 0.5;
+        let k = 0.25 / y;
+        [(m[0][1] + m[1][0]) * k, y, (m[1][2] + m[2][1]) * k, (m[2][0] - m[0][2]) * k]
+    } else {
+        let z = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 0.5;
+        let k = 0.25 / z;
+        [(m[2][0] + m[0][2]) * k, (m[1][2] + m[2][1]) * k, z, (m[0][1] - m[1][0]) * k]
+    }
+}
+
+fn quat_norm(q: [f32; 4]) -> [f32; 4] {
+    let l = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+    if l > 0.0 { q.map(|c| c / l) } else { [0.0, 0.0, 0.0, 1.0] }
+}
+
+fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let mut d: f32 = (0..4).map(|i| a[i] * b[i]).sum();
+    let b = if d < 0.0 {
+        d = -d;
+        b.map(|c| -c)
+    } else {
+        b
+    };
+    if d > 1.0 - 1e-4 {
+        return quat_norm(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
+    }
+    let th = d.acos();
+    let (s0, s1) = (((1.0 - t) * th).sin() / th.sin(), (t * th).sin() / th.sin());
+    quat_norm(std::array::from_fn(|i| a[i] * s0 + b[i] * s1))
+}
+
 fn quat_matrix(q: [f32; 4]) -> M4 {
     let [x, y, z, w] = q;
     let n = x * x + y * y + z * z + w * w;
@@ -393,8 +436,8 @@ fn eye_z() -> f32 {
     480.0 / (FOV_X / 2.0).tan()
 }
 
-fn view_proj() -> M4 {
-    let view = translate([0.0, 0.0, -eye_z()]);
+/// The projection (the view comes from the camera, `VitaWave::pose`).
+fn proj() -> M4 {
     let r = NEAR * (FOV_X / 2.0).tan();
     let t = r / ASPECT;
     let proj = [
@@ -403,7 +446,7 @@ fn view_proj() -> M4 {
         [0.0, 0.0, -(FAR + NEAR) / (FAR - NEAR), -1.0],
         [0.0, 0.0, -2.0 * FAR * NEAR / (FAR - NEAR), 0.0],
     ];
-    mul(&view, &proj)
+    proj
 }
 
 /// A 64 x 64 texture sampled bilinearly, clamped at the edges.
@@ -427,11 +470,30 @@ pub struct VitaWave {
     pub values: WaveValues,
     ocean: Ocean,
     clock: f32,
+    tilt: Tilt,
+}
+
+/// How the Vita is held, from its motion sensor (here: the mouse over the preview), and the
+/// camera that follows it (WaveRenderer: pitch/roll limits, zoom, camera_chase).
+#[derive(Clone, Copy, Default)]
+struct Tilt {
+    /// Where the Vita is tilted to: x (roll) and y (pitch) in -1..1, None = at rest.
+    input: Option<(f32, f32)>,
+    /// The smoothed sensor angles (None until the first frame: they start at rest).
+    angles: Option<(f32, f32)>,
+    /// The chasing camera: position (world units) and rotation.
+    cam: Option<(V3, [f32; 4])>,
+}
+
+/// What the tilt gives the passes: the camera, and how far it's tilted up / down (tUp, tDown).
+struct Pose {
+    eye: V3,
+    view: M4,
 }
 
 impl VitaWave {
     pub fn new(values: WaveValues) -> VitaWave {
-        VitaWave { ocean: Ocean::new(values.ocean(), 1), values, clock: 0.0 }
+        VitaWave { ocean: Ocean::new(values.ocean(), 1), values, clock: 0.0, tilt: Tilt::default() }
     }
 
     pub fn set_values(&mut self, values: WaveValues) {
@@ -446,11 +508,115 @@ impl VitaWave {
         while self.clock >= 1.0 / 60.0 && steps < 8 {
             self.clock -= 1.0 / 60.0;
             self.ocean.step();
+            self.tilt_step();
             steps += 1;
         }
         if steps == 8 {
             self.clock = 0.0;
         }
+    }
+
+    /// Tilts the Vita: x (roll, right +) and y (pitch, up +) in -1..1; None puts it back at rest.
+    pub fn set_tilt(&mut self, input: Option<(f32, f32)>) {
+        self.tilt.input = input.map(|(x, y)| (x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0)));
+    }
+
+    /// The pitch limits (lo, hi, rest), as the Vita clamps them.
+    fn pitch_limits(&self) -> (f32, f32, f32) {
+        let w = &self.values;
+        let lo = w.f(0x280);
+        let hi = w.f(0x288).max(lo);
+        (lo, hi, w.f(0x284).clamp(lo, hi))
+    }
+
+    /// One frame of the sensor smoothing (0.08 / 0.10 a frame) and the chasing camera.
+    fn tilt_step(&mut self) {
+        let (lo, hi, rest) = self.pitch_limits();
+        let w = &self.values;
+        let (rmax, zone) = (w.f(0x290), w.f(0x294));
+        let (pt, rt) = match self.tilt.input {
+            Some((x, y)) => (if y >= 0.0 { rest + y * (hi - rest) } else { rest - y * (lo - rest) }, x * (rmax + zone)),
+            None => (rest, 0.0),
+        };
+        let (p, r) = self.tilt.angles.unwrap_or((rest, 0.0));
+        self.tilt.angles = Some((p + (pt - p) * 0.08, r + (rt - r) * 0.10));
+        let (pos, rot) = self.camera_target();
+        let k = w.f(0x29C).clamp(0.0, 1.0);
+        self.tilt.cam = Some(match self.tilt.cam {
+            None => (pos, rot),
+            Some((cp, cq)) => (add(cp, scale(sub(pos, cp), k)), slerp(cq, rot, k)),
+        });
+    }
+
+    /// (dP, roll', tUp) from the smoothed angles, with the Vita's clamps.
+    fn tilt_factors(&self) -> (f32, f32, f32) {
+        let (lo, hi, rest) = self.pitch_limits();
+        let w = &self.values;
+        let (rmax, zone) = (w.f(0x290), w.f(0x294).max(1e-6));
+        let (pitch, roll) = self.tilt.angles.unwrap_or((rest, 0.0));
+        let p = pitch.clamp(lo, hi);
+        let a = roll.abs();
+        let r = if a < rmax - zone {
+            roll
+        } else if a > rmax + zone {
+            roll.signum() * rmax
+        } else {
+            let t = (a - (rmax - zone)) / (2.0 * zone);
+            roll.signum() * ((rmax - zone) + 2.0 * zone * (t - t * t / 2.0))
+        };
+        let up = if rest + 1f32.to_radians() < hi { (p.clamp(rest, hi) - rest) / (hi - rest) } else { 0.0 };
+        (p - rest, r, up)
+    }
+
+    /// Where the tilt puts the camera (before the chase): position and rotation, world units.
+    fn camera_target(&self) -> (V3, [f32; 4]) {
+        let w = &self.values;
+        let (dp, r, up) = self.tilt_factors();
+        let v = [-r.sin(), -dp.sin() * r.cos(), dp.cos() * r.cos()];
+        let upv = norm([0.0, v[2], -v[1]]);
+        // the camera's axes (it looks along -v)
+        let zc = norm(v);
+        let xc = norm(cross(upv, zc));
+        let yc = cross(zc, xc);
+        // (L is the look-at view; the camera turns by its inverse, the axes as rows)
+        let rot = [[xc[0], xc[1], xc[2], 0.0], [yc[0], yc[1], yc[2], 0.0], [zc[0], zc[1], zc[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let t0 = scale(w.v3(0x1E0), WSH);
+        let tgt = [t0[0] * up, 0.0, t0[2] * up];
+        let k = eye_z() * up * w.f(0x298);
+        // B, moved in by the zoom, turned about the target
+        let local = sub([0.0, 0.0, eye_z() + k], tgt);
+        let turned = xform([local[0], local[1], local[2], 1.0], &rot);
+        (add([turned[0], turned[1], turned[2]], tgt), quat_norm(matrix_quat(&rot)))
+    }
+
+    /// The camera now, and the values the tilt changes (cross section and fog morph by tUp).
+    fn pose(&self) -> (Pose, WaveValues) {
+        let (_, _, up) = self.tilt_factors();
+        let (pos, q) = self.tilt.cam.unwrap_or_else(|| self.camera_target());
+        let rot = quat_matrix(q);
+        // view = inverse of the camera's world matrix (rotation, then position)
+        let mut view = [[0.0; 4]; 4];
+        for i in 0..3 {
+            for j in 0..3 {
+                view[i][j] = rot[j][i];
+            }
+        }
+        for j in 0..3 {
+            view[3][j] = -(0..3).map(|i| pos[i] * rot[j][i]).sum::<f32>();
+        }
+        view[3][3] = 1.0;
+        let mut v = self.values;
+        if up > 0.0 {
+            for i in 0..4 {
+                let (a, b) = (0x230 / 4 + i, 0x240 / 4 + i);
+                v.0[a] += (v.0[b] - v.0[a]) * up;
+            }
+            for i in 0..16 {
+                let (a, b) = (0xC0 / 4 + i, 0x100 / 4 + i);
+                v.0[a] += (v.0[b] - v.0[a]) * up;
+            }
+        }
+        (Pose { eye: scale(pos, 1.0 / WSH), view }, v)
     }
 
     /// The wave's model matrix (rotation, then translation).
@@ -462,8 +628,7 @@ impl VitaWave {
     }
 
     /// The position pass: the wave surface sampled on a 64 x 64 grid.
-    fn positions(&self, model: &M4) -> Vec<[f32; 4]> {
-        let w = &self.values;
+    fn positions(&self, w: &WaveValues, model: &M4) -> Vec<[f32; 4]> {
         let gs = w.f(0x254);
         let s = scale(w.v3(0x200), gs);
         let dscale = w.f(0x250) * gs;
@@ -521,9 +686,7 @@ impl VitaWave {
     }
 
     /// The lighting pass: the wave's colour per texel.
-    fn lighting(&self, model: &M4, pos: &[[f32; 4]], nor: &[[f32; 3]]) -> Vec<[f32; 3]> {
-        let w = &self.values;
-        let eye = [0.0, 0.0, eye_z() / WSH];
+    fn lighting(&self, w: &WaveValues, eye: V3, model: &M4, pos: &[[f32; 4]], nor: &[[f32; 3]]) -> Vec<[f32; 3]> {
         let mat = w.v3(0x30);
         let diffuse_coeff = w.f(0x40);
         let (th, ph) = (w.f(0x70), w.f(0x74));
@@ -584,12 +747,13 @@ impl VitaWave {
 
     /// Draws the wave and its sky into a `width` x `height` RGBA image.
     pub fn render(&self, width: usize, height: usize) -> Vec<[u8; 4]> {
-        let w = &self.values;
+        let (pose, tilted) = self.pose();
+        let w = &tilted;
         let model = self.model();
-        let pos = self.positions(&model);
+        let pos = self.positions(w, &model);
         let nor = Self::normals(&pos);
-        let lit = self.lighting(&model, &pos, &nor);
-        let vp = view_proj();
+        let lit = self.lighting(w, pose.eye, &model, &pos, &nor);
+        let vp = mul(&pose.view, &proj());
         let fog = w.v3(0xC0);
         let mut img = vec![[fog[0], fog[1], fog[2]]; width * height];
         let mut depth = vec![f32::INFINITY; width * height];
@@ -625,7 +789,7 @@ impl VitaWave {
                 }
             }
         }
-        self.sky(&mut img, width, height, &model, &nor, &vp, fog, to_screen);
+        self.sky(w, pose.eye, &mut img, width, height, &model, &nor, &vp, fog, to_screen);
         img.iter().map(|c| [c[0], c[1], c[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).map(|c| [c[0], c[1], c[2], 255]).collect()
     }
 
@@ -633,6 +797,8 @@ impl VitaWave {
     #[allow(clippy::too_many_arguments)]
     fn sky(
         &self,
+        w: &WaveValues,
+        eye: V3,
         img: &mut [V3],
         width: usize,
         height: usize,
@@ -642,8 +808,7 @@ impl VitaWave {
         fog: V3,
         to_screen: impl Fn([f32; 4]) -> [f32; 4],
     ) {
-        let w = &self.values;
-        let (th, ph) = (w.f(0x140), w.f(0x144));
+                let (th, ph) = (w.f(0x140), w.f(0x144));
         let sun_pos = scale([th.sin() * ph.sin(), th.cos(), th.sin() * ph.cos()], w.f(0x180));
         let sun_color = w.v3(0x150);
         let zenith = w.v3(0x160);
@@ -654,7 +819,6 @@ impl VitaWave {
         let (b0, b1) = (w.f(0x1A8), w.f(0x1A8) + w.f(0x1AC));
         let d0 = w.f(0x1B0) * w.f(0x250) * w.f(0x254);
         let (d1, d2) = (w.f(0x1B4) * 10.0, w.f(0x1B8) * 10.0);
-        let eye = [0.0, 0.0, eye_z() / WSH];
         let hf = mix3(horizon, fog, fog_alpha);
         let row = |r: usize| [model[r][0], model[r][1], model[r][2]];
         const SX: usize = 32;
@@ -777,3 +941,4 @@ mod speed_tests {
         println!("ms per frame: {:.2}", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
     }
 }
+
