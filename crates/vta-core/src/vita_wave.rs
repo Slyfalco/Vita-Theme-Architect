@@ -100,14 +100,8 @@ impl Ocean {
     /// New settings: the spectrum is rebuilt (the phases carry on, as on the Vita).
     pub fn set_params(&mut self, params: OceanParams) {
         if params != self.params {
-            let speeds = params.gravity != self.params.gravity
-                || params.patch_size != self.params.patch_size
-                || params.time_step != self.params.time_step;
             self.params = params;
             self.spectrum();
-            if speeds {
-                self.speeds();
-            }
         }
     }
 
@@ -137,8 +131,13 @@ impl Ocean {
     }
 
     /// How fast each frequency turns per frame (the Vita swaps the axes' scales here).
+    ///
+    /// The Vita builds this table once, when its wave renderer is made, from Paf's built-in
+    /// FFT values; the theme's values are copied in later and only rebuild the spectrum. So
+    /// every wave turns at the built-in speed, whatever its own gravity, patch size and
+    /// time_step say.
     fn speeds(&mut self) {
-        let p = self.params;
+        let p = OceanParams::default();
         for r in 0..N {
             for c in 0..N {
                 let kx = PI / p.patch_size * r as f32;
