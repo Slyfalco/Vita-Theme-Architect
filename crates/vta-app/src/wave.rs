@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use vta_core::vita_wave::{VitaWave, WaveValues};
 
-/// Render size; the previews scale it up (the wave is soft, so this is plenty).
-pub const W: u32 = 240;
-pub const H: u32 = 136;
+/// Render size: half the Vita's screen, so the water's fine moving detail survives the scale-up.
+pub const W: u32 = 480;
+pub const H: u32 = 272;
 
 /// Which preview a wave belongs to: each keeps its own moving water and clock.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
