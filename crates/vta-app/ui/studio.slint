@@ -6,7 +6,7 @@ import { ScrollView, Slider, LineEdit } from "std-widgets.slint";
 import { Palette, Type, Density } from "palette.slint";
 import { Icons } from "icons.slint";
 import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Segment, Panel, Caption, Toggle, Dropdown } from "widgets.slint";
-import { Creator, VitaStage } from "creator.slint";
+import { Creator, VitaStage, IconCard } from "creator.slint";
 
 export struct StudioPageItem {
     page: int,
@@ -42,6 +42,9 @@ export struct StudioField {
     unit: string,
     options: [string],
     swatch: color,
+    // an icon card's picture (kind 5: the key is the icon's tag, the unit its format,
+    // value 1 = a custom picture is set)
+    thumb: image,
 }
 
 // Something the Add picker offers; `reason` says why it can't be added now.
@@ -183,6 +186,42 @@ component NumberRow inherits VerticalLayout {
     }
 }
 
+// The Studio preview's controls; `scale` shrinks them to fit a narrow window.
+component StudioControls inherits HorizontalLayout {
+    in property <float> scale: 1.0;
+    spacing: 10px * root.scale;
+    Btn {
+        text: Studio.playing ? "Pause" : "Play";
+        icon: Studio.playing ? Icons.pause : Icons.play-arrow;
+        has-icon: true;
+        compact: true;
+        scale: root.scale;
+        kind: ButtonKind.secondary;
+        clicked => { Studio.playing = !Studio.playing; }
+    }
+    Btn {
+        text: "Page comes into view";
+        icon: Icons.refresh;
+        has-icon: true;
+        compact: true;
+        scale: root.scale;
+        kind: ButtonKind.secondary;
+        clicked => { Studio.restart(); }
+    }
+    Btn {
+        // (lit while the theme's music and the home screen's sounds play: the preview
+        // follows the music)
+        text: "Sound";
+        icon: Icons.music-note;
+        has-icon: true;
+        compact: true;
+        scale: root.scale;
+        kind: Studio.music ? ButtonKind.primary : ButtonKind.secondary;
+        clicked => { Studio.music = !Studio.music; }
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
 component FieldRow inherits VerticalLayout {
     in property <StudioField> f;
     if root.f.first: VerticalLayout {
@@ -246,6 +285,19 @@ component FieldRow inherits VerticalLayout {
                         border-color: Palette.outline;
                     }
                 }
+            }
+            if root.f.kind == 5: IconCard {
+                height: 96px * self.k;
+                thumb: root.f.thumb;
+                has-thumb: root.f.thumb.width > 0;
+                label: root.f.label;
+                spec: root.f.unit;
+                custom: root.f.value > 0.5;
+                // (inside the group's box: no second outline)
+                background: transparent;
+                border-width: 0;
+                replace => { Studio.set-field("sys." + root.f.key, 1); }
+                revert => { Studio.set-field("sysoff." + root.f.key, 1); }
             }
             if root.f.kind == 4: HorizontalLayout {
                 height: Row.height;
@@ -701,35 +753,29 @@ export component StudioPage inherits Rectangle {
                         }
                     }
                 }
-                HorizontalLayout {
-                    spacing: 10px;
-                    Btn {
-                        text: Studio.playing ? "Pause" : "Play";
-                        icon: Studio.playing ? Icons.pause : Icons.play-arrow;
-                        has-icon: true;
-                        compact: true;
-                        kind: ButtonKind.secondary;
-                        clicked => { Studio.playing = !Studio.playing; }
+                // The preview's controls, resized to fit: a hidden full-size copy gives the
+                // width they need and the row scales down by the shortfall. (Sized from
+                // `controls` by name: a `parent.width` child would hand its minimum width up
+                // and stop the column shrinking.)
+                controls := Rectangle {
+                    // (its own minimum is none: the row scales instead)
+                    min-width: 0px;
+                    property <float> k: max(0.5, min(1.0, 0.97 * self.width / max(1px, full-row.preferred-width)));
+                    height: 32px * self.k;
+                    Rectangle {
+                        width: 0;
+                        height: 0;
+                        clip: true;
+                        opacity: 0;
+                        full-row := StudioControls { }
                     }
-                    Btn {
-                        text: "Page comes into view";
-                        icon: Icons.refresh;
-                        has-icon: true;
-                        compact: true;
-                        kind: ButtonKind.secondary;
-                        clicked => { Studio.restart(); }
+                    StudioControls {
+                        x: 0;
+                        y: 0;
+                        width: controls.width;
+                        height: controls.height;
+                        scale: controls.k;
                     }
-                    Btn {
-                        // (lit while the theme's music and the home screen's sounds play: the
-                        // preview follows the music)
-                        text: "Sound";
-                        icon: Icons.music-note;
-                        has-icon: true;
-                        compact: true;
-                        kind: Studio.music ? ButtonKind.primary : ButtonKind.secondary;
-                        clicked => { Studio.music = !Studio.music; }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
                 }
                 if Studio.show-area: Text {
                     text: "Drag the box on the preview to move where the particles start.";

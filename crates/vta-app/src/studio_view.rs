@@ -345,6 +345,7 @@ fn row(d: &Def, value: f32, swatch: Color, first: bool, options: Vec<SharedStrin
             options
         })),
         swatch,
+        thumb: Default::default(),
     }
 }
 
@@ -631,6 +632,7 @@ fn refresh_inspector(app: &AppWindow) {
     let rows = match &layer {
         Some(l) if l.kind == "custom" => studio_settings::wave_rows(page as u32),
         Some(l) if l.kind == "picture" => studio_settings::picture_rows(page as u32),
+        Some(l) if l.kind == "icons" => studio_settings::icons_rows(),
         None => studio_settings::page_rows(page as u32),
         _ => Vec::new(),
     };
@@ -655,7 +657,7 @@ fn refresh_inspector(app: &AppWindow) {
         ),
         Some(l) if l.kind == "icons" => (
             "Icons".to_string(),
-            "Hiding them here only affects the preview.".to_string(),
+            "Hiding them here only affects the preview. With the plugin, the theme can also give these system apps their own icons.".to_string(),
         ),
         Some(l) => (
             l.title.to_string(),
@@ -676,6 +678,13 @@ fn band_name(band: i32) -> String {
         Some(n) if i >= 0 => n.to_string(),
         _ => format!("bar {}", i - 5),
     }
+}
+
+/// After a reset: nothing is selected any more (its layer may be gone), and everything shows
+/// the new state.
+pub(crate) fn reset_done(app: &AppWindow) {
+    app.global::<Studio>().set_layer(-1);
+    refresh_all(app);
 }
 
 fn refresh_all(app: &AppWindow) {

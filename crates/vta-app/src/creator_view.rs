@@ -391,6 +391,17 @@ fn sim_bubble(page: i32, slot: i32, icon: Image, flat: Image, label: &str, kind:
         delay: next() * 150.0,
     }
 }
+/// The simulator's picture of a system app's own icon (Welcome Park and PS Store; the
+/// others have none).
+pub(crate) fn stock_system_icon(tag: &str) -> Option<Image> {
+    let (welcome, store) = stock_icons();
+    match tag {
+        "m_welcomePark" => Some(welcome.0),
+        "m_store" => Some(store.0),
+        _ => None,
+    }
+}
+
 /// The stand-ins for Welcome Park and PS Store (original art, see
 /// scripts/gen_sim_stock_icons.py): ((flat, sphere), (flat, sphere)), made once.
 fn stock_icons() -> ((Image, Image), (Image, Image)) {

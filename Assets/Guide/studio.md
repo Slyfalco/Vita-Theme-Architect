@@ -61,7 +61,11 @@ The home screen can follow the theme's background music. For each of Icons pulse
 
 ## System icons
 
-The plugin can give four stock apps the theme's own icon: PS Store, Welcome Park, Panorama Camera and Package Installer. Normal themes can't change these. The buttons are at the bottom of the page settings: click a page in the list on the left (or click the selected layer again) so the right-hand panel shows the page, then scroll down to System icons and use Set ... icon. Pick a picture and the app turns it into the 128 x 128 icon the Vita needs. Reset goes back to the stock icon.
+The plugin can give four stock apps the theme's own icon: PS Store, Welcome Park, Panorama Camera and Package Installer. Normal themes can't change these. They're listed as icon cards, like the creator's System Icons tab, when you select the Icons layer, and at the bottom of the page settings. Replace picks a picture and turns it into the 128 x 128 icon the Vita needs; Revert goes back to the stock icon.
+
+## Starting again
+
+At the bottom of the page settings (click a page in the list on the left), Reset page puts that page back to stock: its effects, wave render, custom wave, hidden picture and scroll animation go, and the theme-wide settings stay. Reset the whole theme removes everything the plugin adds, so the theme becomes a plain theme that doesn't need the plugin. Both ask first.
 
 ## The with and without plugin switch
 

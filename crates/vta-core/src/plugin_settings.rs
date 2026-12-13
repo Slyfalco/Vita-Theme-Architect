@@ -149,6 +149,18 @@ pub fn remove_page_wave(p: &mut PluginData, page: u32) {
     crate::effects::prune(p);
 }
 
+/// Puts page `page` back to stock: its effects, wave render and custom wave go (their
+/// definitions too once no page uses them), and every per-page setting.
+pub fn reset_page(p: &mut PluginData, page: u32) {
+    for id in crate::effects::page_effects(p, page) {
+        crate::effects::remove_effect(p, page, id);
+    }
+    remove_page_wave(p, page);
+    p.backgrounds.remove(&page);
+    tidy(p);
+    crate::effects::prune(p);
+}
+
 /// A new CustomWave holding every value of stock wave `stock` (the preset it starts from); its id.
 pub fn new_custom_wave(p: &mut PluginData, stock: usize) -> i32 {
     let id = custom_waves::all(p).iter().map(|w| w.0).max().unwrap_or(0) + 1;
@@ -439,6 +451,23 @@ mod tests {
         let node = custom_waves::find(&p, id).unwrap();
         let XmlNode::Element { attrs, .. } = node else { panic!() };
         assert!(attrs.iter().any(|(k, v)| k == "basedOn" && v == "stock:3"));
+    }
+
+    #[test]
+    fn resetting_a_page_leaves_the_others() {
+        let mut p = PluginData::default();
+        let ex = &crate::effects::EXAMPLES[0];
+        crate::effects::add_effect(&mut p, 1, ex.node(ex.image)).unwrap();
+        let kept = crate::effects::add_effect(&mut p, 2, ex.node(ex.image)).unwrap();
+        let id = new_custom_wave(&mut p, 4);
+        set_page_wave(&mut p, 1, Some(id));
+        set_hides_image(&mut p, 1, true);
+        reset_page(&mut p, 1);
+        assert!(crate::effects::page_effects(&p, 1).is_empty());
+        assert!(!hides_image(&p, 1) && custom_waves::find(&p, id).is_none());
+        assert_eq!(crate::effects::page_effects(&p, 2), vec![kept]);
+        reset_page(&mut p, 2);
+        assert!(p.is_empty());
     }
 
     #[test]

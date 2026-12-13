@@ -35,19 +35,20 @@ export component KeyChip inherits Rectangle {
     in property <string> text;
     in property <bool> on-primary: false;
     in property <color> fg: root.on-primary ? #ffffffd0 : Palette.text-mid;
-    height: 22px;
-    border-radius: 4px;
+    in property <float> scale: 1.0;   // shrink-to-fit rows scale the chip
+    height: 22px * root.scale;
+    border-radius: 4px * root.scale;
     background: root.on-primary ? #ffffff26 : Palette.inset;
     border-width: root.on-primary ? 0 : 1px;
     border-color: Palette.outline;
     HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 7px;
+        padding-left: 7px * root.scale;
+        padding-right: 7px * root.scale;
         Text {
             text: root.text;
             color: root.fg;
             font-family: Palette.mono-font;
-            font-size: Type.label-sm;
+            font-size: Type.label-sm * root.scale;
             vertical-alignment: center;
         }
     }
@@ -107,7 +108,7 @@ export component Btn inherits Rectangle {
             tint: root.fg;
             size: 18px * root.scale;
         }
-        Text {
+        if root.text != "": Text {
             text: root.text;
             color: root.fg;
             font-size: root.font-size * root.scale;
@@ -117,6 +118,7 @@ export component Btn inherits Rectangle {
         if root.hotkey != "": KeyChip {
             text: root.hotkey;
             on-primary: root.kind == ButtonKind.primary || root.kind == ButtonKind.success;
+            scale: root.scale;
             y: (parent.height - self.height) / 2;
         }
         if root.trailing-arrow: Icon {

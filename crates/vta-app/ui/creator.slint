@@ -344,6 +344,80 @@ component Thumb inherits Rectangle {
     }
 }
 
+// One icon's card (the System Icons tab, and the Studio's system icons): the round
+// picture, its name and format, custom or the console's own, and Replace / Revert.
+export component IconCard inherits Rectangle {
+    in property <image> thumb;
+    in property <bool> has-thumb;
+    in property <string> label;
+    in property <string> spec;
+    in property <bool> custom;
+    callback replace();
+    callback revert();
+    // Resized to fit: everything scales down when the card is narrower than its
+    // natural width (a narrow window or the Studio's inspector column).
+    out property <float> k: max(0.6, min(1.0, self.width / 340px));
+    border-radius: 12px;
+    background: Palette.surface2;
+    border-width: 1px;
+    border-color: Palette.outline.transparentize(40%);
+    HorizontalLayout {
+        padding: 12px * root.k;
+        spacing: 12px * root.k;
+        Thumb {
+            source: root.thumb;
+            has: root.has-thumb;
+            ratio: 1;
+            round: true;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                // (a long name in a narrow card goes onto a second line)
+                text: root.label;
+                color: Palette.text-hi;
+                font-size: Type.body-lg * root.k;
+                font-weight: 600;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            Text {
+                text: root.spec;
+                color: Palette.text-lo;
+                font-family: Palette.mono-font;
+                font-size: Type.label-sm * root.k;
+                overflow: elide;
+            }
+            Text {
+                // (unset = the console's own system icon; never put in the theme)
+                text: root.custom ? "● Custom" : "○ System icon";
+                color: root.custom ? Palette.success-text : Palette.text-lo;
+                font-size: Type.body-sm * root.k;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px * root.k;
+            Btn {
+                text: "Replace";
+                compact: true;
+                scale: root.k;
+                clicked => { root.replace(); }
+            }
+            Btn {
+                text: "Revert";
+                compact: true;
+                scale: root.k;
+                kind: ButtonKind.ghost;
+                enabled: root.custom;
+                clicked => { root.revert(); }
+            }
+        }
+    }
+}
+
 // One asset row (Main tab / UI images): thumbnail, name + spec, file, status, actions.
 component AssetRow inherits Rectangle {
     in property <AssetSlot> slot;
@@ -448,10 +522,12 @@ component Section inherits Panel {
                 alignment: start;
                 horizontal-stretch: 1;
                 Text {
+                    // (wraps in a narrow window, so the badge beside it keeps its room)
                     text: root.title;
                     color: Palette.text-hi;
                     font-size: Type.headline-lg;
                     font-weight: 600;
+                    wrap: word-wrap;
                 }
                 if root.subtitle != "": Text {
                     text: root.subtitle;
@@ -821,65 +897,18 @@ component IconsTab inherits VerticalLayout {
             property <length> cell-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
             property <length> cell-h: 96px;
             height: ceil(group.items.length / self.cols) * (self.cell-h + self.gap);
-            for s[i] in group.items: Rectangle {
+            for s[i] in group.items: IconCard {
                 x: mod(i, icons-grid.cols) * (icons-grid.cell-w + icons-grid.gap);
                 y: floor(i / icons-grid.cols) * (icons-grid.cell-h + icons-grid.gap);
                 width: icons-grid.cell-w;
                 height: icons-grid.cell-h;
-                border-radius: 12px;
-                background: Palette.surface2;
-                border-width: 1px;
-                border-color: Palette.outline.transparentize(40%);
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 12px;
-                    Thumb {
-                        source: s.thumb;
-                        has: s.has-thumb;
-                        ratio: 1;
-                        round: true;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 2px;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: s.label;
-                            color: Palette.text-hi;
-                            font-size: Type.body-lg;
-                            font-weight: 600;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: s.spec;
-                            color: Palette.text-lo;
-                            font-family: Palette.mono-font;
-                            font-size: Type.label-sm;
-                        }
-                        Text {
-                            // (unset = the console's own system icon; never put in the theme)
-                            text: s.file != "" ? "● Custom" : "○ System icon";
-                            color: s.file != "" ? Palette.success-text : Palette.text-lo;
-                            font-size: Type.body-sm;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 4px;
-                        Btn {
-                            text: "Replace";
-                            compact: true;
-                            clicked => { Creator.browse(s.id); }
-                        }
-                        Btn {
-                            text: "Revert";
-                            compact: true;
-                            kind: ButtonKind.ghost;
-                            enabled: s.file != "";
-                            clicked => { Creator.clear(s.id); }
-                        }
-                    }
-                }
+                thumb: s.thumb;
+                has-thumb: s.has-thumb;
+                label: s.label;
+                spec: s.spec;
+                custom: s.file != "";
+                replace => { Creator.browse(s.id); }
+                revert => { Creator.clear(s.id); }
             }
         }
     }
@@ -2574,15 +2603,47 @@ component SimPanel inherits Panel {
             }
         }
         // The theme uses the vtatheme plugin: see it with the plugin, or on a Vita without it.
-        if Creator.sim-uses-plugin: Rectangle {
-            height: 32px;
+        if Creator.sim-uses-plugin: look-seg := Rectangle {
+            // Resized to fit: the full labels, scaled down when a half is narrower than
+            // the longer label needs (measured on hidden full-size copies).
+            property <length> half: (self.width - 9px) / 2;
+            property <float> k: max(0.6, min(1.0, 0.97 * self.half / max(1px, max(long-with.preferred-width, long-without.preferred-width))));
+            min-width: 0px;
+            height: 32px * self.k;
             border-radius: 8px;
             background: Palette.inset;
+            Rectangle {
+                width: 0;
+                height: 0;
+                clip: true;
+                opacity: 0;
+                long-with := Segment { text: "With vtatheme plugin"; }
+                long-without := Segment { text: "Without plugin (stock)"; }
+            }
             HorizontalLayout {
+                // (sized from `look-seg` by name, so the labels never size the panel)
+                x: 0;
+                y: 0;
+                width: look-seg.width;
+                height: look-seg.height;
                 padding: 3px;
                 spacing: 3px;
-                Segment { min-width: 0px; horizontal-stretch: 1; text: "With vtatheme plugin"; selected: Creator.sim-plugin-look; clicked => { Creator.sim-plugin-look = true; } }
-                Segment { min-width: 0px; horizontal-stretch: 1; text: "Without plugin (stock)"; selected: !Creator.sim-plugin-look; clicked => { Creator.sim-plugin-look = false; } }
+                Segment {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    scale: look-seg.k;
+                    text: "With vtatheme plugin";
+                    selected: Creator.sim-plugin-look;
+                    clicked => { Creator.sim-plugin-look = true; }
+                }
+                Segment {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    scale: look-seg.k;
+                    text: "Without plugin (stock)";
+                    selected: !Creator.sim-plugin-look;
+                    clicked => { Creator.sim-plugin-look = false; }
+                }
             }
         }
         Rectangle {
@@ -2863,27 +2924,28 @@ component CreatorTab inherits Rectangle {
     in property <image> icon;
     in property <string> badge;
     in property <bool> selected;
+    in property <float> scale: 1.0;   // the tab bar scales down to fit a narrow window
     callback clicked();
-    height: Density.compact ? 40px : 48px;
+    height: (Density.compact ? 40px : 48px) * root.scale;
     horizontal-stretch: 0;
-    border-radius: 10px;
+    border-radius: 10px * root.scale;
     background: root.selected ? Palette.primary : touch.has-hover ? Palette.surface3 : transparent;
-    drop-shadow-blur: root.selected ? 14px : 0;
+    drop-shadow-blur: root.selected ? 14px * root.scale : 0;
     drop-shadow-color: Palette.primary.transparentize(55%);
     // The layout sizes the tab, so the highlight always wraps the whole label.
     HorizontalLayout {
-        padding-left: Density.narrow ? 10px : 14px;
-        padding-right: Density.narrow ? 10px : 14px;
-        spacing: Density.narrow ? 6px : 10px;
+        padding-left: (Density.narrow ? 10px : 14px) * root.scale;
+        padding-right: (Density.narrow ? 10px : 14px) * root.scale;
+        spacing: (Density.narrow ? 6px : 10px) * root.scale;
         Icon {
             source: root.icon;
-            size: Density.narrow ? 18px : 20px;
+            size: (Density.narrow ? 18px : 20px) * root.scale;
             tint: root.selected ? Palette.on-primary : Palette.text-mid;
         }
         Text {
             text: root.text;
             color: root.selected ? Palette.on-primary : Palette.text-hi;
-            font-size: Type.body-md;
+            font-size: Type.body-md * root.scale;
             font-weight: root.selected ? 600 : 500;
             vertical-alignment: center;
         }
@@ -2892,12 +2954,76 @@ component CreatorTab inherits Rectangle {
             KeyChip {
                 text: root.badge;
                 on-primary: root.selected;
+                scale: root.scale;
             }
         }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// The creator's tab bar; `scale` shrinks the whole bar to fit a narrow window.
+component CreatorTabs inherits HorizontalLayout {
+    in property <float> scale: 1.0;
+    padding: (Density.compact ? 6px : 8px) * root.scale;
+    spacing: 6px * root.scale;
+    CreatorTab {
+        text: "Main";
+        icon: Icons.image;
+        scale: root.scale;
+        badge: Creator.required-ready == Creator.required-total ? "" : Creator.required-ready + "/" + Creator.required-total;
+        selected: Creator.tab == 0;
+        clicked => { Creator.tab = 0; }
+    }
+    CreatorTab {
+        text: "Home Pages (2-10)";
+        icon: Icons.wallpaper;
+        scale: root.scale;
+        badge: Creator.pages.length + "/9";
+        selected: Creator.tab == 1;
+        clicked => { Creator.tab = 1; }
+    }
+    CreatorTab {
+        text: "System Icons";
+        icon: Icons.apps;
+        scale: root.scale;
+        badge: Creator.icons-custom + "/17";
+        selected: Creator.tab == 2;
+        clicked => { Creator.tab = 2; }
+    }
+    CreatorTab {
+        text: "Colors & UI Images";
+        icon: Icons.palette;
+        scale: root.scale;
+        selected: Creator.tab == 3;
+        clicked => { Creator.tab = 3; }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    VerticalLayout {
+        alignment: center;
+        Btn {
+            text: "vtatheme Plugin Studio";
+            icon: Icons.stacks;
+            has-icon: true;
+            compact: Density.compact;
+            scale: root.scale;
+            kind: ButtonKind.secondary;
+            clicked => { Creator.open-studio(); }
+        }
+    }
+    if Creator.ai-available: VerticalLayout {
+        alignment: center;
+        Btn {
+            text: "AI Icon Generator";
+            hotkey: "Ctrl+G";
+            icon: Icons.auto-awesome;
+            has-icon: true;
+            compact: Density.compact;
+            scale: root.scale;
+            clicked => { Creator.open-icon-generator(); }
+        }
     }
 }
 
@@ -2947,62 +3073,28 @@ export component CreatorPage inherits Rectangle {
                 }
             }
         }
-        // Tab bar
-        Panel {
-            height: Density.compact ? 52px : 64px;
-            HorizontalLayout {
-                padding: Density.compact ? 6px : 8px;
-                spacing: 6px;
-                CreatorTab {
-                    text: "Main";
-                    icon: Icons.image;
-                    badge: Creator.required-ready == Creator.required-total ? "" : Creator.required-ready + "/" + Creator.required-total;
-                    selected: Creator.tab == 0;
-                    clicked => { Creator.tab = 0; }
-                }
-                CreatorTab {
-                    text: Density.narrow ? "Home Pages" : "Home Pages (2-10)";
-                    icon: Icons.wallpaper;
-                    badge: Creator.pages.length + "/9";
-                    selected: Creator.tab == 1;
-                    clicked => { Creator.tab = 1; }
-                }
-                CreatorTab {
-                    text: "System Icons";
-                    icon: Icons.apps;
-                    badge: Creator.icons-custom + "/17";
-                    selected: Creator.tab == 2;
-                    clicked => { Creator.tab = 2; }
-                }
-                CreatorTab {
-                    text: Density.narrow ? "Colors & UI" : "Colors & UI Images";
-                    icon: Icons.palette;
-                    selected: Creator.tab == 3;
-                    clicked => { Creator.tab = 3; }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                VerticalLayout {
-                    alignment: center;
-                    Btn {
-                        text: Density.narrow ? "vtatheme Studio" : "vtatheme Plugin Studio";
-                        icon: Icons.stacks;
-                        has-icon: true;
-                        compact: Density.compact;
-                        kind: ButtonKind.secondary;
-                        clicked => { Creator.open-studio(); }
-                    }
-                }
-                if Creator.ai-available: VerticalLayout {
-                    alignment: center;
-                    Btn {
-                        text: Density.narrow ? "AI Icons" : "AI Icon Generator";
-                        hotkey: Density.narrow ? "" : "Ctrl+G";
-                        icon: Icons.auto-awesome;
-                        has-icon: true;
-                        compact: Density.compact;
-                        clicked => { Creator.open-icon-generator(); }
-                    }
-                }
+        // Tab bar: resized to fit. A hidden full-size copy gives the width it needs, and
+        // the bar scales down by the shortfall, so it never runs past the window.
+        tab-bar := Panel {
+            // (its own minimum is none: the tabs scale instead; 0.96 leaves room for the
+            // parts that keep their size, like hotkey chips)
+            min-width: 0px;
+            property <float> k: max(0.6, min(1.0, 0.96 * self.width / max(1px, full-tabs.preferred-width)));
+            height: (Density.compact ? 52px : 64px) * self.k;
+            Rectangle {
+                width: 0;
+                height: 0;
+                clip: true;
+                opacity: 0;
+                full-tabs := CreatorTabs { }
+            }
+            CreatorTabs {
+                // (sized from `tab-bar` by name, so the tabs never size the page)
+                x: 0;
+                y: 0;
+                width: tab-bar.width;
+                height: tab-bar.height;
+                scale: tab-bar.k;
             }
         }
         HorizontalLayout {

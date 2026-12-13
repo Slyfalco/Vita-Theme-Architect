@@ -69,6 +69,7 @@ const PAGE: &str = "THIS PAGE";
 const THEME: &str = "WHOLE THEME";
 const MUSIC: &str = "MUSIC";
 const ICONS: &str = "SYSTEM ICONS";
+const RESET: &str = "START AGAIN";
 const PICK: &str = "WAVE";
 const COLOURS: &str = "COLOURS";
 const MOTION: &str = "MOTION";
@@ -98,6 +99,7 @@ impl Rows {
             unit: unit.into(),
             options: ModelRc::new(VecModel::from(options.iter().map(|o| SharedString::from(*o)).collect::<Vec<_>>())),
             swatch,
+            thumb: Default::default(),
         });
     }
     fn switch(&mut self, key: &str, label: &str, group: &str, on: bool) {
@@ -109,6 +111,41 @@ impl Rows {
     fn button(&mut self, key: &str, label: &str, group: &str) {
         self.push(key.into(), label, group, 4, 0.0, (0.0, 1.0, 1.0), "", &[], Color::default());
     }
+    /// An icon card (as the creator's System Icons tab shows them): `tag` names the icon.
+    fn icon_card(&mut self, tag: &str, label: &str, group: &str, custom: bool, thumb: slint::Image) {
+        self.push(tag.into(), label, group, 5, if custom { 1.0 } else { 0.0 }, (0.0, 1.0, 1.0), "128×128 PNG", &[], Color::default());
+        if let Some(f) = self.out.last_mut() {
+            f.thumb = thumb;
+        }
+    }
+}
+
+/// The system apps whose icons the plugin can change, as icon cards: each with its picture
+/// (the theme's own, else the console's where the simulator has one).
+fn system_icon_cards(r: &mut Rows, p: &PluginData) {
+    for (tag, name) in SYSTEM_ICONS {
+        let own = ps::system_icon(p, tag);
+        let thumb = own
+            .as_deref()
+            .and_then(creator::plugin_file)
+            .and_then(|f| image::open(f).ok())
+            .map(|img| {
+                let img = img.thumbnail(128, 128).to_rgba8();
+                slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()))
+            })
+            .or_else(|| creator::stock_system_icon(tag))
+            .unwrap_or_default();
+        r.icon_card(tag, name, ICONS, own.is_some(), thumb);
+    }
+}
+
+/// The icons layer's inspector: the system icons the plugin can change.
+pub fn icons_rows() -> Vec<StudioField> {
+    creator::plugin(|p| {
+        let mut r = Rows::default();
+        system_icon_cards(&mut r, p);
+        r.out
+    })
 }
 
 fn swatch_of(v: &[f32]) -> Color {
@@ -169,15 +206,9 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
             }
         }
 
-        for (tag, name) in SYSTEM_ICONS {
-            match ps::system_icon(p, tag) {
-                Some(_) => {
-                    r.button(&format!("sys.{tag}"), &format!("Change {name}"), ICONS);
-                    r.button(&format!("sysoff.{tag}"), &format!("Reset {name}"), ICONS);
-                }
-                None => r.button(&format!("sys.{tag}"), &format!("Set {name} icon"), ICONS),
-            }
-        }
+        system_icon_cards(&mut r, p);
+        r.button("reset.page", &format!("Reset page {page} to stock"), RESET);
+        r.button("reset.theme", "Reset the whole theme (no plugin)", RESET);
         r.out
     })
 }
@@ -359,6 +390,20 @@ pub fn set(app: &AppWindow, page: u32, key: &str, v: f32) -> bool {
                         let n = if color { 4 } else { 1 };
                         ps::set_music_ui(p, attr, Some((&band, &nums[..n])));
                     }
+                });
+            } else if key == "reset.page" {
+                let text = format!(
+                    "Page {page} loses everything the plugin adds to it: its effects, wave render, custom wave, hidden picture and scroll animation. The theme-wide settings stay."
+                );
+                crate::dialogs::confirm(app, crate::DialogIcon::Question, "Reset this page?", &text, "Reset page", true, move |app| {
+                    creator::edit_plugin(app, |p, _| ps::reset_page(p, page));
+                    crate::studio_view::reset_done(app);
+                });
+            } else if key == "reset.theme" {
+                let text = "Everything the plugin adds to this theme is removed: every page's effects and waves, the animations, tilt, icon layouts, music settings and system icons. The theme becomes a plain theme that doesn't need the plugin.";
+                crate::dialogs::confirm(app, crate::DialogIcon::Question, "Reset the whole theme?", text, "Reset everything", true, |app| {
+                    creator::edit_plugin(app, |p, _| *p = PluginData::default());
+                    crate::studio_view::reset_done(app);
                 });
             } else if let Some(tag) = key.strip_prefix("sysoff.") {
                 edit(&|p| ps::set_system_icon(p, tag, None));

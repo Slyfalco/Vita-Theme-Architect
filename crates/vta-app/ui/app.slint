@@ -44,8 +44,9 @@ export component AppWindow inherits Window {
     icon: @image-url("../../../Assets/app_icon.png");
     no-frame: !Shell.native-frame;
     // A 4K screen at 300% is 1280x720 logical *including* the taskbar, so the
-    // minimum has to sit below that; compact/narrow density keeps it usable.
-    min-width: 1100px;
+    // minimum has to sit below that; compact/narrow density keeps it usable. At this
+    // width everything fits, with shorter labels where needed (nothing runs off the edge).
+    min-width: 1200px;
     min-height: 620px;
     preferred-width: 1600px;
     preferred-height: 960px;
