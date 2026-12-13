@@ -34,7 +34,7 @@ Each page has a stock wave, chosen on the creator's Home Pages tab. Vitas withou
 
 With the plugin a page can show one of these instead:
 
-- A custom wave: one of the Vita's waves with your own colours and motion, drawn by the Vita itself. Start from this page's wave, any stock wave, or a custom wave another page already has (then changes show on both pages). Preset loads all the values of a stock wave again, replacing what you changed. The wave keeps every value itself, so it looks the same on every Vita. Show every value lists all the numbers the Vita's wave uses, section by section, to change anything.
+- A custom wave: one of the Vita's waves with your own colours and motion, drawn by the Vita itself. Start from this page's wave, any stock wave, or a custom wave another page already has (then changes show on both pages). Preset loads all the values of a stock wave again, replacing what you changed. The wave keeps every value itself, so it looks the same on every Vita. Wave follows tilt off holds the wave's camera still when the Vita is tilted. Show every value lists all the numbers the Vita's wave uses, section by section, to change anything.
 - A wave render: drawn by the plugin in the stock wave's place, from Blank or a preset such as PS3 style or Equaliser bars. It has its own layers, sky and music settings.
 
 Remove either one with its bin to get the stock wave back.

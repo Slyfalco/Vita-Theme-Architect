@@ -189,6 +189,40 @@ pub fn set_wave_word(p: &mut PluginData, id: i32, word: usize, v: f32) {
     custom_waves::write(node, &full);
 }
 
+/// WaveRenderer words: pitch_max (the lower bound), pitch_rest, pitch_min, roll_max.
+const PITCH_MAX: usize = 0x280 / 4;
+const PITCH_REST: usize = 0x284 / 4;
+const PITCH_MIN: usize = 0x288 / 4;
+const ROLL_MAX: usize = 0x290 / 4;
+
+/// Whether a wave's camera follows the Vita's tilt (its pitch limits leave room, or it can roll).
+pub fn wave_follows_tilt(v: &WaveValues) -> bool {
+    (v.0[PITCH_MIN] - v.0[PITCH_MAX]).abs() > 1e-4 || v.0[ROLL_MAX].abs() > 1e-4
+}
+
+/// Turns a custom wave's tilt on or off. Off holds the camera at its rest angle (both pitch
+/// limits on it, no roll), which the Vita then can't move; on takes the limits back from the
+/// stock wave it's based on.
+pub fn set_wave_tilt(p: &mut PluginData, id: i32, on: bool) {
+    let Some(node) = custom_wave_mut(p, id) else { return };
+    let mut v = custom_waves::values(node);
+    if on {
+        let mut stock = WaveValues::stock(custom_waves::based_on(node).min(30));
+        if !wave_follows_tilt(&stock) {
+            stock = WaveValues::stock(0);
+        }
+        v.0[PITCH_MAX] = stock.0[PITCH_MAX];
+        v.0[PITCH_MIN] = stock.0[PITCH_MIN];
+        v.0[ROLL_MAX] = stock.0[ROLL_MAX];
+    } else {
+        let rest = v.0[PITCH_REST];
+        v.0[PITCH_MAX] = rest;
+        v.0[PITCH_MIN] = rest;
+        v.0[ROLL_MAX] = 0.0;
+    }
+    custom_waves::write(node, &v);
+}
+
 /// A wave value as section + field name (the plugin's names) and its offset in the value block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaveField {
@@ -429,6 +463,20 @@ mod tests {
         let node = custom_waves::find(&p, id).unwrap();
         let XmlNode::Element { attrs, .. } = node else { panic!() };
         assert!(attrs.iter().any(|(k, v)| k == "basedOn" && v == "stock:3"));
+    }
+
+    #[test]
+    fn a_custom_wave_can_stop_following_the_tilt() {
+        let mut p = PluginData::default();
+        let id = new_custom_wave(&mut p, 12);
+        set_page_wave(&mut p, 1, Some(id));
+        let v = |p: &PluginData| custom_waves::page_values(p, 1).unwrap();
+        assert!(wave_follows_tilt(&v(&p)));
+        set_wave_tilt(&mut p, id, false);
+        assert!(!wave_follows_tilt(&v(&p)));
+        assert_eq!(v(&p).0[PITCH_MAX], v(&p).0[PITCH_REST]);
+        set_wave_tilt(&mut p, id, true);
+        assert_eq!(v(&p).0, WaveValues::stock(12).0);
     }
 
     #[test]

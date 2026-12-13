@@ -82,6 +82,10 @@ pub fn may_close(app: &AppWindow) -> bool {
     if unsaved.is_none() && alt_held() {
         return true;
     }
+    // Staying open to ask: the window comes back to the front, so the question (or the note
+    // below) is seen. Closed from the taskbar while minimised, it would otherwise stay hidden
+    // and the app would look closed while it runs on.
+    bring_to_front(app);
     if d.get_open() {
         // (another question is showing: don't replace it; closing again while
         // this note shows (5 s, as the toast) forces it)
@@ -118,6 +122,16 @@ pub fn may_close(app: &AppWindow) -> bool {
         },
     );
     false
+}
+
+fn bring_to_front(app: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    app.window().set_minimized(false);
+    app.window().with_winit_window(|w| {
+        w.set_minimized(false);
+        w.set_visible(true);
+        w.focus_window();
+    });
 }
 
 /// What quitting now would lose or cut off, in a sentence (None if nothing): a

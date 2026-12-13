@@ -199,6 +199,8 @@ pub fn wave_rows(page: u32) -> Vec<StudioField> {
         // (loading one replaces every value)
         r.choice("cw.base", "Preset", PICK, &names, custom_waves::based_on(node));
         let v = custom_waves::values(node);
+        // (off: the Vita's tilt doesn't turn this wave's camera)
+        r.switch("cw.tilt", "Wave follows tilt", MOTION, ps::wave_follows_tilt(&v));
         for (i, f) in WAVE_FIELDS.iter().enumerate() {
             let (label, lo, hi, step, unit) = WAVE_LABELS[i];
             let at = |k: usize| v.0[f.offset / 4 + k];
@@ -326,6 +328,11 @@ pub fn set(app: &AppWindow, page: u32, key: &str, v: f32) -> bool {
             }
         }),
         "cw.all" => SHOW_ALL.with(|c| c.set(v > 0.5)),
+        "cw.tilt" => edit(&|p| {
+            if let Some(id) = page_custom(p, page) {
+                ps::set_wave_tilt(p, id, v > 0.5);
+            }
+        }),
         _ => {
             if let Some(rest) = key.strip_prefix("mu.") {
                 let Some((attr, part)) = rest.split_once('.') else { return true };
