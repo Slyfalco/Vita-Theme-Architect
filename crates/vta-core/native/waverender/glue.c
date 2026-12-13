@@ -89,6 +89,18 @@ void vta_app_wr_set(void *p, const vta_wavefx *g) {
 	v->morphing = 0;
 }
 
+/* Another page's WaveRender takes this one over: it becomes g over secs, by the plugin's own
+ * morph (vta_video_morph). 0 when it can (the same picture size), else -1. */
+int vta_app_wr_morph(void *p, const vta_wavefx *g, float secs) {
+	vta_video *v = (vta_video *)p;
+	if (!v || g->ph != v->wf.ph || (g->pw > 480 ? 480 : g->pw < 16 ? 16 : g->pw) != v->wf.pw)
+		return -1;
+	v->mo_req = *g;
+	v->mo_req_secs = secs;
+	v->mo_seq += 2; /* a new request (even: not being written) */
+	return 0;
+}
+
 void vta_app_wr_music(int playing, float level, float bass, float mid, float treble, float beat, const float *bars) {
 	M.playing = playing;
 	M.level = level, M.bass = bass, M.mid = mid, M.treble = treble, M.beat = beat;

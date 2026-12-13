@@ -25,6 +25,8 @@ use vta_core::vita_wave::{VitaWave, WaveValues};
 struct State {
     page: usize,
     stage: FxStage,
+    /// the stock wave across page switches (None: the next frame starts without one)
+    switch: Option<crate::wave::Switch>,
     stage_key: (usize, u64, u64),
     /// Effects hidden in the preview (by id), and a count of visibility changes.
     hidden: BTreeSet<i32>,
@@ -46,6 +48,7 @@ thread_local! {
     static ST: RefCell<State> = RefCell::new(State {
         page: 0,
         stage: FxStage::default(),
+        switch: None,
         stage_key: (usize::MAX, 0, 0),
         hidden: BTreeSet::new(),
         vis_gen: 0,
@@ -1246,11 +1249,25 @@ fn tick_frame(app: &AppWindow) {
             }
             st.still = Some(now);
         }
-        let f = st.stage.render();
+        // the stock wave through a page switch, as the Vita and the plugin run it
         let stock = pages.get(st.page).map(|p| p.2).unwrap_or(0);
         let values = studio_settings::page_wave_values(page_no(st.page), stock);
+        let hides = st.stage.hides_wave();
+        let playing = s.get_playing();
+        let sw = st.switch.get_or_insert_with(|| crate::wave::Switch::new(values, hides));
+        if playing {
+            sw.step(values, hides, dt);
+        } else {
+            // (paused: the page as it is once in, no switch half-way)
+            sw.snap(values, hides);
+        }
+        let (shown, now, gate) = (sw.shown(), sw.values(), sw.gate());
+        if !playing {
+            st.stage.settle();
+        }
+        let f = st.stage.render(gate);
         crate::wave::set_music(crate::wave::Sim::Studio, creator::plugin(|p| vta_core::custom_waves::page_music(p, page_no(st.page))));
-        s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame_values(crate::wave::Sim::Studio, values, st.clock) });
+        s.set_wave(if shown { crate::wave::frame_values(crate::wave::Sim::Studio, now, st.clock) } else { Image::default() });
         s.set_fx_behind_picture(f.behind_picture);
         s.set_fx_behind_icons(f.behind_icons);
         s.set_fx_front(f.front);

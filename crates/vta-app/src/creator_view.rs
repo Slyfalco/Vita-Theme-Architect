@@ -217,9 +217,8 @@ thread_local! {
     static SIM_LOOP_EDIT: RefCell<(String, std::time::Instant)> = RefCell::new((String::new(), std::time::Instant::now()));
     /// The temporary AT9 made for a non-AT9 BGM (deleted when replaced).
     static SIM_TEMP_AT9: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    /// The cross-fade between page waves: from, to, and when it started.
-    static WAVE_FADE: RefCell<(WaveValues, WaveValues, Option<std::time::Instant>)> =
-        RefCell::new((crate::wave::stock(DEFAULT_WAVE), crate::wave::stock(DEFAULT_WAVE), None));
+    /// The stock wave across page switches; None: start the next frame without a transition.
+    static WAVE_SWITCH: RefCell<Option<crate::wave::Switch>> = const { RefCell::new(None) };
     /// Every simulator page's picture as the theme has it (the plugin can hide some).
     static SIM_PAGE_IMGS: RefCell<Vec<Image>> = const { RefCell::new(Vec::new()) };
     /// The plugin data and look the simulator's pages were last shown with.
@@ -969,32 +968,49 @@ pub(crate) fn page_effects_preview(page: u32, hidden: &BTreeSet<i32>) -> Vec<cra
 
 /// The simulator's effects for this frame (pages are 0-based there). True when they hide the
 /// page's stock wave.
-fn sim_effects(c: &Creator, dt: f32) -> bool {
+/// One frame of the simulator's wave layer: the page's effects and the stock wave, through a
+/// page switch as the plugin runs one (fx_render::FxStage, wave::Switch). The stock wave's frame.
+fn sim_wave_frame(c: &Creator, dt: f32, target: WaveValues, secs: f32) -> Image {
     let page = c.get_sim_page().max(0);
     // (the stock look has none: a gen no plugin data has)
     let gen = if sim_plugin_look(c) { plugin_gen() } else { u64::MAX };
+    let fresh = WAVE_SWITCH.with(|w| w.borrow().is_none());
     SIM_FX.with(|s| {
         let mut s = s.borrow_mut();
         let (stage, at_page, at_gen) = &mut *s;
         if *at_page != page || *at_gen != gen {
             let fx = if gen == u64::MAX { Vec::new() } else { page_effects_preview(page as u32 + 1, &BTreeSet::new()) };
-            stage.set(fx, *at_page != page);
+            stage.set(fx, *at_page != page && !fresh);
             *at_page = page;
             *at_gen = gen;
         }
+        if fresh {
+            stage.settle();
+        }
+        stage.step(dt);
+        let hides = stage.hides_wave();
+        let (shown, values, gate) = WAVE_SWITCH.with(|w| {
+            let mut w = w.borrow_mut();
+            let sw = w.get_or_insert_with(|| crate::wave::Switch::new(target, hides));
+            sw.step(target, hides, dt);
+            (sw.shown(), sw.values(), sw.gate())
+        });
         if stage.is_empty() {
             if c.get_sim_fx_on() {
                 c.set_sim_fx_on(false);
             }
-            return false;
+        } else {
+            let f = stage.render(gate);
+            c.set_sim_fx_behind_picture(f.behind_picture);
+            c.set_sim_fx_behind_icons(f.behind_icons);
+            c.set_sim_fx_front(f.front);
+            c.set_sim_fx_on(true);
         }
-        stage.step(dt);
-        let f = stage.render();
-        c.set_sim_fx_behind_picture(f.behind_picture);
-        c.set_sim_fx_behind_icons(f.behind_icons);
-        c.set_sim_fx_front(f.front);
-        c.set_sim_fx_on(true);
-        f.hides_wave
+        if shown {
+            crate::wave::frame_values(crate::wave::Sim::Creator, values, secs)
+        } else {
+            Image::default()
+        }
     })
 }
 
@@ -1578,7 +1594,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
     });
 
     // The simulator's background wave and effects: 60 fps, like the Vita's home screen, while
-    // the creator shows it; cross-fades to the next page's wave type when the page changes.
+    // the creator shows it; switches page as the Vita does with the plugin (sim_wave_frame).
     let a = app.as_weak();
     let started = std::time::Instant::now();
     let last = std::cell::Cell::new(std::time::Instant::now());
@@ -1610,32 +1626,10 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
             // Behind the lock screen (or away from the creator) the home wave is
             // simply the page's wave: unlocking or coming back shows it as it
             // is, not morphing in from another one.
-            WAVE_FADE.with(|f| *f.borrow_mut() = (target, target, None));
+            WAVE_SWITCH.with(|w| *w.borrow_mut() = None);
             return;
         }
-        let (from, to, fade) = WAVE_FADE.with(|f| {
-            let mut f = f.borrow_mut();
-            if f.1 != target {
-                // Start from wherever the current fade has got to.
-                let k = f.2.map(|s| (s.elapsed().as_secs_f32() / 1.1).min(1.0)).unwrap_or(1.0);
-                let now = crate::wave::morph(&f.0, &f.1, k * k * (3.0 - 2.0 * k));
-                *f = (now, target, Some(std::time::Instant::now()));
-            }
-            // The console takes about a second to morph one wave into the next.
-            let fade = f.2.map(|s| s.elapsed().as_secs_f32() / 1.1).unwrap_or(1.0);
-            if fade >= 1.0 {
-                f.0 = f.1;
-                f.2 = None;
-            }
-            let k = fade.min(1.0);
-            (f.0, f.1, k * k * (3.0 - 2.0 * k))
-        });
-        // (a drawn wave or a backdrop takes the stock wave's place: it's off, as on the Vita)
-        let wave = if sim_effects(&c, dt) {
-            Image::default()
-        } else {
-            crate::wave::frame(crate::wave::Sim::Creator, &from, &to, fade, started.elapsed().as_secs_f32())
-        };
+        let wave = sim_wave_frame(&c, dt, target, started.elapsed().as_secs_f32());
         c.set_sim_wave(wave);
     });
     WAVE_TIMER.with(|slot| *slot.borrow_mut() = Some(wave_timer));

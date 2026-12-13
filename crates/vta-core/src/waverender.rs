@@ -90,6 +90,7 @@ extern "C" {
     fn vta_app_wr_layout(o: *mut i32);
     fn vta_app_wr_new(g: *const WaveFx, fps: f32) -> *mut std::ffi::c_void;
     fn vta_app_wr_set(v: *mut std::ffi::c_void, g: *const WaveFx);
+    fn vta_app_wr_morph(v: *mut std::ffi::c_void, g: *const WaveFx, secs: f32) -> i32;
     fn vta_app_wr_music(playing: i32, level: f32, bass: f32, mid: f32, treble: f32, beat: f32, bars: *const f32);
     fn vta_app_wr_frame(v: *mut std::ffi::c_void, f: i32, rgba: *mut u8);
     fn vta_app_wr_free(v: *mut std::ffi::c_void);
@@ -586,6 +587,16 @@ impl WaveSim {
         }
         self.g = *g;
         unsafe { vta_app_wr_set(self.ptr, g) };
+    }
+
+    /// Becomes `g` over `secs` by the plugin's own morph, as when the Vita moves to a page with
+    /// another WaveRender; false when it can't (another picture size).
+    pub fn morph(&mut self, g: &WaveFx, secs: f32) -> bool {
+        if unsafe { vta_app_wr_morph(self.ptr, g, secs) } != 0 {
+            return false;
+        }
+        self.g = *g;
+        true
     }
 
     /// Moves the clock on by `dt` seconds (frames at the plugin's 30 fps).

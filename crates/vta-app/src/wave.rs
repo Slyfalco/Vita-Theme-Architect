@@ -138,10 +138,95 @@ pub fn morph(a: &WaveValues, b: &WaveValues, t: f32) -> WaveValues {
     WaveValues(std::array::from_fn(|i| a.0[i] + (b.0[i] - a.0[i]) * t))
 }
 
-/// One frame of wave `from` morphing into `to` by `fade` (0..1), at `secs` on `sim`'s clock.
-pub fn frame(sim: Sim, from: &WaveValues, to: &WaveValues, fade: f32, secs: f32) -> Image {
-    let values = if from == to || fade >= 1.0 { *to } else { morph(from, to, fade) };
-    frame_values(sim, values, secs)
+/// How long the Vita takes to morph the wave to the next page's (the switch's interval; the
+/// plugin fades its effects over the same time).
+pub const SWITCH_SECS: f32 = 1.1;
+/// The Vita's all-black stock wave (effects_black), which a page with a drawn wave or a backdrop
+/// switches to before the plugin turns the stock wave off.
+pub const BLACK_WAVE: i32 = 11;
+/// After that morph, the stock wave goes off this much later (the plugin's WAVE_OFF_MARGIN_US).
+const OFF_MARGIN: f32 = 0.15;
+/// A drawn wave fades in over this once the stock wave is off (the plugin's WR_FADE).
+const GATE_SECS: f32 = 0.3;
+
+/// The stock wave layer across page switches, as the Vita and the plugin run it: the wave morphs
+/// to the next page's values; a page whose wave the plugin replaces (a WaveRender, a backdrop,
+/// hideWave) morphs to the black wave, and once that is done the stock wave is turned off and
+/// the drawn wave fades in (the gate). Back on a stock page the stock wave is on again at once,
+/// morphing from black, and the drawn wave is gone at once.
+pub struct Switch {
+    from: WaveValues,
+    to: WaveValues,
+    t: f32,
+    off: bool,
+    off_in: Option<f32>,
+    gate: f32,
+}
+
+impl Switch {
+    pub fn new(values: WaveValues, hides: bool) -> Switch {
+        let mut s = Switch { from: values, to: values, t: SWITCH_SECS, off: false, off_in: None, gate: 0.0 };
+        s.snap(values, hides);
+        s
+    }
+
+    /// Straight to this page's state, no transition (behind the lock screen, the first frame).
+    pub fn snap(&mut self, values: WaveValues, hides: bool) {
+        let v = if hides { stock(BLACK_WAVE) } else { values };
+        *self = Switch { from: v, to: v, t: SWITCH_SECS, off: hides, off_in: None, gate: if hides { 1.0 } else { 0.0 } };
+    }
+
+    fn k(&self) -> f32 {
+        let u = (self.t / SWITCH_SECS).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+
+    /// The page shown wants these values (or hides the stock wave); `dt` seconds on.
+    pub fn step(&mut self, values: WaveValues, hides: bool, dt: f32) {
+        let want = if hides { stock(BLACK_WAVE) } else { values };
+        if want != self.to {
+            // (from wherever the morph has got to)
+            self.from = self.values();
+            self.to = want;
+            self.t = 0.0;
+            if hides && !self.off && self.off_in.is_none() {
+                self.off_in = Some(SWITCH_SECS + OFF_MARGIN);
+            }
+        }
+        if !hides {
+            self.off_in = None;
+            self.off = false;
+        } else if !self.off && self.off_in.is_none() {
+            self.off_in = Some((SWITCH_SECS - self.t).max(0.0) + OFF_MARGIN);
+        }
+        self.t += dt;
+        if let Some(d) = self.off_in.as_mut() {
+            *d -= dt;
+            if *d <= 0.0 {
+                self.off_in = None;
+                self.off = true;
+            }
+        }
+        self.gate = if self.off { (self.gate + dt / GATE_SECS).min(1.0) } else { 0.0 };
+    }
+
+    /// The stock wave shows (it isn't turned off).
+    pub fn shown(&self) -> bool {
+        !self.off
+    }
+
+    /// How much of the drawn wave shows (0 while the stock wave is on).
+    pub fn gate(&self) -> f32 {
+        self.gate
+    }
+
+    /// The stock wave's values now.
+    pub fn values(&self) -> WaveValues {
+        if self.t >= SWITCH_SECS {
+            return self.to;
+        }
+        morph(&self.from, &self.to, self.k())
+    }
 }
 
 /// One frame of a wave with these values (a stock wave or a CustomWave).
@@ -162,4 +247,39 @@ pub fn frame_values(sim: Sim, values: WaveValues, secs: f32) -> Image {
         }
         Image::from_rgba8(buf)
     })
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn slot_11_is_the_black_wave() {
+        assert_eq!(vta_core::vita_wave_stock::NAMES[BLACK_WAVE as usize], "effects_black");
+    }
+
+    #[test]
+    fn a_drawn_wave_waits_for_the_black_wave_then_fades_in() {
+        let (a, b) = (stock(3), stock(5));
+        let mut s = Switch::new(a, false);
+        // stock to stock: a morph, the stock wave stays on
+        s.step(b, false, 0.55);
+        assert!(s.shown() && s.values() != a && s.values() != b);
+        s.step(b, false, 1.0);
+        assert_eq!(s.values(), b);
+        // to a page with a WaveRender: black first, then off, then the gate opens over 0.3 s
+        s.step(b, true, 1.0);
+        assert!(s.shown() && s.gate() == 0.0);
+        s.step(b, true, 0.2);
+        assert!(s.shown(), "still on until the morph and the margin are over");
+        s.step(b, true, 0.1);
+        assert!(!s.shown());
+        assert!(s.gate() > 0.0 && s.gate() < 1.0);
+        s.step(b, true, 0.3);
+        assert_eq!(s.gate(), 1.0);
+        // back to a stock page: on at once from black, the drawn wave gone at once
+        s.step(a, false, 0.0);
+        assert!(s.shown() && s.gate() == 0.0);
+        assert_eq!(s.values(), stock(BLACK_WAVE));
+    }
 }
