@@ -63,13 +63,13 @@ const WAVE_LABELS: [(&str, f32, f32, f32, &str); 19] = [
     ("Fog depth", 0.1, 50.0, 0.1, ""),
 ];
 
-const PAGE: &str = "THIS PAGE WITH THE PLUGIN";
-const THEME: &str = "THE WHOLE THEME";
-const MUSIC: &str = "HOME SCREEN FOLLOWS THE MUSIC";
-const ICONS: &str = "SYSTEM ICONS (STOCK APPS A THEME CAN'T CHANGE)";
-const PICK: &str = "WAVE ON THIS PAGE";
+const PAGE: &str = "THIS PAGE";
+const THEME: &str = "WHOLE THEME";
+const MUSIC: &str = "MUSIC";
+const ICONS: &str = "SYSTEM ICONS";
+const PICK: &str = "WAVE";
 const COLOURS: &str = "COLOURS";
-const MOTION: &str = "MOTION AND SHAPE";
+const MOTION: &str = "MOTION";
 
 #[derive(Default)]
 struct Rows {
@@ -87,6 +87,7 @@ impl Rows {
             label: label.into(),
             group: group.into(),
             first,
+            last: false,
             kind,
             value,
             minimum: range.0,
@@ -121,26 +122,26 @@ fn pos<T: PartialEq>(list: &[T], v: &T) -> usize {
 pub fn page_rows(page: u32) -> Vec<StudioField> {
     creator::plugin(|p| {
         let mut r = Rows::default();
-        r.switch("pg.hide", "Hide the page picture (the wave, sky and effects show instead)", PAGE, ps::hides_image(p, page));
-        let mut scroll = vec!["The theme's default", "Stock (none)"];
+        r.switch("pg.hide", "Hide page picture", PAGE, ps::hides_image(p, page));
+        let mut scroll = vec!["Theme default", "Stock"];
         scroll.extend(SCROLL_NAMES);
         let at = match ps::page_scroll(p, page) {
             None => 0,
             Some(0) => 1,
             Some(id) => ps::scroll_effect(p, id).map(|e| 2 + pos(&SCROLL_EFFECTS, &e.as_str())).unwrap_or(0),
         };
-        r.choice("pg.scroll", "Scroll animation", PAGE, &scroll, at);
+        r.choice("pg.scroll", "Scroll", PAGE, &scroll, at);
 
-        let mut def = vec!["Stock (none)"];
+        let mut def = vec!["Stock"];
         def.extend(SCROLL_NAMES);
         let d = ps::default_scroll(p);
         let at = if d == 0 { 0 } else { ps::scroll_effect(p, d).map(|e| 1 + pos(&SCROLL_EFFECTS, &e.as_str())).unwrap_or(0) };
-        r.choice("th.scroll", "Default scroll animation", THEME, &def, at);
+        r.choice("th.scroll", "Default scroll", THEME, &def, at);
         let app = ps::setting(p, "AppPageAnimation", "effects").unwrap_or_default();
         let at = APP_PAGE_EFFECTS.iter().position(|e| *e == app).map(|i| i + 1).unwrap_or(0);
-        r.choice("th.app", "Opening an app", THEME, &["Stock", "Cube in", "Shrink"], at);
+        r.choice("th.app", "LiveArea swipe", THEME, &["Stock", "Cube in", "Shrink"], at);
         let depth = ps::setting(p, "MotionDepth", "style");
-        r.choice("th.depth", "Icons move with the Vita's tilt", THEME, &DEPTH, depth.map(|s| pos(&DEPTH_KEYS, &s.as_str())).unwrap_or(0));
+        r.choice("th.depth", "Tilt motion", THEME, &DEPTH, depth.map(|s| pos(&DEPTH_KEYS, &s.as_str())).unwrap_or(0));
         let st = ps::setting(p, "MotionDepth", "strength").map(|s| pos(&STRENGTH_KEYS, &s.as_str())).unwrap_or(1);
         r.choice("th.depth_strength", "Tilt strength", THEME, &STRENGTHS, st);
         let lay = ps::setting(p, "IconLayout", "layout").map(|s| pos(&LAYOUT_KEYS, &s.as_str())).unwrap_or(0);
@@ -155,9 +156,9 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
             let at = cur.as_ref().map(|(b, _)| ps::MUSIC_BANDS.iter().position(|n| n == b).map(|i| i + 1).unwrap_or(1)).unwrap_or(0);
             r.choice(&format!("mu.{key}.band"), label, MUSIC, &BAND_NAMES, at);
             let Some((_, v)) = cur else { continue };
-            r.push(format!("mu.{key}.0"), &format!("{label}: how much"), MUSIC, 0, v[0], range, "", &[], Color::default());
+            r.push(format!("mu.{key}.0"), &format!("{label} amount"), MUSIC, 0, v[0], range, "", &[], Color::default());
             if color {
-                r.push(format!("mu.{key}.c"), &format!("{label}: colour"), MUSIC, 3, 0.0, (0.0, 1.0, 1.0), "", &[], swatch_of(&v[1..]));
+                r.push(format!("mu.{key}.c"), &format!("{label} colour"), MUSIC, 3, 0.0, (0.0, 1.0, 1.0), "", &[], swatch_of(&v[1..]));
                 for (k, c) in ["red", "green", "blue"].iter().enumerate() {
                     r.push(format!("mu.{key}.{}", k + 1), &format!("{label} {c}"), MUSIC, 0, v[k + 1], (0.0, 1.0, 0.01), "", &[], Color::default());
                 }
@@ -167,10 +168,10 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
         for (tag, name) in SYSTEM_ICONS {
             match ps::system_icon(p, tag) {
                 Some(_) => {
-                    r.button(&format!("sys.{tag}"), &format!("{name}: new picture"), ICONS);
-                    r.button(&format!("sysoff.{tag}"), &format!("{name}: stock icon"), ICONS);
+                    r.button(&format!("sys.{tag}"), &format!("Change {name}"), ICONS);
+                    r.button(&format!("sysoff.{tag}"), &format!("Reset {name}"), ICONS);
                 }
-                None => r.button(&format!("sys.{tag}"), &format!("{name}: choose picture"), ICONS),
+                None => r.button(&format!("sys.{tag}"), &format!("Set {name} icon"), ICONS),
             }
         }
         r.out
@@ -180,7 +181,7 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
 /// The picture layer's inspector.
 pub fn picture_rows(page: u32) -> Vec<StudioField> {
     let mut r = Rows::default();
-    r.switch("pg.hide", "Hide it (the wave, sky and effects show instead)", PAGE, creator::plugin(|p| ps::hides_image(p, page)));
+    r.switch("pg.hide", "Hide with the plugin", PAGE, creator::plugin(|p| ps::hides_image(p, page)));
     r.out
 }
 
@@ -204,11 +205,11 @@ pub fn wave_rows(page: u32, stock: i32) -> Vec<StudioField> {
         let at = current.and_then(|id| waves.iter().position(|w| w.0 == id)).map(|i| i + 1).unwrap_or(0);
         let opts: Vec<&str> = options.iter().map(String::as_str).collect();
         r.choice("pg.wave", "Wave", PICK, &opts, at);
-        r.button("cw.new", &format!("New custom wave from stock wave {stock}"), PICK);
+        r.button("cw.new", "New custom wave", PICK);
         let Some((id, _, node)) = current.and_then(|id| waves.iter().find(|w| w.0 == id)) else { return r.out };
         let numbers: Vec<String> = (0..=30).map(|n| n.to_string()).collect();
         let nums: Vec<&str> = numbers.iter().map(String::as_str).collect();
-        r.choice("cw.base", "Starts from stock wave", PICK, &nums, custom_waves::based_on(node));
+        r.choice("cw.base", "Based on", PICK, &nums, custom_waves::based_on(node));
         let v = custom_waves::values(node);
         for (i, f) in WAVE_FIELDS.iter().enumerate() {
             let (label, lo, hi, step, unit) = WAVE_LABELS[i];

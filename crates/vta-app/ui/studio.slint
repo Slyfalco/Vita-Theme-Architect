@@ -31,7 +31,9 @@ export struct StudioField {
     key: string,
     label: string,
     group: string,
+    // first / last row of its group (the group is drawn as one outlined box)
     first: bool,
+    last: bool,
     kind: int,
     value: float,
     minimum: float,
@@ -40,6 +42,14 @@ export struct StudioField {
     unit: string,
     options: [string],
     swatch: color,
+}
+
+// One block of a guide page. kind: 0 title, 1 heading, 2 subheading, 3 paragraph, 4 bullet,
+// 5 code, 6 table row (cells), 7 table header.
+export struct GuideBlock {
+    kind: int,
+    text: string,
+    cells: [string],
 }
 
 export struct StudioExample {
@@ -59,6 +69,12 @@ export global Studio {
     in property <int> effect-count;
     in property <int> effect-limit: 4;
     in property <[StudioField]> fields;
+    // the guide (instead of the editor while open)
+    in-out property <bool> guide-open;
+    in property <[string]> guide-topics;
+    in property <int> guide-topic;
+    in property <[GuideBlock]> guide;
+    callback show-guide(int);
     in property <string> inspector-title;
     in property <string> inspector-note;
     in property <[StudioExample]> examples;
@@ -142,98 +158,119 @@ component NumberRow inherits VerticalLayout {
 
 component FieldRow inherits VerticalLayout {
     in property <StudioField> f;
-    spacing: 6px;
     if root.f.first: VerticalLayout {
-        padding-top: 10px;
-        spacing: 2px;
+        padding-top: 14px;
+        padding-bottom: 6px;
+        padding-left: 2px;
         Caption { text: root.f.group; }
-        Rectangle { height: 1px; background: Palette.outline.transparentize(50%); }
     }
-    if root.f.kind == 0: NumberRow { f: root.f; }
-    if root.f.kind == 1: HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: root.f.label;
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            wrap: word-wrap;
-        }
-        VerticalLayout {
-            alignment: center;
-            Toggle {
-                checked: root.f.value > 0.5;
-                toggled(on) => { Studio.set-field(root.f.key, on ? 1 : 0); }
-            }
-        }
-    }
-    if root.f.kind == 2 && root.f.options.length > 3: HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: root.f.label;
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            wrap: word-wrap;
-        }
-        Dropdown {
-            min-width: 150px;
-            max-width: 170px;
-            options: root.f.options;
-            current-index: round(root.f.value);
-            selected(i) => { Studio.set-field(root.f.key, i); }
-        }
-    }
-    if root.f.kind == 4: HorizontalLayout {
-        alignment: end;
-        Btn {
-            text: root.f.label;
-            compact: true;
-            kind: ButtonKind.ghost;
-            clicked => { Studio.set-field(root.f.key, 1); }
-        }
-    }
-    if root.f.kind == 2 && root.f.options.length <= 3: VerticalLayout {
-        spacing: 4px;
-        Text {
-            text: root.f.label;
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-        }
+    // this row's slice of the group's box: the outline runs on past the slice's top/bottom
+    // (clipped away) unless it's the group's first/last row, so the rows join into one box
+    Rectangle {
+        clip: true;
         Rectangle {
-            height: 34px;
-            border-radius: 8px;
-            background: Palette.inset;
-            HorizontalLayout {
-                padding: 3px;
-                spacing: 2px;
-                for o[i] in root.f.options: Segment {
-                    text: o;
-                    selected: round(root.f.value) == i;
-                    horizontal-stretch: 1;
-                    clicked => { Studio.set-field(root.f.key, i); }
-                }
-            }
-        }
-    }
-    if root.f.kind == 3: HorizontalLayout {
-        spacing: 10px;
-        Text {
-            text: root.f.label;
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        Rectangle {
-            width: 64px;
-            height: 26px;
-            border-radius: 6px;
-            background: root.f.swatch;
+            x: 0;
+            y: root.f.first ? 0 : -16px;
+            width: parent.width;
+            height: parent.height + (root.f.first ? 0 : 16px) + (root.f.last ? 0 : 16px);
+            border-radius: 10px;
             border-width: 1px;
             border-color: Palette.outline;
+            background: Palette.surface2.transparentize(40%);
+        }
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: root.f.first ? 10px : 5px;
+            padding-bottom: root.f.last ? 10px : 5px;
+            spacing: 6px;
+            if root.f.kind == 0: NumberRow { f: root.f; }
+            if root.f.kind == 1: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.f.label;
+                    color: Palette.text-mid;
+                    font-size: Type.body-sm;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: root.f.value > 0.5;
+                        toggled(on) => { Studio.set-field(root.f.key, on ? 1 : 0); }
+                    }
+                }
+            }
+            if root.f.kind == 2 && root.f.options.length > 3: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.f.label;
+                    color: Palette.text-mid;
+                    font-size: Type.body-sm;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                Dropdown {
+                    min-width: 150px;
+                    max-width: 170px;
+                    options: root.f.options;
+                    current-index: round(root.f.value);
+                    selected(i) => { Studio.set-field(root.f.key, i); }
+                }
+            }
+            if root.f.kind == 4: HorizontalLayout {
+                alignment: end;
+                Btn {
+                    text: root.f.label;
+                    compact: true;
+                    kind: ButtonKind.ghost;
+                    clicked => { Studio.set-field(root.f.key, 1); }
+                }
+            }
+            if root.f.kind == 2 && root.f.options.length <= 3: VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.f.label;
+                    color: Palette.text-mid;
+                    font-size: Type.body-sm;
+                }
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: Palette.inset;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for o[i] in root.f.options: Segment {
+                            text: o;
+                            selected: round(root.f.value) == i;
+                            horizontal-stretch: 1;
+                            clicked => { Studio.set-field(root.f.key, i); }
+                        }
+                    }
+                }
+            }
+            if root.f.kind == 3: HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.f.label;
+                    color: Palette.text-mid;
+                    font-size: Type.body-sm;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 64px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: root.f.swatch;
+                    border-width: 1px;
+                    border-color: Palette.outline;
+                }
+            }
         }
     }
 }
@@ -407,6 +444,132 @@ component ExampleCard inherits Rectangle {
     }
 }
 
+component GuideBlockView inherits VerticalLayout {
+    in property <GuideBlock> b;
+    if root.b.kind == 0: Text {
+        text: root.b.text;
+        color: Palette.text-hi;
+        font-size: Type.headline-lg;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    if root.b.kind == 1: VerticalLayout {
+        padding-top: 14px;
+        Text {
+            text: root.b.text;
+            color: Palette.text-hi;
+            font-size: Type.body-lg;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+    }
+    if root.b.kind == 2: VerticalLayout {
+        padding-top: 8px;
+        Text {
+            text: root.b.text;
+            color: Palette.text-hi;
+            font-size: Type.body-md;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+    }
+    if root.b.kind == 3: Text {
+        text: root.b.text;
+        color: Palette.text-mid;
+        font-size: Type.body-md;
+        wrap: word-wrap;
+    }
+    if root.b.kind == 4: HorizontalLayout {
+        spacing: 8px;
+        padding-left: 6px;
+        Text { text: "•"; color: Palette.accent; font-size: Type.body-sm; }
+        Text {
+            text: root.b.text;
+            color: Palette.text-mid;
+            font-size: Type.body-md;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    if root.b.kind == 5: Rectangle {
+        border-radius: 8px;
+        background: Palette.inset;
+        border-width: 1px;
+        border-color: Palette.outline.transparentize(40%);
+        VerticalLayout {
+            padding: 10px;
+            Text {
+                text: root.b.text;
+                color: Palette.text-hi;
+                font-size: Type.label-md;
+                font-family: Palette.mono-font;
+                wrap: word-wrap;
+            }
+        }
+    }
+    if root.b.kind == 6 || root.b.kind == 7: Rectangle {
+        background: root.b.kind == 7 ? Palette.inset : transparent;
+        HorizontalLayout {
+            padding: 6px;
+            spacing: 12px;
+            for c in root.b.cells: Text {
+                text: c;
+                horizontal-stretch: 1;
+                color: root.b.kind == 7 ? Palette.text-hi : Palette.text-mid;
+                font-size: Type.label-md;
+                font-weight: root.b.kind == 7 ? 600 : 400;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Palette.outline.transparentize(60%); }
+    }
+}
+
+component StudioGuide inherits HorizontalLayout {
+    spacing: 16px;
+    Panel {
+        width: Density.narrow ? 220px : 260px;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            alignment: start;
+            Caption { text: "GUIDE"; }
+            for t[i] in Studio.guide-topics: Rectangle {
+                height: 40px;
+                border-radius: 8px;
+                background: Studio.guide-topic == i ? Palette.surface3 : topic-touch.has-hover ? Palette.surface2 : transparent;
+                border-width: Studio.guide-topic == i ? 1px : 0;
+                border-color: Palette.accent.transparentize(40%);
+                Text {
+                    x: 12px;
+                    text: t;
+                    color: Studio.guide-topic == i ? Palette.text-hi : Palette.text-mid;
+                    font-size: Type.body-sm;
+                    vertical-alignment: center;
+                }
+                topic-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Studio.show-guide(i); }
+                }
+            }
+        }
+    }
+    Panel {
+        horizontal-stretch: 1;
+        guide-scroll := ScrollView {
+            content-width: self.visible-width;
+            VerticalLayout {
+                width: guide-scroll.visible-width;
+                padding: 24px;
+                padding-right: 36px;
+                spacing: 8px;
+                alignment: start;
+                for b in Studio.guide: GuideBlockView { b: b; }
+            }
+        }
+    }
+}
+
 export component StudioPage inherits Rectangle {
     VerticalLayout {
         padding-left: 28px;
@@ -444,6 +607,18 @@ export component StudioPage inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Btn {
+                    text: Studio.guide-open ? "Back to the studio" : "Guide";
+                    icon: Icons.info;
+                    has-icon: true;
+                    kind: Studio.guide-open ? ButtonKind.primary : ButtonKind.ghost;
+                    clicked => {
+                        if Studio.guide-open { Studio.guide-open = false; } else { Studio.show-guide(Studio.guide-topic); }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
                     text: "Back to Creator";
                     icon: Icons.palette;
                     has-icon: true;
@@ -453,7 +628,8 @@ export component StudioPage inherits Rectangle {
                 }
             }
         }
-        HorizontalLayout {
+        if Studio.guide-open: StudioGuide { vertical-stretch: 1; }
+        if !Studio.guide-open: HorizontalLayout {
             spacing: 16px;
             vertical-stretch: 1;
             // Pages and layers
@@ -476,12 +652,6 @@ export component StudioPage inherits Rectangle {
                             }
                         }
                     }
-                    Text {
-                        text: "Pages are set up on the creator's Home Pages tab.";
-                        color: Palette.text-lo;
-                        font-size: Type.label-md;
-                        wrap: word-wrap;
-                    }
                     Rectangle { height: 6px; }
                     HorizontalLayout {
                         Caption { text: "LAYERS ON PAGE " + (Studio.page + 1); horizontal-stretch: 1; }
@@ -490,12 +660,6 @@ export component StudioPage inherits Rectangle {
                             color: Palette.text-lo;
                             font-size: Type.label-md;
                         }
-                    }
-                    Text {
-                        text: "The info bar and notifications always show.";
-                        color: Palette.text-lo;
-                        font-size: Type.label-md;
-                        wrap: word-wrap;
                     }
                     VerticalLayout {
                         spacing: 3px;
@@ -619,8 +783,8 @@ export component StudioPage inherits Rectangle {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                Text {
-                    text: Studio.show-area ? "Drag the box on the preview to move where the particles start." : "The preview runs the plugin's own code and maths, like the Vita.";
+                if Studio.show-area: Text {
+                    text: "Drag the box on the preview to move where the particles start.";
                     color: Palette.text-lo;
                     font-size: Type.label-md;
                     overflow: elide;
@@ -690,7 +854,7 @@ export component StudioPage inherits Rectangle {
                             width: inspector.visible-width;
                             padding-right: 12px;
                             padding-bottom: 12px;
-                            spacing: 8px;
+                            spacing: 0px;
                             alignment: start;
                             for f in Studio.fields: FieldRow { f: f; }
                         }

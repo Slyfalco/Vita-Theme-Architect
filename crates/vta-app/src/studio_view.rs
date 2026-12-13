@@ -326,6 +326,7 @@ fn row(d: &Def, value: f32, swatch: Color, first: bool, options: Vec<SharedStrin
         label: d.label.into(),
         group: d.group.into(),
         first,
+        last: false,
         kind: d.kind,
         value,
         minimum: d.range.0,
@@ -514,7 +515,12 @@ fn refresh_layers(app: &AppWindow) {
 
 /// Puts rows in the inspector: rebuilt when what it shows changed, else only the values (so a
 /// slider being dragged stays put).
-fn show_rows(key: String, rows: Vec<StudioField>) {
+fn show_rows(key: String, mut rows: Vec<StudioField>) {
+    // (each group is one box: its first and last rows close it)
+    for i in 0..rows.len() {
+        rows[i].first = i == 0 || rows[i - 1].group != rows[i].group;
+        rows[i].last = i + 1 == rows.len() || rows[i + 1].group != rows[i].group;
+    }
     ST.with(|st| {
         let mut st = st.borrow_mut();
         let model = st.fields.clone();
@@ -600,9 +606,9 @@ fn refresh_inspector(app: &AppWindow) {
         .filter(|(band, _)| *band > 0)
         .map(|(band, what)| format!("{what} ({})", band_name(*band)))
         .collect();
-        let mut note = "The plugin draws this wave itself, in the stock wave's place. The preview runs the plugin's own drawing code.".to_string();
+        let mut note = "Drawn by the plugin in place of the stock wave.".to_string();
         if !music.is_empty() {
-            note += &format!(" Layer {} moves with the music: {}. Turn on the made-up tune to see it.", layer + 1, music.join(", "));
+            note += &format!(" Layer {} follows the music: {}.", layer + 1, music.join(", "));
         }
         s.set_inspector_note(note.into());
         return;
@@ -622,31 +628,27 @@ fn refresh_inspector(app: &AppWindow) {
     let (title, note) = match layer {
         Some(l) if l.kind == "wave" && drawn => (
             "Stock wave".to_string(),
-            "A drawn wave on this page takes the stock wave's place. Remove it to give the page a stock or custom wave again.".to_string(),
+            "Replaced by this page's drawn wave.".to_string(),
         ),
         Some(l) if l.kind == "wave" => (
             l.title.to_string(),
-            format!(
-                "The page's stock wave ({stock}) is chosen on the creator's Home Pages tab; Vitas without the plugin show it. \
-                 With the plugin the page can show a custom wave instead: a stock wave with your own colours and motion, \
-                 drawn by the Vita itself. Only what you change is saved."
-            ),
+            format!("Without the plugin: stock wave {stock}."),
         ),
         Some(l) if l.kind == "picture" => (
             "Page picture".to_string(),
-            "The picture is chosen on the creator's Home Pages tab. Vitas without the plugin always show it.".to_string(),
+            "Chosen on the creator's Home Pages tab.".to_string(),
         ),
         Some(l) if l.kind == "icons" => (
             "Icons".to_string(),
-            "The home screen's bubbles and page dots. Hide them here to see the effects behind them; they're always on the Vita.".to_string(),
+            "Hiding them here only affects the preview.".to_string(),
         ),
         Some(l) => (
             l.title.to_string(),
-            "This kind of effect can't be edited here yet. It stays in the theme as it is, and you can remove it from the page.".to_string(),
+            "Can't be edited here yet; it stays as it is.".to_string(),
         ),
         None => (
             format!("Page {page}"),
-            "Pick a layer to change it, or add an effect or a wave from the examples below. Below: this page's and the whole theme's plugin settings. A theme only uses the vtatheme plugin once something is set here.".to_string(),
+            "Pick a layer, or add an example below.".to_string(),
         ),
     };
     s.set_inspector_title(title.into());
@@ -1078,6 +1080,19 @@ pub fn wire(app: &AppWindow) {
     app.global::<Creator>().on_open_studio(move || {
         if let Some(app) = a.upgrade() {
             open(&app);
+        }
+    });
+    s.set_guide_topics(ModelRc::new(VecModel::from(
+        crate::guide::TOPICS.iter().map(|(t, _)| SharedString::from(*t)).collect::<Vec<_>>(),
+    )));
+    let a = app.as_weak();
+    s.on_show_guide(move |i| {
+        if let Some(app) = a.upgrade() {
+            let s = app.global::<Studio>();
+            let i = (i.max(0) as usize).min(crate::guide::TOPICS.len() - 1);
+            s.set_guide_topic(i as i32);
+            s.set_guide(ModelRc::new(VecModel::from(crate::guide::parse(crate::guide::page(i)))));
+            s.set_guide_open(true);
         }
     });
     let a = app.as_weak();

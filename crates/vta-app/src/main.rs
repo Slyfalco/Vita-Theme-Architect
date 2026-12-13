@@ -25,6 +25,7 @@ mod updater_view;
 mod wave;
 mod sim_art;
 mod fx_render;
+mod guide;
 mod studio_settings;
 mod studio_view;
 
@@ -400,6 +401,7 @@ fn dev_preselect(app: &App) {
                 let Some((k, v)) = step.split_once('=') else { continue };
                 match (k.trim(), v.trim().parse::<f32>()) {
                     ("layer", Ok(v)) => st.invoke_select_layer(v as i32),
+                    ("guide", Ok(v)) => st.invoke_show_guide(v as i32),
                     ("remove", Ok(v)) => {
                         // (a layer row: its effect id)
                         if let Some(l) = slint::Model::row_data(&st.get_layers(), v as usize) {
