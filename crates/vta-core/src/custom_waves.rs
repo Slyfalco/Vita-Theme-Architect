@@ -6,7 +6,7 @@
 
 use crate::effects::child_element;
 use crate::theme::{PluginData, XmlNode};
-use crate::vita_wave::WaveValues;
+use crate::vita_wave::{WaveValues, BUILTIN_TIME_STEP, TIME_STEP};
 
 const SEL: usize = 0x10;
 const MAT: usize = 0x30;
@@ -179,8 +179,12 @@ pub fn based_on(node: &XmlNode) -> usize {
 }
 
 /// A CustomWave element's full values: its stock wave with the changed values applied.
+///
+/// A time_step still equal to its stock wave's stored one is the stock speed (the plugin
+/// keeps the Vita's built-in speed for it), so it reads as the built-in time_step.
 pub fn values(node: &XmlNode) -> WaveValues {
-    let mut w = WaveValues::stock(based_on(node));
+    let base = based_on(node);
+    let mut w = WaveValues::stock(base);
     let XmlNode::Element { children, .. } = node else { return w };
     for sec in children {
         let XmlNode::Element { name, attrs, children: fields, .. } = sec else { continue };
@@ -196,6 +200,9 @@ pub fn values(node: &XmlNode) -> WaveValues {
                 apply_field(&mut w, base + off, plane, attrs, text);
             }
         }
+    }
+    if w.0[TIME_STEP / 4] == WaveValues::stock_stored_time_step(base) {
+        w.0[TIME_STEP / 4] = BUILTIN_TIME_STEP;
     }
     w
 }
@@ -398,6 +405,18 @@ mod tests {
         let XmlNode::Element { children, .. } = &node else { panic!() };
         assert!(matches!(children.last(), Some(XmlNode::Element { name, .. }) if name == "Music"));
         assert_eq!(fields().len(), FIELDS.len() + FIELDS.iter().filter(|f| f.0 == FOG).count());
+    }
+
+    #[test]
+    fn a_stock_time_step_moves_at_the_built_in_speed() {
+        let ts = |t: &str| {
+            let fft = el("FFTWave", &[], "", vec![el("time_step", &[], t, vec![])]);
+            values(&el("CustomWave", &[("id", "1"), ("basedOn", "stock:0")], "", vec![fft])).f(TIME_STEP)
+        };
+        // (written by earlier versions: stock 0's stored value, which the Vita never moved by)
+        assert_eq!(ts(&WaveValues::stock_stored_time_step(0).to_string()), BUILTIN_TIME_STEP);
+        assert_eq!(ts("0.05"), 0.05);
+        assert_eq!(WaveValues::stock(4).f(TIME_STEP), BUILTIN_TIME_STEP);
     }
 
     #[test]

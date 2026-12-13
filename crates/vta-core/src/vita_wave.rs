@@ -100,8 +100,12 @@ impl Ocean {
     /// New settings: the spectrum is rebuilt (the phases carry on, as on the Vita).
     pub fn set_params(&mut self, params: OceanParams) {
         if params != self.params {
+            let speed = params.time_step != self.params.time_step;
             self.params = params;
             self.spectrum();
+            if speed {
+                self.speeds();
+            }
         }
     }
 
@@ -134,17 +138,19 @@ impl Ocean {
     ///
     /// The Vita builds this table once, when its wave renderer is made, from Paf's built-in
     /// FFT values; the theme's values are copied in later and only rebuild the spectrum. So
-    /// every wave turns at the built-in speed, whatever its own gravity, patch size and
-    /// time_step say.
+    /// on its own every wave turns at the built-in speed, whatever its gravity, patch size and
+    /// time_step say. The plugin fills the table again for a custom wave's own time_step, still
+    /// with the built-in gravity and patch size; stock waves carry the built-in time_step
+    /// (`WaveValues::stock`), so this one rule covers both.
     fn speeds(&mut self) {
-        let p = OceanParams::default();
+        let d = OceanParams::default();
         for r in 0..N {
             for c in 0..N {
-                let kx = PI / p.patch_size * r as f32;
-                let ky = 2.0 * PI / p.patch_size * c as f32;
+                let kx = PI / d.patch_size * r as f32;
+                let ky = 2.0 * PI / d.patch_size * c as f32;
                 let kk = kx * kx + ky * ky;
                 let len = if kk > f32::MIN_POSITIVE { kk.sqrt() } else { 0.0 };
-                let w = (p.gravity * len).sqrt() * p.time_step * 0.15;
+                let w = (d.gravity * len).sqrt() * self.params.time_step * 0.15;
                 let (s, co) = w.sin_cos();
                 self.rot[r * N + c] = C { re: co, im: s };
             }
@@ -283,14 +289,29 @@ mod tests {
 
 use crate::vita_wave_stock::STOCK;
 
+/// Where the wave values keep `FFTWave.time_step`.
+pub const TIME_STEP: usize = 0x1D8;
+/// The time_step the Vita's waves move at unless the plugin gives a wave its own.
+pub const BUILTIN_TIME_STEP: f32 = 0.025;
+
 /// One wave's values: the 0x2A0-byte wave value block as 168 words.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaveValues(pub [f32; 168]);
 
 impl WaveValues {
-    /// Stock wave `slot` (0..31).
+    /// Stock wave `slot` (0..31), with the time_step it really moves at.
+    ///
+    /// The Vita never uses a wave's stored time_step (see `Ocean::speeds`): stock waves all
+    /// move at the built-in one, so that is the value given here.
     pub fn stock(slot: usize) -> WaveValues {
-        WaveValues(STOCK[slot.min(31)])
+        let mut v = WaveValues(STOCK[slot.min(31)]);
+        v.0[TIME_STEP / 4] = BUILTIN_TIME_STEP;
+        v
+    }
+
+    /// The time_step stored in stock wave `slot` (which the Vita doesn't move by).
+    pub fn stock_stored_time_step(slot: usize) -> f32 {
+        STOCK[slot.min(31)][TIME_STEP / 4]
     }
     pub fn f(&self, off: usize) -> f32 {
         self.0[off / 4]

@@ -39,7 +39,7 @@ With the plugin a page can show one of these instead:
 
 Remove either one with its bin to get the stock wave back.
 
-Speed sets how fast the water moves. The Vita's stock waves are slow on purpose; turn Speed up for water you can see moving.
+Speed sets how fast the water moves. 0.025 is the speed every stock wave moves at; higher is faster, lower is calmer, and 0 stands still.
 
 ## Page settings
 
