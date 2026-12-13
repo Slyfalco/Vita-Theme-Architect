@@ -112,6 +112,9 @@ export global Studio {
     callback move-area(float, float);
     // the mouse over the preview stands in for tilting the Vita
     callback tilt(bool, float, float);
+    // this frame's turn of the Vita the icons follow (the theme's MotionDepth)
+    in property <float> motion-x;
+    in property <float> motion-y;
 }
 
 // Every inspector row: the label on the left (one line), the control in a fixed-width column on
@@ -668,6 +671,10 @@ export component StudioPage inherits Rectangle {
                                 app-closed(i) => { Creator.sim-app-closed(i); }
                                 sound(s) => { Creator.sim-sound(s); }
                                 tilt(h, x, y) => { Studio.tilt(h, x, y); }
+                                depth-style: Creator.sim-depth-style;
+                                depth-strength: Creator.sim-depth-strength;
+                                motion-x: Studio.motion-x;
+                                motion-y: Studio.motion-y;
                             }
                             // where the selected effect's particles start; drag to move it
                             if Studio.show-area: area := Rectangle {

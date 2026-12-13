@@ -1211,6 +1211,9 @@ fn dev_frame_log(secs: f32) {
 fn tick_frame(app: &AppWindow) {
     let s = app.global::<Studio>();
     let pages = creator::home_pages();
+    let (mx, my) = crate::wave::motion(crate::wave::Sim::Studio);
+    s.set_motion_x(mx);
+    s.set_motion_y(my);
     // (a swipe on the preview changed the page: the list and the layers follow)
     let swiped = s.get_page();
     if swiped >= 0 && swiped as usize != ST.with(|st| st.borrow().page) && (swiped as usize) < pages.len() {

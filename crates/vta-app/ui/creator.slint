@@ -147,6 +147,12 @@ export global Creator {
     callback sim-sound(string);
     // the mouse over the sim stands in for tilting the Vita (hovering, x and y 0..1)
     callback sim-tilt(bool, float, float);
+    // the theme's MotionDepth (style 0 off, 1 float, 2 turn, 3 both; strength 0..3) and this
+    // frame's turn of the Vita it follows (radians)
+    in property <int> sim-depth-style;
+    in property <int> sim-depth-strength: 1;
+    in property <float> sim-motion-x;
+    in property <float> sim-motion-y;
     // Muted by default: no sounds and no BGM. Unmuted, the theme's BGM streams
     // (looping) while the home screen shows, as on the console.
     in-out property <bool> sim-muted: true;
@@ -1063,6 +1069,19 @@ component BubbleFace inherits Rectangle {    in property <SimBubble> b;
 export component VitaStage inherits Rectangle {
     // the mouse over the stage stands in for the Vita's motion sensor: (hovering, x, y in 0..1)
     callback tilt(bool, float, float);
+    // Motion Depth: the icons follow the Vita's turn (motion-x about x, motion-y about y)
+    in property <int> depth-style;
+    in property <int> depth-strength: 1;
+    in property <float> motion-x;
+    in property <float> motion-y;
+    property <float> depth-k: root.depth-strength == 0 ? 0.5 : root.depth-strength == 2 ? 1.6 : root.depth-strength == 3 ? 2.4 : 1.0;
+    property <bool> depth-float: root.depth-style == 1 || root.depth-style == 3;
+    property <bool> depth-turn: root.depth-style == 2 || root.depth-style == 3;
+    // (40 Vita pixels at full strength 1, as the plugin)
+    property <float> depth-dx: root.depth-float ? root.w / 960 * 40 * root.depth-k * (sin(root.motion-y * 1rad) / cos(root.motion-y * 1rad)) : 0;
+    property <float> depth-dy: root.depth-float ? -root.w / 960 * 40 * root.depth-k * (sin(root.motion-x * 1rad) / cos(root.motion-x * 1rad)) : 0;
+    property <float> depth-sx: root.depth-turn ? cos(clamp(root.motion-y * root.depth-k * 0.5, -0.3, 0.3) * 1rad) : 1;
+    property <float> depth-sy: root.depth-turn ? cos(clamp(root.motion-x * root.depth-k * 0.5, -0.3, 0.3) * 1rad) : 1;
     property <bool> sensor-in: ta.has-hover;
     property <float> sensor-x: ta.mouse-x / max(1px, root.width);
     property <float> sensor-y: ta.mouse-y / max(1px, root.height);
@@ -1422,8 +1441,8 @@ export component VitaStage inherits Rectangle {
             property <float> px: (root.cxs[b.slot] - root.pivot-x) ;
             property <float> py: (root.cys[b.slot] - root.pivot-y) * root.h / root.w;
             property <float> depth: root.tilt-x * self.px - root.tilt-y * self.py;
-            property <float> dx: root.w * (self.px * self.depth + root.shift-x);
-            property <float> dy: root.w * (self.py * self.depth + root.shift-y);
+            property <float> dx: root.w * (self.px * self.depth + root.shift-x) + root.depth-dx;
+            property <float> dy: root.w * (self.py * self.depth + root.shift-y) + root.depth-dy;
             property <float> breathe: 1 + self.depth;
             // Zooming in (after unlock / closing an app) and away (opening one).
             property <float> ip: clamp((root.t - root.intro-at - b.delay) / 380, 0, 1);
@@ -1449,10 +1468,11 @@ export component VitaStage inherits Rectangle {
             // group is redrawn into its own layer every frame.
             property <float> alpha: (bi == root.la-index && !root.home-shown) || bi == root.folder-index ? 0 : min(1, self.ip * 2.5) * (1 - self.zo);
             visible: b.page >= 0 && b.page < root.page-count && self.alpha > 0.001;
-            x: self.ccx * 1px - self.d / 2;
-            y: b.page * root.pitch + self.ccy * 1px - self.d / 2;
-            width: self.d;
-            height: self.d;
+            // (Motion Depth's turn: the icon seen turned, narrower across its axis)
+            x: self.ccx * 1px - self.d * root.depth-sx / 2;
+            y: b.page * root.pitch + self.ccy * 1px - self.d * root.depth-sy / 2;
+            width: self.d * root.depth-sx;
+            height: self.d * root.depth-sy;
             BubbleFace {
                 width: parent.width;
                 height: parent.height;
@@ -2564,6 +2584,11 @@ component SimPanel inherits Panel {
                 locked <=> Creator.sim-locked;
                 sound(s) => { Creator.sim-sound(s); }
                 tilt(h, x, y) => { Creator.sim-tilt(h, x, y); }
+                // (the plugin's: none in the stock look)
+                depth-style: Creator.sim-plugin-look ? Creator.sim-depth-style : 0;
+                depth-strength: Creator.sim-depth-strength;
+                motion-x: Creator.sim-motion-x;
+                motion-y: Creator.sim-motion-y;
             }
         }
         HorizontalLayout {

@@ -27,24 +27,78 @@ struct State {
 
 thread_local! {
     static SIMS: RefCell<HashMap<Sim, State>> = RefCell::new(HashMap::new());
-    /// How each preview's Vita is tilted (the mouse over it), x and y in -1..1.
+    /// How each preview's Vita is held (the mouse over it): the sensor's (pitch, roll).
     static TILT: RefCell<HashMap<Sim, (f32, f32)>> = RefCell::new(HashMap::new());
+    static MOTION: RefCell<HashMap<Sim, Motion>> = RefCell::new(HashMap::new());
 }
 
-/// How far the mouse at a preview's edge tilts the Vita, of its full range.
-const HAND: f32 = 0.35;
+/// The Vita held at rest (the stock waves' pitch_rest, 40 degrees up from upright).
+const REST: f32 = -0.698_131_7;
+/// The preview's sides: rolled 45 degrees.
+const ROLL_EDGE: f32 = std::f32::consts::FRAC_PI_4;
 
-/// The mouse over a preview (x, y in 0..1 across it) tilts its Vita; `None` when it leaves.
+/// The mouse over a preview (x, y in 0..1 across it) is the Vita's motion sensor, over its whole
+/// range: the top edge is lying flat, the middle the rest angle, the bottom upright, the sides
+/// rolled 45 degrees. `None` when it leaves (the Vita back at rest).
 pub fn set_tilt(sim: Sim, at: Option<(f32, f32)>) {
     TILT.with(|t| {
         let mut t = t.borrow_mut();
         match at {
-            // the preview's edges are a hand's tilt, not the Vita's full range (flat on a table
-            // or held upright)
-            Some((x, y)) => t.insert(sim, ((x * 2.0 - 1.0) * HAND, (1.0 - y * 2.0) * HAND)),
+            Some((x, y)) => {
+                let up = 1.0 - y.clamp(0.0, 1.0) * 2.0;
+                let pitch = if up >= 0.0 { REST - up * REST } else { REST - up * (-std::f32::consts::FRAC_PI_2 - REST) };
+                t.insert(sim, (pitch, (x.clamp(0.0, 1.0) * 2.0 - 1.0) * ROLL_EDGE))
+            }
             None => t.remove(&sim),
         };
     });
+}
+
+fn sensor(sim: Sim) -> (f32, f32) {
+    TILT.with(|t| t.borrow().get(&sim).copied()).unwrap_or((REST, 0.0))
+}
+
+/// The plugin's Motion Depth (theme `MotionDepth`) for a preview: the icons follow the Vita's
+/// turn like its gyroscope, a held tilt drifting back level.
+#[derive(Default)]
+struct Motion {
+    last: Option<(std::time::Instant, (f32, f32))>,
+    tilt: (f32, f32),
+    shown: (f32, f32),
+    still: f32,
+}
+
+const GYRO_DEADBAND: f32 = 0.02;
+const MOTION_TAU: f32 = 1.5;
+const STILL_SECONDS: f32 = 0.4;
+const STILL_TAU: f32 = 0.35;
+const MAX_TILT: f32 = 0.45;
+const MOTION_SMOOTH: f32 = 10.0;
+
+/// This frame's Motion Depth angles (about x: pitch, about y: roll), in radians.
+pub fn motion(sim: Sim) -> (f32, f32) {
+    let now = std::time::Instant::now();
+    let angles = sensor(sim);
+    MOTION.with(|m| {
+        let mut m = m.borrow_mut();
+        let st = m.entry(sim).or_default();
+        let Some((t0, a0)) = st.last.replace((now, angles)) else { return st.shown };
+        let dt = now.duration_since(t0).as_secs_f32().min(0.1);
+        if dt <= 0.0 {
+            return st.shown;
+        }
+        // (the mouse jumps a whole step between its events: spread over this frame)
+        let dz = |g: f32| if g.abs() < GYRO_DEADBAND { 0.0 } else { g };
+        let (gx, gy) = (dz((angles.0 - a0.0) / dt), dz((angles.1 - a0.1) / dt));
+        st.still = if gx == 0.0 && gy == 0.0 { st.still + dt } else { 0.0 };
+        let leak = (dt / if st.still > STILL_SECONDS { STILL_TAU } else { MOTION_TAU }).clamp(0.0, 1.0);
+        st.tilt.0 = (st.tilt.0 + gx * dt - st.tilt.0 * leak).clamp(-MAX_TILT, MAX_TILT);
+        st.tilt.1 = (st.tilt.1 + gy * dt - st.tilt.1 * leak).clamp(-MAX_TILT, MAX_TILT);
+        let follow = (dt * MOTION_SMOOTH).clamp(0.0, 1.0);
+        st.shown.0 += (st.tilt.0 - st.shown.0) * follow;
+        st.shown.1 += (st.tilt.1 - st.shown.1) * follow;
+        st.shown
+    })
 }
 
 /// Stock wave `n` (anything out of range is the default wave).

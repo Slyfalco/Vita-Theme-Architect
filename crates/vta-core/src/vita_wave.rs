@@ -477,7 +477,7 @@ pub struct VitaWave {
 /// camera that follows it (WaveRenderer: pitch/roll limits, zoom, camera_chase).
 #[derive(Clone, Copy, Default)]
 struct Tilt {
-    /// Where the Vita is tilted to: x (roll) and y (pitch) in -1..1, None = at rest.
+    /// The sensor's angles (pitch, roll) in radians, None = held at the wave's rest angle.
     input: Option<(f32, f32)>,
     /// The smoothed sensor angles (None until the first frame: they start at rest).
     angles: Option<(f32, f32)>,
@@ -516,9 +516,10 @@ impl VitaWave {
         }
     }
 
-    /// Tilts the Vita: x (roll, right +) and y (pitch, up +) in -1..1; None puts it back at rest.
+    /// How the Vita is held: the sensor's (pitch, roll) in radians (pitch 0 = lying flat, -pi/2 =
+    /// upright; the wave's own limits clamp it as on the Vita); None = at the wave's rest angle.
     pub fn set_tilt(&mut self, input: Option<(f32, f32)>) {
-        self.tilt.input = input.map(|(x, y)| (x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0)));
+        self.tilt.input = input;
     }
 
     /// The pitch limits (lo, hi, rest), as the Vita clamps them.
@@ -532,12 +533,9 @@ impl VitaWave {
     /// One frame of the sensor smoothing (0.08 / 0.10 a frame) and the chasing camera.
     fn tilt_step(&mut self) {
         let (lo, hi, rest) = self.pitch_limits();
+        let _ = (lo, hi);
         let w = &self.values;
-        let (rmax, zone) = (w.f(0x290), w.f(0x294));
-        let (pt, rt) = match self.tilt.input {
-            Some((x, y)) => (if y >= 0.0 { rest + y * (hi - rest) } else { rest - y * (lo - rest) }, x * (rmax + zone)),
-            None => (rest, 0.0),
-        };
+        let (pt, rt) = self.tilt.input.unwrap_or((rest, 0.0));
         let (p, r) = self.tilt.angles.unwrap_or((rest, 0.0));
         self.tilt.angles = Some((p + (pt - p) * 0.08, r + (rt - r) * 0.10));
         let (pos, rot) = self.camera_target();

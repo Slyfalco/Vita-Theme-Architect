@@ -1004,9 +1004,28 @@ fn sim_page_wave(c: &Creator, page: usize) -> WaveValues {
 
 /// Shows the simulator's pages with the plugin look or the stock look: with the plugin, a page
 /// that hides its picture (`m_hideImage`) shows only its wave and effects.
+/// The theme's MotionDepth: (style 0 off / 1 float / 2 turn / 3 both, strength 0..3).
+fn motion_depth(p: &PluginData) -> (i32, i32) {
+    use vta_core::plugin_settings as ps;
+    let word = |attr: &str, words: &[&str]| {
+        ps::setting(p, "MotionDepth", attr).and_then(|v| {
+            let v = v.trim().to_string();
+            words.iter().position(|w| w.eq_ignore_ascii_case(&v)).or_else(|| v.parse::<usize>().ok().filter(|&n| n < 4))
+        })
+    };
+    // (the element without a style is float, as the plugin reads it)
+    let present = ps::setting(p, "MotionDepth", "strength").is_some();
+    let style = word("style", &["off", "float", "turn", "both"]).unwrap_or(if present { 1 } else { 0 });
+    let strength = word("strength", &["subtle", "normal", "strong", "max"]).unwrap_or(1);
+    (style as i32, strength as i32)
+}
+
 fn apply_sim_look(c: &Creator, st: &State) {
     let p = &st.plugin;
     let uses = !p.is_empty();
+    let (style, strength) = motion_depth(p);
+    c.set_sim_depth_style(style);
+    c.set_sim_depth_strength(strength);
     if c.get_sim_uses_plugin() != uses {
         c.set_sim_uses_plugin(uses);
     }
@@ -1530,6 +1549,9 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let dt = (now - last.replace(now)).as_secs_f32().min(0.1);
         sync_sim_bgm(&app);
         let c = app.global::<Creator>();
+        let (mx, my) = crate::wave::motion(crate::wave::Sim::Creator);
+        c.set_sim_motion_x(mx);
+        c.set_sim_motion_y(my);
         let look = (plugin_gen(), sim_plugin_look(&c));
         if SIM_LOOK_KEY.with(|k| k.get()) != Some(look) {
             STATE.with(|s| apply_sim_look(&c, &s.borrow()));
