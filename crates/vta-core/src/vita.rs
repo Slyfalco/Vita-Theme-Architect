@@ -408,6 +408,161 @@ pub fn download_themes(
     Ok((imported, errors))
 }
 
+// ------------------------------------------------------------------ the vtatheme plugin
+
+/// Where the plugin goes and the taiHEN sections that load it: `main` is the home screen,
+/// NPXS10015/NPXS10016 the Settings app.
+pub const PLUGIN_PATH: &str = "ur0:tai/vtatheme.suprx";
+pub const PLUGIN_SECTIONS: [&str; 3] = ["main", "NPXS10015", "NPXS10016"];
+const TAI_DIR: &str = "ur0:tai";
+const CONFIG: &str = "config.txt";
+/// The copy of config.txt kept from before the app first changed it.
+pub const CONFIG_BACKUP: &str = "config_before_vtatheme.txt";
+
+/// The plugin's state on a Vita.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PluginState {
+    /// `ur0:tai/vtatheme.suprx` is there.
+    pub file: bool,
+    /// It's the same as the one the app has.
+    pub same: bool,
+    /// config.txt loads it in every section it needs.
+    pub loaded: bool,
+}
+
+/// The sections of `config` that are missing `plugin` (by trimmed line, comments ignored).
+fn sections_missing(config: &[u8], plugin: &str) -> Vec<&'static str> {
+    let text = String::from_utf8_lossy(config);
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    PLUGIN_SECTIONS
+        .iter()
+        .copied()
+        .filter(|sec| {
+            let header = format!("*{sec}");
+            let Some(start) = lines.iter().position(|l| *l == header) else { return true };
+            !lines[start + 1..].iter().take_while(|l| !l.starts_with('*')).any(|l| l.eq_ignore_ascii_case(plugin))
+        })
+        .collect()
+}
+
+/// `config` with `plugin` added to each section in `sections`, changing nothing else: the line
+/// goes straight after the section's last plugin line, the file's own line endings are kept, and
+/// a section that isn't there is added at the end.
+pub fn add_plugin_lines(config: &[u8], plugin: &str, sections: &[&str]) -> Vec<u8> {
+    let nl: &[u8] = if config.windows(2).any(|w| w == b"\r\n") { b"\r\n" } else { b"\n" };
+    let ends_nl = config.is_empty() || config.ends_with(nl);
+    let mut lines: Vec<Vec<u8>> = config.split(|b| *b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect();
+    if config.ends_with(b"\n") || config.is_empty() {
+        lines.pop();
+    }
+    let trim = |l: &[u8]| String::from_utf8_lossy(l).trim().to_string();
+    for sec in sections {
+        let header = format!("*{sec}");
+        let start = lines.iter().position(|l| trim(l) == header);
+        let Some(start) = start else {
+            lines.push(header.into_bytes());
+            lines.push(plugin.as_bytes().to_vec());
+            continue;
+        };
+        let end = (start + 1..lines.len()).find(|&i| trim(&lines[i]).starts_with('*')).unwrap_or(lines.len());
+        if lines[start + 1..end].iter().any(|l| trim(l).eq_ignore_ascii_case(plugin)) {
+            continue;
+        }
+        let last = (start + 1..end).rev().find(|&i| !trim(&lines[i]).is_empty() && !trim(&lines[i]).starts_with('#')).unwrap_or(start);
+        lines.insert(last + 1, plugin.as_bytes().to_vec());
+    }
+    let mut out = lines.join(nl);
+    if ends_nl {
+        out.extend_from_slice(nl);
+    }
+    out
+}
+
+/// `config` without any `plugin` line (to uninstall).
+pub fn remove_plugin_lines(config: &[u8], plugin: &str) -> Vec<u8> {
+    let nl: &[u8] = if config.windows(2).any(|w| w == b"\r\n") { b"\r\n" } else { b"\n" };
+    let ends_nl = config.ends_with(b"\n");
+    let mut lines: Vec<&[u8]> = config.split(|b| *b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).collect();
+    if ends_nl {
+        lines.pop();
+    }
+    lines.retain(|l| !String::from_utf8_lossy(l).trim().eq_ignore_ascii_case(plugin));
+    let mut out = lines.join(nl);
+    if ends_nl {
+        out.extend_from_slice(nl);
+    }
+    out
+}
+
+fn read_file(ftp: &mut FtpStream, name: &str) -> Option<Vec<u8>> {
+    ftp.retr_as_buffer(name).ok().map(|b| b.into_inner())
+}
+
+/// Writes `data` and reads it back; an error if the Vita didn't keep it exactly.
+fn write_checked(ftp: &mut FtpStream, name: &str, data: &[u8]) -> Result<()> {
+    ftp.put_file(name, &mut std::io::Cursor::new(data)).map_err(|e| format!("Writing {name} failed: {e}"))?;
+    match read_file(ftp, name) {
+        Some(back) if back == data => Ok(()),
+        _ => Err(format!("{name} didn't arrive intact on the PS Vita")),
+    }
+}
+
+/// The plugin's state on the Vita, compared with `plugin` (the app's copy).
+pub fn plugin_state(ip: &str, port: u16, plugin: &[u8]) -> Result<PluginState> {
+    let mut ftp = connect(ip, port, Duration::from_secs(10))?;
+    ftp.cwd(TAI_DIR).map_err(|_| "ur0:tai wasn't found: is HENkaku / taiHEN set up on this PS Vita?".to_string())?;
+    let file = read_file(&mut ftp, "vtatheme.suprx");
+    let config = read_file(&mut ftp, CONFIG).unwrap_or_default();
+    let _ = ftp.quit();
+    Ok(PluginState {
+        file: file.is_some(),
+        same: file.as_deref() == Some(plugin),
+        loaded: sections_missing(&config, PLUGIN_PATH).is_empty(),
+    })
+}
+
+/// Puts the plugin on the Vita and makes taiHEN load it. config.txt is copied to
+/// [`CONFIG_BACKUP`] first (once: an older backup is the user's original and is kept), and
+/// everything written is read back. True when config.txt changed (the Vita needs a reboot).
+pub fn install_plugin(ip: &str, port: u16, plugin: &[u8]) -> Result<bool> {
+    let mut ftp = connect(ip, port, Duration::from_secs(20))?;
+    let out: Result<bool> = (|| {
+        ftp.cwd(TAI_DIR).map_err(|_| "ur0:tai wasn't found: is HENkaku / taiHEN set up on this PS Vita?".to_string())?;
+        let config = read_file(&mut ftp, CONFIG).ok_or("ur0:tai/config.txt wasn't found: is taiHEN set up on this PS Vita?")?;
+        if read_file(&mut ftp, "vtatheme.suprx").as_deref() != Some(plugin) {
+            write_checked(&mut ftp, "vtatheme.suprx", plugin)?;
+        }
+        let missing = sections_missing(&config, PLUGIN_PATH);
+        if missing.is_empty() {
+            return Ok(false);
+        }
+        if read_file(&mut ftp, CONFIG_BACKUP).is_none() {
+            write_checked(&mut ftp, CONFIG_BACKUP, &config)?;
+        }
+        write_checked(&mut ftp, CONFIG, &add_plugin_lines(&config, PLUGIN_PATH, &missing))?;
+        Ok(true)
+    })();
+    let _ = ftp.quit();
+    out
+}
+
+/// Stops taiHEN loading the plugin (the file stays). True when config.txt changed.
+pub fn uninstall_plugin(ip: &str, port: u16) -> Result<bool> {
+    let mut ftp = connect(ip, port, Duration::from_secs(20))?;
+    let out: Result<bool> = (|| {
+        ftp.cwd(TAI_DIR).map_err(err)?;
+        let config = read_file(&mut ftp, CONFIG).ok_or("ur0:tai/config.txt wasn't found")?;
+        let new = remove_plugin_lines(&config, PLUGIN_PATH);
+        if new == config {
+            return Ok(false);
+        }
+        write_checked(&mut ftp, CONFIG, &new)?;
+        Ok(true)
+    })();
+    let _ = ftp.quit();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -420,5 +575,25 @@ mod tests {
         assert_eq!(rest.trim_end(), "My Theme 2");
         assert_eq!(super::slot_name(0), "theme");
         assert_eq!(super::slot_name(3), "theme3");
+    }
+
+    const HENKAKU: &str = "*KERNEL\r\n# henkaku.skprx is hard-coded\r\n*main\r\n# main is SceShell\r\nur0:tai/henkaku.suprx\r\n\r\n*NPXS10015\r\nur0:tai/henkaku.suprx\r\n*NPXS10016\r\nur0:tai/henkaku.suprx\r\n";
+
+    #[test]
+    fn plugin_lines() {
+        use super::*;
+        let cfg = HENKAKU.as_bytes();
+        assert_eq!(sections_missing(cfg, PLUGIN_PATH), PLUGIN_SECTIONS.to_vec());
+        let added = add_plugin_lines(cfg, PLUGIN_PATH, &PLUGIN_SECTIONS);
+        let text = String::from_utf8(added.clone()).unwrap();
+        assert!(text.contains("ur0:tai/henkaku.suprx\r\nur0:tai/vtatheme.suprx\r\n\r\n*NPXS10015"));
+        assert!(text.ends_with("ur0:tai/henkaku.suprx\r\nur0:tai/vtatheme.suprx\r\n"));
+        assert!(sections_missing(&added, PLUGIN_PATH).is_empty());
+        // (again: nothing changes)
+        assert_eq!(add_plugin_lines(&added, PLUGIN_PATH, &PLUGIN_SECTIONS), added);
+        assert_eq!(remove_plugin_lines(&added, PLUGIN_PATH), cfg);
+        // a missing section is added at the end
+        let small = add_plugin_lines(b"*main\nux0:a.suprx\n", PLUGIN_PATH, &["main", "NPXS10015"]);
+        assert_eq!(small, b"*main\nux0:a.suprx\nur0:tai/vtatheme.suprx\n*NPXS10015\nur0:tai/vtatheme.suprx\n");
     }
 }

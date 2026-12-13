@@ -96,6 +96,11 @@ fn stage_data(root: &Path, dest: &Path, ai: bool) -> Result<(), String> {
     }
     // Template icons ship in every build (the generator's input; defaults in the creator).
     e(copy_tree(&assets.join("IconTemplates"), &dest.join("Assets/IconTemplates")))?;
+    // The vtatheme plugin (a Vita-tested build, with its licence), offered when sending a theme
+    // that uses it.
+    if assets.join("Plugin/vtatheme.suprx").is_file() {
+        e(copy_tree(&assets.join("Plugin"), &dest.join("Assets/Plugin")))?;
+    }
     if ai {
         // The worker runs in the downloaded AI runtime, so it ships as a file.
         std::fs::copy(root.join("icon_ai_worker.py"), dest.join("icon_ai_worker.py")).map_err(|e| e.to_string())?;

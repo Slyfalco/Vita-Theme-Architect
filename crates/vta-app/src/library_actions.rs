@@ -282,6 +282,8 @@ fn upload(app: &AppWindow, ip: String, port: u16, theme: vta_core::library::Libr
     let title = theme.title().to_string();
     let dir = theme.path.clone();
     let folder2 = folder.clone();
+    let uses_plugin = !theme.data.plugin.is_empty();
+    let ip2 = ip.clone();
     // What's been put on the Vita is recorded as it goes, so a send cut off by
     // the app being killed can be removed again at the next start (tasks).
     let support = crate::DATA_DIRS.with(|d| d.borrow().as_ref().map(|d| d.app_support.clone()));
@@ -317,14 +319,72 @@ fn upload(app: &AppWindow, ip: String, port: u16, theme: vta_core::library::Libr
             )
         },
         move |app, result| match result {
-            Ok(true) => dialogs::message(
-                app,
-                DialogIcon::Success,
-                "Transfer Complete",
-                &format!("Theme '{title}' sent to Vita successfully at:\n{}/{folder2}", vita::REMOTE_BASE),
-            ),
+            Ok(true) => {
+                let sent = format!("Theme '{title}' sent to Vita successfully at:\n{}/{folder2}", vita::REMOTE_BASE);
+                match bundled_plugin().filter(|_| uses_plugin) {
+                    Some(plugin) => offer_plugin(app, ip2, port, plugin, sent),
+                    None => dialogs::message(app, DialogIcon::Success, "Transfer Complete", &sent),
+                }
+            }
             Ok(false) => dialogs::message(app, DialogIcon::Warning, "Cancelled", "Theme transfer was cancelled."),
             Err(e) => dialogs::message(app, DialogIcon::Error, "FTP Transfer Error", &format!("Could not send theme:\n{e}")),
+        },
+    );
+}
+
+/// The vtatheme plugin the app ships (`Assets/Plugin/vtatheme.suprx`), if this build has it.
+pub fn bundled_plugin() -> Option<Vec<u8>> {
+    std::fs::read(crate::icongen_view::app_dir().join("Assets/Plugin/vtatheme.suprx")).ok().filter(|d| !d.is_empty())
+}
+
+/// After sending a theme that uses the plugin: if the Vita doesn't have this plugin loaded,
+/// offer to install it (asking first: it changes the Vita's ur0:tai/config.txt). `sent` is the
+/// send's own result, shown in the same dialog.
+fn offer_plugin(app: &AppWindow, ip: String, port: u16, plugin: Vec<u8>, sent: String) {
+    let (ip2, plugin2) = (ip.clone(), plugin.clone());
+    run_with_progress(
+        app,
+        "Checking the vtatheme plugin on the PS Vita…",
+        false,
+        move |_, _| vita::plugin_state(&ip, port, &plugin),
+        move |app, result| {
+            let state = match result {
+                Ok(s) => s,
+                Err(e) => {
+                    let text = format!("{sent}\n\nThe vtatheme plugin couldn't be checked:\n{e}");
+                    return dialogs::message(app, DialogIcon::Warning, "Transfer Complete", &text);
+                }
+            };
+            if state.same && state.loaded {
+                return dialogs::message(app, DialogIcon::Success, "Transfer Complete", &sent);
+            }
+            let what = if state.file && !state.same { "a newer version of the vtatheme plugin" } else { "the vtatheme plugin" };
+            let text = format!(
+                "{sent}\n\nThis theme uses {what} for its extra effects; without it the Vita shows the theme's \
+                 normal stock look.\n\nInstalling copies vtatheme.suprx to {} and adds it to ur0:tai/config.txt \
+                 for the home screen and Settings (the old config.txt is kept as ur0:tai/{}). Reboot the Vita \
+                 afterwards.\n\nInstall the plugin now?",
+                vita::PLUGIN_PATH,
+                vita::CONFIG_BACKUP
+            );
+            dialogs::ask(app, DialogIcon::Question, "Transfer Complete", &text, "", &[("Not now", Kind::Secondary), ("Install", Kind::Primary)], move |app, i| {
+                if i == 1 {
+                    install_plugin(app, ip2, port, plugin2);
+                }
+            });
+        },
+    );
+}
+
+fn install_plugin(app: &AppWindow, ip: String, port: u16, plugin: Vec<u8>) {
+    run_with_progress(
+        app,
+        "Installing the vtatheme plugin…",
+        false,
+        move |_, _| vita::install_plugin(&ip, port, &plugin),
+        |app, result| match result {
+            Ok(_) => dialogs::message(app, DialogIcon::Success, "vtatheme plugin", "The plugin is installed. Reboot the PS Vita to start it."),
+            Err(e) => dialogs::message(app, DialogIcon::Error, "vtatheme plugin", &format!("The plugin couldn't be installed:\n{e}")),
         },
     );
 }
