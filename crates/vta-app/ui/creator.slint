@@ -87,6 +87,22 @@ export struct HomeFrame {
     plugin: bool,
 }
 
+// One frame of an open folder's apps (home3d.rs): open = how far it has opened (0..1),
+// settled = not closing, from-x/y = where the folder bubble sits (fractions of the stage).
+export struct FolderFrame {
+    sim: int,
+    t: float,
+    px-w: int,
+    px-h: int,
+    folder-index: int,
+    folder-first: int,
+    open: float,
+    settled: bool,
+    from-x: float,
+    from-y: float,
+    plugin: bool,
+}
+
 // A bubble under a point, and its centre (fractions of the stage); index -1 none.
 export struct BubbleHit {
     index: int,
@@ -194,7 +210,14 @@ export global Creator {
     // the home icons drawn as the Vita draws them (in 3D through its camera, moved by the
     // plugin's animations): one frame of them, and which one is at a point
     pure callback sim-home-icons(HomeFrame, [SimBubble], [color]) -> image;
-    pure callback sim-bubble-hit(int, float, float) -> BubbleHit;
+    // (sim, layer: 0 home screen, 1 open folder, x, y)
+    pure callback sim-bubble-hit(int, int, float, float) -> BubbleHit;
+    pure callback sim-folder-icons(FolderFrame, [SimBubble]) -> image;
+    // the home screen (its pictures: behind the picture, the picture, behind the icons, in
+    // front) and the open app's card while the strip between them moves
+    pure callback sim-app-strip(HomeFrame, [SimBubble], [color], [image]) -> image;
+    // the theme turns the LiveArea pages as they swipe (AppPageAnimation)
+    in property <bool> sim-app-anim: false;
     // Muted by default: no sounds and no BGM. Unmuted, the theme's BGM streams
     // (looping) while the home screen shows, as on the console.
     in-out property <bool> sim-muted: true;
@@ -1128,6 +1151,8 @@ export component VitaStage inherits Rectangle {
     // animation state) and whether the theme's scroll animations and icon layout show
     in property <int> sim-id;
     in property <bool> plugin-anims;
+    // the theme turns the LiveArea pages as they swipe (its AppPageAnimation)
+    in property <bool> app-anim;
     property <bool> sensor-in: ta.has-hover;
     property <float> sensor-x: ta.mouse-x / max(1px, root.width);
     property <float> sensor-y: ta.mouse-y / max(1px, root.height);
@@ -1413,6 +1438,7 @@ export component VitaStage inherits Rectangle {
         height: root.height;
         source: root.fx-behind-picture;
         image-fit: fill;
+        visible: !root.strip-turns;
     }
     // The page wallpaper. Unlike the bubbles it doesn't scroll: on the console
     // the old image fades away when the page changes, briefly showing the wave
@@ -1430,13 +1456,20 @@ export component VitaStage inherits Rectangle {
         duration: root.home-shown ? 300ms : 150ms;
         easing: root.home-shown ? cubic-bezier(0.2, 0.9, 0.3, 1.0) : cubic-bezier(0.4, 0.0, 0.6, 1.0);
     }
+    // The home screen and the open app's LiveArea are pages of one strip (0: the home screen
+    // in front, -1: the app). With an AppPageAnimation, while it moves both pages are drawn
+    // together by home3d.rs, turned and faded as the plugin does it.
+    property <float> la-strip: root.la-home || root.la-index < 0 ? 0 : -1;
+    animate la-strip { duration: 320ms; easing: cubic-bezier(0.2, 0.9, 0.3, 1.0); }
+    property <bool> strip-turns: root.app-anim && root.la-index >= 0 && root.la-index < root.bubbles.length
+        && root.card-in >= 1 && root.la-close-at < 0 && root.la-strip > -0.999 && root.la-strip < -0.001;
     Image {
         x: root.home-x;
         width: root.width;
         height: root.height;
         source: root.wall-from < root.pages.length ? root.pages[root.wall-from] : @image-url("");
         image-fit: cover;
-        visible: root.show-picture;
+        visible: root.show-picture && !root.strip-turns;
         opacity: 1 - clamp((root.t - root.wall-at) / 200, 0, 1);
     }
     Image {
@@ -1445,7 +1478,7 @@ export component VitaStage inherits Rectangle {
         height: root.height;
         source: root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url("");
         image-fit: cover;
-        visible: root.show-picture;
+        visible: root.show-picture && !root.strip-turns;
         opacity: clamp((root.t - root.wall-at - 300) / 250, 0, 1);
     }
     // Effects in front of the page picture, behind the icons.
@@ -1455,6 +1488,7 @@ export component VitaStage inherits Rectangle {
         height: root.height;
         source: root.fx-behind-icons;
         image-fit: fill;
+        visible: !root.strip-turns;
     }
     // After unlocking, the home fades up from black.
     Rectangle {
@@ -1479,6 +1513,7 @@ export component VitaStage inherits Rectangle {
         preferred-width: 0px;
         preferred-height: 0px;
         image-fit: fill;
+        visible: !root.strip-turns;
         source: Creator.sim-home-icons({
             sim: root.sim-id,
             t: root.t,
@@ -1510,9 +1545,45 @@ export component VitaStage inherits Rectangle {
         height: root.height;
         source: root.fx-front;
         image-fit: fill;
+        visible: !root.strip-turns;
+    }
+    if root.strip-turns: Image {
+        width: root.width;
+        height: root.height;
+        preferred-width: 0px;
+        preferred-height: 0px;
+        image-fit: fill;
+        source: Creator.sim-app-strip({
+            sim: root.sim-id,
+            t: root.t,
+            px-w: round(root.width / 1phx),
+            px-h: round(root.height / 1phx),
+            page-count: root.page-count,
+            plane: -strip.y / root.pitch,
+            home-x: root.la-strip,
+            intro-at: root.intro-at,
+            away-at: root.away-at,
+            la-index: root.la-index,
+            folder-index: root.folder-index,
+            home-shown: true,
+            pressed: -1,
+            mu-scale: root.mu-scale,
+            mu-icon: root.mu-icon,
+            motion-x: root.motion-x,
+            motion-y: root.motion-y,
+            depth-style: root.depth-style,
+            depth-strength: root.depth-strength,
+            show: root.show-icons,
+            plugin: root.plugin-anims,
+        }, root.bubbles, root.font-colors, [
+            root.fx-on ? root.fx-behind-picture : @image-url(""),
+            root.show-picture && root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url(""),
+            root.fx-on ? root.fx-behind-icons : @image-url(""),
+            root.fx-on ? root.fx-front : @image-url(""),
+        ]);
     }
     // Page indicator down the left edge (screen_current / screen_other).
-    if root.show-icons && root.page-count > 1 && root.folder-index < 0: VerticalLayout {
+    if root.show-icons && root.page-count > 1 && root.folder-index < 0 && !root.strip-turns: VerticalLayout {
         property <length> dot: root.height * 22 / 544;
         // (measured on the console: 22 px apart, centred ~20 px from the edge)
         x: root.width * 0.012 + root.home-x;
@@ -1629,7 +1700,7 @@ export component VitaStage inherits Rectangle {
             height: root.height;
             // Faded per piece, not as one full-screen group (a translucent
             // group is redrawn into its own layer every frame).
-            visible: root.card-in > 0;
+            visible: root.card-in > 0 && !root.strip-turns;
             Path {
                 width: root.width;
                 height: root.height;
@@ -1767,48 +1838,27 @@ export component VitaStage inherits Rectangle {
             color: #ffffffe8;
             font-size: fv.title-fs;
         }
-        for m[j] in fv.fold.minis: Rectangle {
-            property <length> sx: fv.ox0 + mod(j, 3) * fv.s0 + fv.m0 / 2;
-            property <length> sy: fv.oy0 + (j < 3 ? 0px : fv.s0) + fv.m0 / 2;
-            // Full-size bubbles in rows of three (console: x 0.29/0.5/0.71, first row at 0.3).
-            // Rows of 3, 4, 3 like the home screen (the 4-row half a step out).
-            property <int> frow: j < 3 ? 0 : j < 7 ? 1 : 2;
-            property <int> fcol: j < 3 ? j : j < 7 ? j - 3 : j - 7;
-            property <length> ex: root.width * ((self.frow == 1 ? 0.185 : 0.29) + 0.21 * self.fcol);
-            property <length> ey: root.height * (0.3 + 0.3 * self.frow);
-            property <length> md: fv.m0 + (root.diam * 0.98 - fv.m0) * fv.fe;
-            x: self.sx + (self.ex - self.sx) * fv.fe - self.md / 2;
-            y: self.sy + (self.ey - self.sy) * fv.fe - self.md / 2;
-            width: self.md;
-            height: self.md;
-            Image {
-                source: m;
-                width: parent.width;
-                height: parent.height;
-                image-fit: contain;
-            }
-            for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
-                y: parent.height + root.height * 0.012 + o[1] * 1.1 * root.height / 544;
-                x: (parent.width - self.width) / 2 + o[0] * 1.1 * root.height / 544;
-                width: root.width * 0.2;
-                text: j < fv.fold.mini-labels.length ? fv.fold.mini-labels[j] : "";
-                color: #00000024;
-                font-size: root.height * 0.034;
-                horizontal-alignment: center;
-                overflow: elide;
-                opacity: fv.fe;
-            }
-            Text {
-                y: parent.height + root.height * 0.012;
-                x: (parent.width - self.width) / 2;
-                width: root.width * 0.2;
-                text: j < fv.fold.mini-labels.length ? fv.fold.mini-labels[j] : "";
-                color: #ffffff;
-                font-size: root.height * 0.034;
-                horizontal-alignment: center;
-                overflow: elide;
-                opacity: fv.fe;
-            }
+        // Its apps, drawn as the Vita draws them (home3d.rs): growing out of the bubble to the
+        // folder grid, in the theme's folder layout once open.
+        Image {
+            width: root.width;
+            height: root.height;
+            preferred-width: 0px;
+            preferred-height: 0px;
+            image-fit: fill;
+            source: Creator.sim-folder-icons({
+                sim: root.sim-id,
+                t: root.t,
+                px-w: round(root.width / 1phx),
+                px-h: round(root.height / 1phx),
+                folder-index: root.folder-index,
+                folder-first: root.folder-first,
+                open: fv.fe,
+                settled: root.folder-close-at < 0,
+                from-x: fv.bx / root.width,
+                from-y: fv.by / root.height,
+                plugin: root.plugin-anims,
+            }, root.bubbles);
         }
         // Back button (measured from the console): a dark navy disc tucked into
         // the bottom-left corner, mostly off screen; on it a domed face, light
@@ -2372,7 +2422,7 @@ export component VitaStage inherits Rectangle {
                 root.la-snap = false;
                 // a bubble pressed where it's drawn (wherever an animation or layout has it)
                 if root.home-idle && self.mouse-y > root.bar-h {
-                    let hit = Creator.sim-bubble-hit(root.sim-id, self.mouse-x / max(1px, self.width), self.mouse-y / max(1px, self.height));
+                    let hit = Creator.sim-bubble-hit(root.sim-id, 0, self.mouse-x / max(1px, self.width), self.mouse-y / max(1px, self.height));
                     if hit.index >= 0 && hit.index < root.bubbles.length && root.bubbles[hit.index].page == root.page {
                         root.armed = true;
                         root.armed-index = hit.index;
@@ -2425,24 +2475,17 @@ export component VitaStage inherits Rectangle {
                     // Tapping an app in the folder opens it; the back button, or
                     // anywhere else, closes the folder.
                     if root.folder-in >= 1 && abs(self.mouse-x - self.pressed-x) < 8px && abs(self.mouse-y - self.pressed-y) < 8px {
-                        let row = clamp(round((self.pressed-y / root.height - 0.3) / 0.3), 0, 2);
-                        let x0 = row == 1 ? 0.185 : 0.29;
-                        let col = clamp(round((self.pressed-x / root.width - x0) / 0.21), 0, row == 1 ? 3 : 2);
-                        let j = row == 0 ? col : row == 1 ? 3 + col : 7 + col;
-                        let cx = root.width * (x0 + 0.21 * col);
-                        let cy = root.height * (0.3 + 0.3 * row);
-                        let fx = (self.pressed-x - cx) / root.diam;
-                        let fy = (self.pressed-y - cy) / root.diam;
-                        if j < root.bubbles[root.folder-index].minis.length && fx * fx + fy * fy < 0.25 && root.folder-first + j < root.bubbles.length {
-                            root.armed-x = cx / 1px;
-                            root.armed-y = cy / 1px;
+                        let hit = Creator.sim-bubble-hit(root.sim-id, 1, self.pressed-x / max(1px, self.width), self.pressed-y / max(1px, self.height));
+                        if hit.index >= 0 && hit.index < root.bubbles.length {
+                            root.armed-x = hit.x * root.w;
+                            root.armed-y = hit.y * root.h;
                             root.folder-index = -1;
                             root.folder-close-at = -1;
                             // The folder had zoomed the home bubbles away; they
                             // come back with the home screen when the app closes.
                             root.away-at = -1;
                             root.sound("tap");
-                            root.open-app(root.folder-first + j);
+                            root.open-app(hit.index);
                         } else {
                             root.close-folder();
                         }
@@ -2591,6 +2634,7 @@ component SimPanel inherits Panel {
                 // (the plugin's: none in the stock look)
                 sim-id: 0;
                 plugin-anims: Creator.sim-plugin-look && Creator.sim-uses-plugin;
+                app-anim: Creator.sim-plugin-look && Creator.sim-uses-plugin && Creator.sim-app-anim;
                 depth-style: Creator.sim-plugin-look ? Creator.sim-depth-style : 0;
                 mu-scale: Creator.sim-plugin-look ? Creator.sim-mu-scale : 1;
                 mu-icon: Creator.sim-plugin-look ? Creator.sim-mu-icon : white;

@@ -1099,6 +1099,7 @@ fn apply_sim_look(c: &Creator, st: &State) {
         bubbles.set_row_data(i, b);
     }
     crate::home3d::set_anims(vta_core::home_anim::HomeAnims::from(p));
+    c.set_sim_app_anim(crate::home3d::has_app_anim());
     SIM_LOOK_KEY.with(|k| k.set(Some((plugin_gen(), look))));
 }
 

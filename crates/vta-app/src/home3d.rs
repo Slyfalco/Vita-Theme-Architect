@@ -14,9 +14,9 @@ use std::collections::HashMap;
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
-use vta_core::home_anim::{Home, HomeAnims, PAGE_H};
+use vta_core::home_anim::{AppStrip, FolderView, Home, HomeAnims, APP_PAGE_STEP, PAGE_H};
 
-use crate::{BubbleHit, HomeFrame, SimBubble};
+use crate::{BubbleHit, FolderFrame, HomeFrame, SimBubble};
 
 const SCREEN_W: f32 = 960.0;
 const SCREEN_H: f32 = 544.0;
@@ -284,11 +284,11 @@ fn font() -> FontRef<'static> {
 
 /// A label as the simulator draws it: the text centred in its box (cut short with an ellipsis
 /// when too long), in the page's font colour over the console's soft shadow.
-fn label_tex(text: &str, color: [f32; 3]) -> Tex {
+fn label_tex(text: &str, color: [f32; 3], box_w: f32) -> Tex {
     let f = font();
     let em = LABEL_EM * TEX_K;
     let sf = f.as_scaled(PxScale::from(em * f.height_unscaled() / f.units_per_em().unwrap_or(2048.0)));
-    let (w, h) = ((LABEL_W * TEX_K) as usize, (LABEL_H * TEX_K) as usize);
+    let (w, h) = ((box_w * TEX_K) as usize, (LABEL_H * TEX_K) as usize);
     let width = |s: &str| s.chars().map(|ch| sf.h_advance(f.glyph_id(ch))).sum::<f32>();
     let mut s: String = text.to_string();
     if width(&s) > w as f32 {
@@ -440,16 +440,22 @@ fn draw(t: &mut Target, tex: &Tex, m: &Aff, rect: [f32; 4], alpha: f32, tint: [f
 struct Faces {
     /// per bubble: what it was made from, and the texture
     faces: Vec<Option<(Image, i32, Vec<Image>, Tex)>>,
-    labels: HashMap<(String, [u8; 3]), Tex>,
+    labels: HashMap<(String, [u8; 3], u32), Tex>,
+    /// the LiveArea card of an app (its label, its face's bubble index)
+    card: Option<(String, usize, Tex)>,
+    /// the open folder's apps
+    minis: Vec<(Image, Tex)>,
 }
 
 struct Stage {
     home: Home,
+    folder: FolderView,
+    strip: AppStrip,
     last_t: f32,
+    last_folder_t: f32,
     drawn: Vec<Drawn>,
+    folder_drawn: Vec<Drawn>,
     out: (usize, usize),
-    kx: f32,
-    ky: f32,
 }
 
 thread_local! {
@@ -461,6 +467,14 @@ thread_local! {
 /// The theme's animation settings (shown where the plugin's look is on).
 pub fn set_anims(h: HomeAnims) {
     ANIMS.with(|a| *a.borrow_mut() = h);
+}
+
+/// The theme swipes between LiveArea pages with an animation.
+pub fn has_app_anim() -> bool {
+    ANIMS.with(|a| {
+        let a = a.borrow();
+        a.app.is_some() || a.app_keys.is_some()
+    })
 }
 
 const TEX_PAD: usize = 2;
@@ -486,17 +500,35 @@ fn face<'a>(faces: &'a mut Faces, i: usize, b: &SimBubble) -> &'a Tex {
     &faces.faces[i].as_ref().expect("made").3
 }
 
-fn rgb8(c: slint::Color) -> [u8; 3] {
-    [c.red(), c.green(), c.blue()]
+fn label<'a>(faces: &'a mut Faces, text: &str, col: slint::Color, width: f32) -> &'a Tex {
+    let key = (text.to_string(), [col.red(), col.green(), col.blue()], width.to_bits());
+    faces.labels.entry(key).or_insert_with(|| label_tex(text, [col.red() as f32 / 255.0, col.green() as f32 / 255.0, col.blue() as f32 / 255.0], width))
 }
 
-/// One frame of a simulator's home icons, drawn into an image the stage's size.
-pub fn render(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint::ModelRc<slint::Color>) -> Image {
-    let (w, h) = (f.px_w.clamp(16, 2400) as usize, f.px_h.clamp(9, 1400) as usize);
+fn stage(st: &mut HashMap<i32, Stage>, sim: i32, t: f32) -> &mut Stage {
+    st.entry(sim).or_insert_with(|| Stage {
+        home: Home::new(),
+        folder: FolderView::default(),
+        strip: AppStrip::default(),
+        last_t: t,
+        last_folder_t: t,
+        drawn: Vec::new(),
+        folder_drawn: Vec::new(),
+        out: (1, 1),
+    })
+}
+
+fn centre_of(m: &Aff, t: &Target) -> [f32; 2] {
+    let c = apply(m, [0.0, 0.0, 0.0]);
+    let s = t.d / (t.d - c[2]);
+    [(t.w as f32 / 2.0 + t.kx * c[0] * s) / t.w as f32, (t.h as f32 / 2.0 - t.ky * c[1] * s) / t.h as f32]
+}
+
+/// The home icons of one frame, drawn into a `w` x `h` premultiplied buffer (steps the stage).
+fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint::Color>, w: usize, h: usize) -> SharedPixelBuffer<Rgba8Pixel> {
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
     let d = eye();
     let pages = f.page_count.max(1) as usize;
-    let bubbles: Vec<SimBubble> = bubbles.iter().collect();
     // the home grid's icons, in the order Paf draws them (page by page)
     let home: Vec<usize> = (0..bubbles.len()).filter(|&i| bubbles[i].page >= 0 && (bubbles[i].page as usize) < pages).collect();
     let icons: Vec<(usize, usize)> = home.iter().map(|&i| (bubbles[i].page as usize, bubbles[i].slot.clamp(0, 9) as usize)).collect();
@@ -506,14 +538,12 @@ pub fn render(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint:
 
     STAGES.with(|st| {
         let mut st = st.borrow_mut();
-        let stage = st.entry(f.sim).or_insert_with(|| Stage { home: Home::new(), last_t: f.t, drawn: Vec::new(), out: (w, h), kx: 1.0, ky: 1.0 });
+        let stage = stage(&mut st, f.sim, f.t);
         let dt = ((f.t - stage.last_t) / 1000.0).clamp(0.0, 0.1);
         stage.last_t = f.t;
         let (page_out, icon_out) = stage.home.frame(&anims, f.plane * PAGE_H, pages, &icons, (f.motion_x, f.motion_y), dt);
         stage.drawn.clear();
         stage.out = (w, h);
-        stage.kx = w as f32 / SCREEN_W;
-        stage.ky = h as f32 / SCREEN_H;
         if !f.show {
             return;
         }
@@ -570,19 +600,10 @@ pub fn render(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint:
                 let half = FACE / 2.0 + TEX_PAD as f32 / TEX_K;
                 let tex = face(&mut faces, i, b);
                 if let Some(inv) = draw(&mut target, tex, &m, [-half, half, 2.0 * half, 2.0 * half], alpha, tint) {
-                    let c = apply(&m, [0.0, 0.0, 0.0]);
-                    let s = d / (d - c[2]);
-                    stage.drawn.push(Drawn {
-                        bubble: i,
-                        inv,
-                        centre: [(w as f32 / 2.0 + target.kx * c[0] * s) / w as f32, (h as f32 / 2.0 - target.ky * c[1] * s) / h as f32],
-                    });
+                    stage.drawn.push(Drawn { bubble: i, inv, centre: centre_of(&m, &target) });
                 }
                 let col = fonts.row_data(b.page.max(0) as usize).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255));
-                let key = (b.label.to_string(), rgb8(col));
-                let lt = faces.labels.entry(key).or_insert_with(|| {
-                    label_tex(&b.label, [col.red() as f32 / 255.0, col.green() as f32 / 255.0, col.blue() as f32 / 255.0])
-                });
+                let lt = label(&mut faces, &b.label, col, LABEL_W);
                 draw(&mut target, lt, &m, [-LABEL_W / 2.0, -LABEL_DY + LABEL_H / 2.0, LABEL_W, LABEL_H], alpha, [1.0; 3]);
             }
             if faces.labels.len() > 400 {
@@ -590,23 +611,293 @@ pub fn render(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint:
             }
         });
     });
+    buf
+}
+
+fn out_size(f: &HomeFrame) -> (usize, usize) {
+    (f.px_w.clamp(16, 2400) as usize, f.px_h.clamp(9, 1400) as usize)
+}
+
+/// One frame of a simulator's home icons, drawn into an image the stage's size.
+pub fn render(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint::ModelRc<slint::Color>) -> Image {
+    let (w, h) = out_size(f);
+    let bubbles: Vec<SimBubble> = bubbles.iter().collect();
+    Image::from_rgba8_premultiplied(draw_home(f, &bubbles, fonts, w, h))
+}
+
+// ------------------------------------------------------------------ an open folder
+
+/// The open folder's icon container below the screen centre (its first row measured on the console).
+const FOLDER_CY: f32 = -15.0;
+/// A folder icon, Vita pixels across, and its label (white, 192 px wide) below it.
+const FOLDER_FACE: f32 = 125.4;
+const FOLDER_LABEL_W: f32 = 192.0;
+const FOLDER_LABEL_DY: f32 = 80.0;
+
+/// The open folder's apps: growing out of the folder bubble as it opens (SceShell's own
+/// animation), then on the folder grid, in the theme's folder layout once open.
+pub fn render_folder(f: &FolderFrame, bubbles: &slint::ModelRc<SimBubble>) -> Image {
+    let (w, h) = (f.px_w.clamp(16, 2400) as usize, f.px_h.clamp(9, 1400) as usize);
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
+    let bubbles: Vec<SimBubble> = bubbles.iter().collect();
+    let Some(fold) = usize::try_from(f.folder_index).ok().and_then(|i| bubbles.get(i)) else { return Image::from_rgba8_premultiplied(buf) };
+    let n = fold.minis.row_count().min(10);
+    let anims = if f.plugin { ANIMS.with(|a| a.borrow().clone()) } else { HomeAnims::default() };
+    let d = eye();
+    STAGES.with(|st| {
+        let mut st = st.borrow_mut();
+        let stage = stage(&mut st, f.sim, f.t);
+        let dt = ((f.t - stage.last_folder_t) / 1000.0).clamp(0.0, 0.1);
+        stage.last_folder_t = f.t;
+        let fe = f.open.clamp(0.0, 1.0);
+        let icons = stage.folder.frame(&anims, n, fe >= 1.0 && f.settled, dt);
+        stage.folder_drawn.clear();
+        let mut target = Target { px: buf.make_mut_bytes(), w, h, kx: w as f32 / SCREEN_W, ky: h as f32 / SCREEN_H, d };
+        // where the folder bubble sits (the minis start inside it, as it draws them)
+        let (bx, by) = (f.from_x * SCREEN_W - SCREEN_W / 2.0, SCREEN_H / 2.0 - f.from_y * SCREEN_H);
+        let d0 = FACE;
+        let (m0, s0) = (d0 * 0.22, d0 * 0.235);
+        FACES.with(|faces| {
+            let mut faces = faces.borrow_mut();
+            for (j, io) in icons.iter().enumerate() {
+                let i = f.folder_first.max(0) as usize + j;
+                let Some(img) = fold.minis.row_data(j) else { continue };
+                let name = fold.mini_labels.row_data(j).unwrap_or_default();
+                let sx = bx - d0 / 2.0 + d0 * 0.16 + (j % 3) as f32 * s0 + m0 / 2.0;
+                let sy = by + d0 / 2.0 - d0 * 0.26 - if j < 3 { 0.0 } else { s0 } - m0 / 2.0;
+                let (ex, ey) = (io.x, io.y + FOLDER_CY);
+                let size = (m0 + (FOLDER_FACE - m0) * fe) / FACE;
+                let m = widget(sx + (ex - sx) * fe, sy + (ey - sy) * fe, io.sx * size, io.sy * size, io.rx, io.ry, io.rz);
+                let half = FACE / 2.0 + TEX_PAD as f32 / TEX_K;
+                if faces.minis.len() <= j {
+                    faces.minis.resize_with(j + 1, || (Image::default(), Tex::new(1, 1)));
+                }
+                if faces.minis[j].0 != img || faces.minis[j].1.w == 1 {
+                    let size = (FACE * TEX_K) as usize;
+                    faces.minis[j] = (img.clone(), tex_from_image(&img, size, TEX_PAD));
+                }
+                if let Some(inv) = draw(&mut target, &faces.minis[j].1, &m, [-half, half, 2.0 * half, 2.0 * half], 1.0, [1.0; 3]) {
+                    stage.folder_drawn.push(Drawn { bubble: i, inv, centre: centre_of(&m, &target) });
+                }
+                if fe > 0.0 {
+                    // (the label keeps its size as the icon grows)
+                    let lm = mul(&m, &scale(1.0 / size.max(0.01), 1.0 / size.max(0.01)));
+                    let lt = label(&mut faces, &name, slint::Color::from_rgb_u8(255, 255, 255), FOLDER_LABEL_W);
+                    draw(&mut target, lt, &lm, [-FOLDER_LABEL_W / 2.0, -FOLDER_LABEL_DY + LABEL_H / 2.0, FOLDER_LABEL_W, LABEL_H], fe, [1.0; 3]);
+                }
+            }
+        });
+    });
+    Image::from_rgba8_premultiplied(buf)
+}
+
+// ------------------------------------------------------------------ the LiveArea strip
+
+/// Straight-alpha pixels of an image, with its size.
+fn pixels(img: &Image) -> Option<(Vec<[u8; 4]>, usize, usize)> {
+    let b = img.to_rgba8()?;
+    let (w, h) = (b.width() as usize, b.height() as usize);
+    (w > 0 && h > 0).then(|| (b.as_slice().iter().map(|p| [p.r, p.g, p.b, p.a]).collect(), w, h))
+}
+
+/// An image over the texture: stretched to fill it, or scaled to cover it (centred).
+fn blit(t: &mut Tex, img: &Image, cover: bool) {
+    let Some((px, sw, sh)) = pixels(img) else { return };
+    let (tw, th) = (t.w as f32, t.h as f32);
+    let (kx, ky, ox, oy) = if cover {
+        let k = (tw / sw as f32).max(th / sh as f32);
+        (1.0 / k, 1.0 / k, (sw as f32 - tw / k) / 2.0, (sh as f32 - th / k) / 2.0)
+    } else {
+        (sw as f32 / tw, sh as f32 / th, 0.0, 0.0)
+    };
+    for y in 0..t.h {
+        let sy = ((y as f32 + 0.5) * ky + oy) as usize;
+        if sy >= sh {
+            continue;
+        }
+        for x in 0..t.w {
+            let sx = ((x as f32 + 0.5) * kx + ox) as usize;
+            if sx >= sw {
+                continue;
+            }
+            let p = px[sy * sw + sx];
+            if p[3] == 0 {
+                continue;
+            }
+            over(&mut t.px[y * t.w + x], [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0], p[3] as f32 / 255.0);
+        }
+    }
+}
+
+/// Text in `t` at (x, top) in texture pixels, `em` px; centred in `width` when given.
+fn draw_text(t: &mut Tex, text: &str, em: f32, x: f32, top: f32, color: [f32; 4], width: Option<f32>) {
+    let f = font();
+    let sf = f.as_scaled(PxScale::from(em * f.height_unscaled() / f.units_per_em().unwrap_or(2048.0)));
+    let tw: f32 = text.chars().map(|c| sf.h_advance(f.glyph_id(c))).sum();
+    let mut pen = x + width.map(|w| (w - tw) / 2.0).unwrap_or(0.0);
+    let base = top + sf.ascent();
+    for ch in text.chars() {
+        let id = f.glyph_id(ch);
+        let g = id.with_scale_and_position(sf.scale(), ab_glyph::point(pen, base));
+        pen += sf.h_advance(id);
+        if let Some(o) = f.outline_glyph(g) {
+            let b = o.px_bounds();
+            o.draw(|gx, gy, c| {
+                let (px, py) = (b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32);
+                if px >= 0 && py >= 0 && (px as usize) < t.w && (py as usize) < t.h {
+                    let i = py as usize * t.w + px as usize;
+                    over(&mut t.px[i], [color[0], color[1], color[2]], color[3] * c.min(1.0));
+                }
+            });
+        }
+    }
+}
+
+/// Coverage of a rounded rectangle at (px, py).
+fn rounded(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = (px - (x + w / 2.0)).abs() - (w / 2.0 - r);
+    let qy = (py - (y + h / 2.0)).abs() - (h / 2.0 - r);
+    let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+    (0.5 - out).clamp(0.0, 1.0)
+}
+
+/// The card's place on the screen (Vita px): left, top, right, bottom.
+const CARD: [f32; 4] = [0.06 * SCREEN_W, 32.0, 0.94 * SCREEN_W, SCREEN_H];
+const CARD_K: f32 = 1.5;
+
+/// The open app's LiveArea card as the simulator draws it: the sheet with its folded corner,
+/// the app's name, and the gate (its bubble and a Start button).
+fn card_tex(name: &str, face: &Tex) -> Tex {
+    let k = CARD_K;
+    let (cw, ch) = (CARD[2] - CARD[0], CARD[3] - CARD[1]);
+    let mut t = Tex::new((cw * k) as usize, (ch * k) as usize);
+    let s = 0.045 * SCREEN_W;
+    let sheet = [(0.0, hex(0x2a3550ff)), (0.55, hex(0x151c2eff)), (1.0, hex(0x0b1020ff))];
+    let flap = [(0.0, hex(0x5a6a8cff)), (1.0, hex(0x2c3650ff))];
+    for y in 0..t.h {
+        for x in 0..t.w {
+            let (vx, vy) = ((x as f32 + 0.5) / k, (y as f32 + 0.5) / k);
+            let p = &mut t.px[y * t.w + x];
+            if (cw - vx) + vy >= s {
+                let c = stops(vy / ch, &sheet);
+                over(p, [c[0], c[1], c[2]], 1.0);
+            } else if vx >= cw - s && vy <= s && vy >= vx - (cw - s) {
+                // the flap: the peeled corner folded over (gradient at 135 degrees)
+                let u = ((vx - (cw - s)) + vy) / (2.0 * s);
+                let c = stops(u, &flap);
+                over(p, [c[0], c[1], c[2]], 1.0);
+            }
+        }
+    }
+    draw_text(&mut t, name, 0.04 * SCREEN_H * k, 0.02 * SCREEN_W * k, 0.015 * SCREEN_H * k, [1.0, 1.0, 1.0, 0xd0 as f32 / 255.0], None);
+    // the gate
+    let (gw, gh) = (0.3 * SCREEN_W, 0.3 * SCREEN_H);
+    let (gx, gy) = ((SCREEN_W - gw) / 2.0 - CARD[0], 0.38 * SCREEN_H - gh / 2.0 - CARD[1]);
+    let r = 0.02 * SCREEN_H;
+    let (bw, bh) = (gw * 0.42, gh * 0.17);
+    let (bx, by) = (gx + (gw - bw) / 2.0, gy + gh * 0.76);
+    let fd = gh * 0.62;
+    let (fx, fy) = (gx + (gw - fd) / 2.0, gy + gh * 0.08);
+    for y in 0..t.h {
+        for x in 0..t.w {
+            let (vx, vy) = ((x as f32 + 0.5) / k, (y as f32 + 0.5) / k);
+            let p = &mut t.px[y * t.w + x];
+            let outer = rounded(vx, vy, gx, gy, gw, gh, r);
+            if outer > 0.0 {
+                let inner = rounded(vx, vy, gx + 1.0, gy + 1.0, gw - 2.0, gh - 2.0, r - 1.0);
+                over(p, [1.0, 1.0, 1.0], 0x14 as f32 / 255.0 * inner);
+                over(p, [1.0, 1.0, 1.0], 0x70 as f32 / 255.0 * (outer - inner).max(0.0));
+            }
+            if vx >= fx && vx < fx + fd && vy >= fy && vy < fy + fd {
+                let s = face.sample((vx - fx) / fd * face.w as f32 - 0.5, (vy - fy) / fd * face.h as f32 - 0.5);
+                if s[3] > 0.0 {
+                    premul_over(p, s);
+                }
+            }
+            let btn = rounded(vx, vy, bx, by, bw, bh, bh / 2.0);
+            if btn > 0.0 {
+                over(p, [0x1f as f32 / 255.0, 0x7a as f32 / 255.0, 0xe0 as f32 / 255.0], btn);
+            }
+        }
+    }
+    let em = 0.035 * SCREEN_H;
+    let f = font();
+    let sf = f.as_scaled(PxScale::from(em * k * f.height_unscaled() / f.units_per_em().unwrap_or(2048.0)));
+    let line = (sf.ascent() - sf.descent()) / k;
+    draw_text(&mut t, "Start", em * k, bx * k, (by + (bh - line) / 2.0) * k, [1.0; 4], Some(bw * k));
+    t
+}
+
+/// The home screen and the open app's LiveArea card while the strip between them moves, each
+/// turned, moved and faded as one card by the theme's AppPageAnimation (the plugin's maths).
+/// `layers`: the home screen's pictures bottom to top (effects behind the picture, the
+/// picture, effects behind the icons, effects in front); the icons go between the last two.
+pub fn render_strip(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint::ModelRc<slint::Color>, layers: &slint::ModelRc<Image>) -> Image {
+    let (w, h) = out_size(f);
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
+    let bubbles: Vec<SimBubble> = bubbles.iter().collect();
+    let anims = if f.plugin { ANIMS.with(|a| a.borrow().clone()) } else { HomeAnims::default() };
+    // the strip: the home screen in front at 0, the app a page to the right
+    let d_home = f.home_x * APP_PAGE_STEP;
+    let d = [d_home, d_home + APP_PAGE_STEP];
+    let pages = STAGES.with(|st| stage(&mut st.borrow_mut(), f.sim, f.t).strip.frame(&anims, &d));
+
+    // the home screen as one picture (its icons as drawn at rest in place)
+    let (tw, th) = ((w as f32).min(1280.0) as usize, (h as f32).min(726.0) as usize);
+    let mut home = Tex::new(tw, th);
+    let layers: Vec<Image> = layers.iter().collect();
+    for (i, img) in layers.iter().enumerate().take(3) {
+        blit(&mut home, img, i == 1);
+    }
+    let icons = draw_home(&HomeFrame { home_x: 0.0, ..f.clone() }, &bubbles, fonts, tw, th);
+    for (p, s) in home.px.iter_mut().zip(icons.as_slice()) {
+        premul_over(p, [s.r as f32, s.g as f32, s.b as f32, s.a as f32]);
+    }
+    if let Some(front) = layers.get(3) {
+        blit(&mut home, front, false);
+    }
+
+    let mut target = Target { px: buf.make_mut_bytes(), w, h, kx: w as f32 / SCREEN_W, ky: h as f32 / SCREEN_H, d: eye() };
+    let at = |p: &vta_core::home_anim::StripPage, dx: f32| widget(p.x + dx, p.y, p.sx, p.sy, p.rx, p.ry, p.rz);
+    draw(&mut target, &home, &at(&pages[0], 0.0), [-SCREEN_W / 2.0, SCREEN_H / 2.0, SCREEN_W, SCREEN_H], pages[0].alpha, [1.0; 3]);
+    if let Some(b) = usize::try_from(f.la_index).ok().and_then(|i| bubbles.get(i)) {
+        let i = f.la_index as usize;
+        FACES.with(|faces| {
+            let mut faces = faces.borrow_mut();
+            let fresh = !matches!(&faces.card, Some((name, j, _)) if *name == b.label.as_str() && *j == i);
+            if fresh {
+                let tex = card_tex(&b.label, face(&mut faces, i, b));
+                faces.card = Some((b.label.to_string(), i, tex));
+            }
+            let card = &faces.card.as_ref().expect("made").2;
+            // (the simulator parks the open app with its edge showing: 0.94 of the way across)
+            let m = at(&pages[1], -0.06 * d[1]);
+            let rect = [CARD[0] - SCREEN_W / 2.0, SCREEN_H / 2.0 - CARD[1], CARD[2] - CARD[0], CARD[3] - CARD[1]];
+            draw(&mut target, card, &m, rect, pages[1].alpha, [1.0; 3]);
+        });
+    }
     Image::from_rgba8_premultiplied(buf)
 }
 
 /// Gives a window's simulators their home icons.
 pub fn install(c: &crate::Creator) {
     c.on_sim_home_icons(|f, bubbles, fonts| render(&f, &bubbles, &fonts));
+    c.on_sim_folder_icons(|f, bubbles| render_folder(&f, &bubbles));
+    c.on_sim_app_strip(|f, bubbles, fonts, layers| render_strip(&f, &bubbles, &fonts, &layers));
     c.on_sim_bubble_hit(hit);
 }
 
-/// The bubble drawn at (x, y) (fractions of the stage), with its centre; topmost first.
-pub fn hit(sim: i32, x: f32, y: f32) -> BubbleHit {
+/// The bubble drawn at (x, y) (fractions of the stage) on the home screen (layer 0) or in the
+/// open folder (1), with its centre; topmost first.
+pub fn hit(sim: i32, layer: i32, x: f32, y: f32) -> BubbleHit {
     STAGES.with(|st| {
         let st = st.borrow();
-        let Some(stage) = st.get(&sim) else { return BubbleHit { index: -1, x: 0.0, y: 0.0 } };
+        let none = BubbleHit { index: -1, x: 0.0, y: 0.0 };
+        let Some(stage) = st.get(&sim) else { return none };
         let (w, h) = (stage.out.0 as f32, stage.out.1 as f32);
         let (px, py) = (x * w, y * h);
-        for dr in stage.drawn.iter().rev() {
+        let drawn = if layer == 1 { &stage.folder_drawn } else { &stage.drawn };
+        for dr in drawn.iter().rev() {
             let q = dr.inv[2][0] * px + dr.inv[2][1] * py + dr.inv[2][2];
             if q.abs() < 1e-9 {
                 continue;
@@ -618,7 +909,7 @@ pub fn hit(sim: i32, x: f32, y: f32) -> BubbleHit {
                 return BubbleHit { index: dr.bubble as i32, x: dr.centre[0], y: dr.centre[1] };
             }
         }
-        BubbleHit { index: -1, x: 0.0, y: 0.0 }
+        none
     })
 }
 
@@ -723,6 +1014,83 @@ mod tests {
                 *p = image::Rgba([(s.r as f32 + bg[0] * (1.0 - a)) as u8, (s.g as f32 + bg[1] * (1.0 - a)) as u8, (s.b as f32 + bg[2] * (1.0 - a)) as u8, 255]);
             }
             rgba.save(format!("{out}/h3d-{name}.png")).unwrap();
+        }
+
+        let save = |img: &Image, name: &str| {
+            let buf = img.to_rgba8_premultiplied().unwrap();
+            let mut rgba = image::RgbaImage::new(960, 544);
+            for (i, p) in rgba.pixels_mut().enumerate() {
+                let s = buf.as_slice()[i];
+                let a = s.a as f32 / 255.0;
+                let bg = [20.0, 40.0, 90.0];
+                *p = image::Rgba([(s.r as f32 + bg[0] * (1.0 - a)) as u8, (s.g as f32 + bg[1] * (1.0 - a)) as u8, (s.b as f32 + bg[2] * (1.0 - a)) as u8, 255]);
+            }
+            rgba.save(format!("{out}/h3d-{name}.png")).unwrap();
+        };
+
+        // an open folder (its ten apps), plain and in the book and sphere layouts
+        let minis: Vec<Image> = names.iter().map(|n| icon(n)).collect();
+        let labels: Vec<slint::SharedString> = names.iter().map(|n| n.trim_start_matches("icon_").trim_end_matches(".png").into()).collect();
+        let mut fb: Vec<SimBubble> = bubbles.iter().collect();
+        fb[0].kind = 1;
+        fb[0].minis = ModelRc::new(VecModel::from(minis));
+        fb[0].mini_labels = ModelRc::new(VecModel::from(labels));
+        let fb = ModelRc::new(VecModel::from(fb));
+        for (k, (name, layout)) in [("folder", 0u8), ("folder_book", 1), ("folder_sphere", 2)].into_iter().enumerate() {
+            set_anims(HomeAnims { folder_layout: layout, folder_strength: 2, ..HomeAnims::default() });
+            let mut img = Image::default();
+            for i in 0..=40 {
+                let f = FolderFrame {
+                    sim: 200 + k as i32,
+                    t: 3000.0 + i as f32 * 16.7,
+                    px_w: 960,
+                    px_h: 544,
+                    folder_index: 0,
+                    folder_first: 0,
+                    open: (i as f32 / 15.0).min(1.0),
+                    settled: true,
+                    from_x: 0.26,
+                    from_y: 0.25,
+                    plugin: true,
+                };
+                img = render_folder(&f, &fb);
+            }
+            save(&img, name);
+        }
+
+        // the home screen and an open app's LiveArea half-way across, cube_in and shrink
+        let app = |e: &str| Anim { fx: vec![vta_core::plugin_settings::SCROLL_EFFECTS.iter().position(|x| *x == e).unwrap()], ..Anim::default() };
+        for (k, (name, a)) in [("la_cube_in", app("cube_in")), ("la_shrink", app("shrink"))].into_iter().enumerate() {
+            set_anims(HomeAnims { app: Some(a), ..HomeAnims::default() });
+            let mut img = Image::default();
+            for i in 0..=20 {
+                let f = HomeFrame {
+                    sim: 300 + k as i32,
+                    t: 3000.0 + i as f32 * 16.7,
+                    px_w: 960,
+                    px_h: 544,
+                    page_count: 2,
+                    plane: 0.0,
+                    home_x: -0.4 * i as f32 / 20.0,
+                    intro_at: -100000.0,
+                    away_at: -1.0,
+                    la_index: 3,
+                    folder_index: -1,
+                    home_shown: true,
+                    pressed: -1,
+                    mu_scale: 1.0,
+                    mu_icon: slint::Color::from_rgb_u8(255, 255, 255),
+                    motion_x: 0.0,
+                    motion_y: 0.0,
+                    depth_style: 0,
+                    depth_strength: 1,
+                    show: true,
+                    plugin: true,
+                };
+                let layers = ModelRc::new(VecModel::from(vec![Image::default(); 4]));
+                img = render_strip(&f, &bubbles, &fonts, &layers);
+            }
+            save(&img, name);
         }
     }
 

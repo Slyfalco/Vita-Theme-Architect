@@ -119,6 +119,126 @@ pub struct HomeAnims {
     /// IconLayout: 0 grid, 1 book, 2 sphere, 3 inside a sphere; strength 0..3
     pub layout: u8,
     pub layout_strength: u8,
+    pub folder_layout: u8,
+    pub folder_strength: u8,
+    /// AppPageAnimation: the LiveArea pages' effects (cube_in, shrink), fades and ease
+    pub app: Option<Anim>,
+    /// or a swipe made by hand: keys for forward leaving / arriving, back leaving / arriving
+    pub app_keys: Option<[Vec<PageKey>; 4]>,
+}
+
+/// A key of a hand-made app page swipe (turns in radians).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageKey {
+    pub at: f32,
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub rx: f32,
+    pub ry: f32,
+    pub rz: f32,
+    pub alpha: f32,
+    pub slide: f32,
+    pub ease: u8,
+}
+
+impl Default for PageKey {
+    fn default() -> Self {
+        PageKey { at: 0.0, x: 0.0, y: 0.0, scale: 1.0, rx: 0.0, ry: 0.0, rz: 0.0, alpha: 1.0, slide: 1.0, ease: 0 }
+    }
+}
+
+fn kids(n: &crate::theme::XmlNode) -> &[crate::theme::XmlNode] {
+    match n {
+        crate::theme::XmlNode::Element { children, .. } => children,
+        _ => &[],
+    }
+}
+
+fn named<'a>(n: &'a crate::theme::XmlNode, name: &str) -> Option<&'a crate::theme::XmlNode> {
+    kids(n).iter().find(|c| matches!(c, crate::theme::XmlNode::Element { name: m, .. } if m == name))
+}
+
+/// <Leaving>/<Arriving> keys, as page_track reads them: keys go forward, a key only sets
+/// what it lists (the rest carry over), at most 8.
+fn page_track(tr: &crate::theme::XmlNode) -> Vec<PageKey> {
+    let mut out: Vec<PageKey> = Vec::new();
+    let mut cur = PageKey::default();
+    let num = |n: &crate::theme::XmlNode, k: &str| ps::node_attr(n, k).and_then(|v| v.trim().parse::<f32>().ok());
+    for k in kids(tr) {
+        if out.len() >= 8 || !matches!(k, crate::theme::XmlNode::Element { name, .. } if name == "Key") {
+            continue;
+        }
+        let Some(at) = num(k, "at").filter(|a| (0.0..=1.0).contains(a)) else { continue };
+        if out.last().is_some_and(|l| at < l.at) {
+            continue;
+        }
+        cur.at = at;
+        let deg = std::f32::consts::PI / 180.0;
+        if let Some(v) = num(k, "x") {
+            cur.x = v;
+        }
+        if let Some(v) = num(k, "y") {
+            cur.y = v;
+        }
+        if let Some(v) = num(k, "scale") {
+            cur.scale = v;
+        }
+        if let Some(v) = num(k, "rotX") {
+            cur.rx = v * deg;
+        }
+        if let Some(v) = num(k, "rotY") {
+            cur.ry = v * deg;
+        }
+        if let Some(v) = num(k, "rotZ") {
+            cur.rz = v * deg;
+        }
+        if let Some(v) = num(k, "alpha") {
+            cur.alpha = v;
+        }
+        if let Some(v) = num(k, "slide") {
+            cur.slide = v;
+        }
+        if ps::node_attr(k, "ease").is_some() {
+            cur.ease = 0;
+            for (i, e) in ["linear", "in", "out", "inOut", "outBack", "step"].iter().enumerate() {
+                if word(ps::node_attr(k, "ease"), e) {
+                    cur.ease = i as u8;
+                }
+            }
+        }
+        let clamp = |v: f32, lo: f32, hi: f32| if v >= lo && v <= hi { v } else if v > hi { hi } else { lo };
+        cur.x = clamp(cur.x, -2000.0, 2000.0);
+        cur.y = clamp(cur.y, -2000.0, 2000.0);
+        cur.scale = clamp(cur.scale, 0.0, 4.0);
+        cur.rx = clamp(cur.rx, -6.2832, 6.2832);
+        cur.ry = clamp(cur.ry, -6.2832, 6.2832);
+        cur.rz = clamp(cur.rz, -6.2832, 6.2832);
+        cur.alpha = clamp(cur.alpha, 0.0, 1.0);
+        cur.slide = clamp(cur.slide, -1.0, 2.0);
+        out.push(cur);
+    }
+    out
+}
+
+fn mirror(t: &[PageKey]) -> Vec<PageKey> {
+    t.iter().map(|k| PageKey { x: -k.x, ry: -k.ry, rz: -k.rz, ..*k }).collect()
+}
+
+/// <Forward>/<Back> each with <Leaving>/<Arriving>; one missing = the other mirrored.
+fn app_tracks(n: &crate::theme::XmlNode) -> Option<[Vec<PageKey>; 4]> {
+    let read = |dir: &str| named(n, dir).map(|d| [named(d, "Leaving").map(page_track).unwrap_or_default(), named(d, "Arriving").map(page_track).unwrap_or_default()]);
+    let (f, b) = (read("Forward"), read("Back"));
+    let t = match (f, b) {
+        (Some([fl, fa]), Some([bl, ba])) => [fl, fa, bl, ba],
+        (Some([fl, fa]), None) => {
+            let (bl, ba) = (mirror(&fl), mirror(&fa));
+            [fl, fa, bl, ba]
+        }
+        (None, Some([bl, ba])) => [mirror(&bl), mirror(&ba), bl, ba],
+        (None, None) => return None,
+    };
+    t.iter().any(|k| !k.is_empty()).then_some(t)
 }
 
 fn word(v: Option<&str>, w: &str) -> bool {
@@ -140,15 +260,22 @@ fn strength(v: Option<&str>) -> u8 {
 
 /// A ScrollAnimation's attributes, as anim_attrs reads them; `None` when it does nothing.
 fn anim_from(n: &crate::theme::XmlNode) -> Option<Anim> {
+    let id: i32 = ps::node_attr(n, "id")?.trim().parse().ok().filter(|v| *v > 0)?;
+    anim_attrs(n, id, false)
+}
+
+/// The settings (app pages take only the whole-page effects that work on them: cube_in, shrink).
+fn anim_attrs(n: &crate::theme::XmlNode, id: i32, app: bool) -> Option<Anim> {
     let a = |k: &str| ps::node_attr(n, k);
-    let id: i32 = a("id")?.trim().parse().ok().filter(|v| *v > 0)?;
     let mut an = Anim { id, ..Anim::default() };
     for w in a("effects").unwrap_or("").split_whitespace() {
         if an.fx.len() >= 4 {
             break;
         }
         if let Some(i) = ps::SCROLL_EFFECTS.iter().position(|e| *e == w) {
-            an.fx.push(i);
+            if !app || i == FX_CUBE_IN || i == FX_SHRINK {
+                an.fx.push(i);
+            }
         }
     }
     an.random = word(a("random"), "1");
@@ -196,6 +323,20 @@ impl HomeAnims {
                     0
                 };
                 h.layout_strength = strength(ps::node_attr(n, "strength"));
+                let f = ps::node_attr(n, "folders");
+                h.folder_layout = if word(f, "book") {
+                    1
+                } else if word(f, "sphere") {
+                    2
+                } else if word(f, "sphereInside") {
+                    3
+                } else {
+                    0
+                };
+                h.folder_strength = strength(ps::node_attr(n, "folderStrength"));
+            } else if is(n, "AppPageAnimation") {
+                h.app = anim_attrs(n, 0, true);
+                h.app_keys = app_tracks(n);
             }
         }
         h.pages = (1..=10).map(|pg| ps::page_scroll(p, pg)).collect();
@@ -448,11 +589,52 @@ const BALL_RADIUS: [f32; 4] = [900.0, 620.0, 460.0, 360.0];
 const BALL_ZOOM: [f32; 4] = [1.04, 1.08, 1.11, 1.14];
 const BALL_EYE: f32 = 0.6;
 const BOWL_BACK: f32 = 0.75;
-const GRID_CY: f32 = 4.0;
 const PLACE_STEP: f32 = 1.0 / 15.0;
 
-fn grid_slot(bx: f32, by: f32) -> Option<usize> {
-    HOME_SLOTS.iter().position(|s| {
+/// Where an open folder's ten icons rest, in its icon container.
+pub const FOLDER_SLOTS: [[f32; 2]; 10] = [
+    [-200.0, 124.0],
+    [0.0, 124.0],
+    [200.0, 124.0],
+    [-300.0, -16.0],
+    [-100.0, -16.0],
+    [100.0, -16.0],
+    [300.0, -16.0],
+    [-200.0, -156.0],
+    [0.0, -156.0],
+    [200.0, -156.0],
+];
+
+/// The grids icons rest on: the home screen's and an open folder's (centre y, reach).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grid {
+    Home,
+    Folder,
+}
+
+impl Grid {
+    fn slots(self) -> &'static [[f32; 2]; 10] {
+        match self {
+            Grid::Home => &HOME_SLOTS,
+            Grid::Folder => &FOLDER_SLOTS,
+        }
+    }
+    fn cy(self) -> f32 {
+        match self {
+            Grid::Home => 4.0,
+            Grid::Folder => -16.0,
+        }
+    }
+    fn reach(self) -> f32 {
+        match self {
+            Grid::Home => 336.0,
+            Grid::Folder => 300.0,
+        }
+    }
+}
+
+fn grid_slot(grid: Grid, bx: f32, by: f32) -> Option<usize> {
+    grid.slots().iter().position(|s| {
         let (dx, dy) = (bx - s[0], by - s[1]);
         dx * dx + dy * dy <= SLOT_TOLERANCE * SLOT_TOLERANCE
     })
@@ -508,16 +690,18 @@ fn place_ball(strength: usize, inside: bool, dx: f32, dy: f32) -> Placement {
     Placement { x: dx * k * wide, y: dy * k, s: scale, rx: -sign * ty, ry: sign * tx }
 }
 
-fn place_icon(layout: u8, strength: u8, bx: f32, by: f32) -> Option<Placement> {
+/// A layout is designed on the home grid and scaled to a folder's.
+fn place_icon(grid: Grid, layout: u8, strength: u8, bx: f32, by: f32) -> Option<Placement> {
     let strength = if strength < 4 { strength as usize } else { 1 };
-    let (dx, dy) = (bx, by - GRID_CY);
+    let unit = grid.reach() / HOME_REACH;
+    let (dx, dy) = (bx / unit, (by - grid.cy()) / unit);
     let p = match layout {
-        1 => place_book(strength, grid_slot(bx, by)?),
+        1 => place_book(strength, grid_slot(grid, bx, by)?),
         2 => place_ball(strength, false, dx, dy),
         3 => place_ball(strength, true, dx, dy),
         _ => return None,
     };
-    Some(Placement { x: p.x, y: GRID_CY + p.y, ..p })
+    Some(Placement { x: p.x * unit, y: grid.cy() + p.y * unit, ..p })
 }
 
 // ------------------------------------------------------------------ Motion Depth
@@ -733,7 +917,7 @@ impl Home {
                     Some(p) => (p + PLACE_STEP * frames).min(1.0),
                 };
                 self.place[i] = Some(p);
-                if let Some(x) = place_icon(self.view_layout, self.view_strength, bx, by) {
+                if let Some(x) = place_icon(Grid::Home, self.view_layout, self.view_strength, bx, by) {
                     pl = x;
                     kk = smooth(p) * smooth(self.master);
                 }
@@ -767,6 +951,225 @@ impl Home {
             });
         }
         (out_pages, out_icons)
+    }
+}
+
+// ------------------------------------------------------------------ an open folder
+
+/// An open folder's icons: once it has opened (SceShell no longer moving them) they take the
+/// folders' layout, eased in as a whole and icon by icon; they rest upright at full size.
+#[derive(Default)]
+pub struct FolderView {
+    layout: u8,
+    strength: u8,
+    master: f32,
+    place: Vec<Option<f32>>,
+}
+
+impl FolderView {
+    /// `settled`: the folder is fully open; `n` icons on FOLDER_SLOTS. Each icon's widget.
+    pub fn frame(&mut self, h: &HomeAnims, n: usize, settled: bool, dt: f32) -> Vec<IconOut> {
+        let frames = (dt * 60.0).clamp(0.0, 4.0);
+        let want = h.folder_layout != 0;
+        if self.master <= 0.0 && want && (self.layout != h.folder_layout || self.strength != h.folder_strength) {
+            self.layout = h.folder_layout;
+            self.strength = h.folder_strength;
+        }
+        let target = if want && self.layout == h.folder_layout && self.strength == h.folder_strength { 1.0 } else { 0.0 };
+        if self.master < target {
+            self.master = (self.master + PLACE_STEP * frames).min(target);
+        } else if self.master > target {
+            self.master = (self.master - PLACE_STEP * frames).max(target);
+        }
+        let run = (want || self.master > 0.0) && settled;
+        self.place.resize(n, None);
+        (0..n)
+            .map(|i| {
+                let [bx, by] = FOLDER_SLOTS[i.min(9)];
+                let rest = IconOut { x: bx, y: by, sx: 1.0, sy: 1.0, rx: 0.0, ry: 0.0, rz: 0.0, alpha: 1.0 };
+                if !run {
+                    self.place[i] = None;
+                    return rest;
+                }
+                let p = match self.place[i] {
+                    None => 0.0,
+                    Some(p) => (p + PLACE_STEP * frames).min(1.0),
+                };
+                self.place[i] = Some(p);
+                let Some(pl) = place_icon(Grid::Folder, self.layout, self.strength, bx, by) else { return rest };
+                let k = smooth(p) * smooth(self.master);
+                let s = 1.0 + (pl.s - 1.0) * k;
+                IconOut { x: bx + (pl.x - bx) * k, y: by + (pl.y - by) * k, sx: s, sy: s, rx: pl.rx * k, ry: pl.ry * k, rz: 0.0, alpha: 1.0 }
+            })
+            .collect()
+    }
+}
+
+// ------------------------------------------------------------------ App Page Animation
+
+pub const APP_PAGE_STEP: f32 = 960.0;
+
+/// A LiveArea strip page this frame, on the screen: its centre's offset (Paf x right, y up),
+/// scale, turn and alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripPage {
+    pub x: f32,
+    pub y: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub rx: f32,
+    pub ry: f32,
+    pub rz: f32,
+    pub alpha: f32,
+}
+
+/// The home screen and the opened apps' LiveArea pages: one strip sliding sideways; while it
+/// moves each page turns, moves and fades as one card by the theme's AppPageAnimation.
+#[derive(Default)]
+pub struct AppStrip {
+    was_moving: bool,
+    origin: Option<usize>,
+    dir: i32,
+    random_effect: Option<usize>,
+    rng: u32,
+}
+
+fn key_eval(tr: &[PageKey], s: f32) -> PageKey {
+    let n = tr.len();
+    if s <= tr[0].at || n == 1 {
+        return tr[0];
+    }
+    if s >= tr[n - 1].at {
+        return tr[n - 1];
+    }
+    let mut i = 0;
+    while i < n - 2 && s >= tr[i + 1].at {
+        i += 1;
+    }
+    let (a, b) = (tr[i], tr[i + 1]);
+    let span = b.at - a.at;
+    let u = if span > 0.0001 { (s - a.at) / span } else { 1.0 };
+    let u = if b.ease == 5 {
+        if u < 1.0 {
+            0.0
+        } else {
+            1.0
+        }
+    } else {
+        ease_p(u, b.ease)
+    };
+    let l = |x: f32, y: f32| x + (y - x) * u;
+    PageKey {
+        x: l(a.x, b.x),
+        y: l(a.y, b.y),
+        scale: l(a.scale, b.scale),
+        rx: l(a.rx, b.rx),
+        ry: l(a.ry, b.ry),
+        rz: l(a.rz, b.rz),
+        alpha: l(a.alpha, b.alpha),
+        slide: l(a.slide, b.slide),
+        ..b
+    }
+}
+
+impl AppStrip {
+    /// `d`: each strip page's offset from the front (0 in front, APP_PAGE_STEP to the right),
+    /// in strip order. The pages as drawn this frame.
+    pub fn frame(&mut self, h: &HomeAnims, d: &[f32]) -> Vec<StripPage> {
+        let rest = |d: f32| StripPage { x: d, y: 0.0, sx: 1.0, sy: 1.0, rx: 0.0, ry: 0.0, rz: 0.0, alpha: 1.0 };
+        let moving = d.iter().all(|v| (v - (v / APP_PAGE_STEP).round() * APP_PAGE_STEP).abs() > REST_EPSILON) && !d.is_empty();
+        let started = moving && !self.was_moving;
+        self.was_moving = moving;
+        let keys = h.app_keys.as_ref();
+        let a = if keys.is_some() { None } else { h.app.as_ref() };
+        let active = (a.is_some() || keys.is_some()) && moving;
+        if !moving {
+            self.origin = None;
+            self.dir = 0;
+        } else if started {
+            self.dir = 0;
+            self.origin = (0..d.len()).min_by(|x, y| d[*x].abs().total_cmp(&d[*y].abs()));
+        }
+        if moving && self.dir == 0 {
+            if let Some(o) = self.origin {
+                self.dir = if d[o] < -8.0 {
+                    1
+                } else if d[o] > 8.0 {
+                    -1
+                } else {
+                    0
+                };
+            }
+        }
+        let mut effect = None;
+        if let (true, Some(a)) = (active, a) {
+            if !a.fx.is_empty() {
+                effect = Some(if !a.random {
+                    a.fx[0]
+                } else {
+                    if started || self.random_effect.is_none() {
+                        self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        self.random_effect = Some(a.fx[((self.rng >> 8) % a.fx.len() as u32) as usize]);
+                    }
+                    self.random_effect.unwrap_or(a.fx[0])
+                });
+            }
+        }
+        d.iter()
+            .enumerate()
+            .map(|(i, &d)| {
+                let on_screen = d.abs() > REST_EPSILON && d.abs() < APP_PAGE_STEP - REST_EPSILON;
+                if !active || !on_screen {
+                    return rest(d);
+                }
+                if let Some(keys) = keys {
+                    let leaving = Some(i) == self.origin;
+                    if self.dir == 0 {
+                        return rest(d);
+                    }
+                    let tr = &keys[if self.dir > 0 { 0 } else { 2 } + if leaving { 0 } else { 1 }];
+                    if tr.is_empty() {
+                        return rest(d);
+                    }
+                    let gone = d.abs() / APP_PAGE_STEP;
+                    let v = key_eval(tr, (if leaving { gone } else { 1.0 - gone }).clamp(0.0, 1.0));
+                    return StripPage { x: v.slide * d + v.x, y: v.y, sx: v.scale, sy: v.scale, rx: v.rx, ry: v.ry, rz: v.rz, alpha: v.alpha };
+                }
+                let Some(a) = a else { return rest(d) };
+                let fade = if a.fade_out != 0 && Some(i) == self.origin {
+                    Some(fade_out_alpha(d.abs() / APP_PAGE_STEP, a.fade_out))
+                } else if a.fade_in != 0 && Some(i) != self.origin {
+                    Some(fade_in_alpha(d.abs() / APP_PAGE_STEP, a.fade_in))
+                } else {
+                    None
+                };
+                if effect.is_none() && fade.is_none() {
+                    return rest(d);
+                }
+                // in the effects' own terms the page scrolls up and down: run them so, then turn it sideways
+                let c = IconCtx {
+                    bx: 0.0,
+                    by: 0.0,
+                    d,
+                    p: ease_p(d / APP_PAGE_STEP, a.ease),
+                    span: APP_PAGE_STEP,
+                    across: PAGE_H,
+                    eye: PERSPECTIVE,
+                    spread: 0.5,
+                    dir: 0.0,
+                    incoming: false,
+                    seed: i as u32,
+                    tilt: true,
+                };
+                let mut x = xform_identity(&c);
+                if let Some(e) = effect {
+                    effect_apply(e, &mut x, &c);
+                }
+                effect_intensity(&mut x, &c, a.intensity);
+                x.alpha *= fade.unwrap_or(1.0);
+                StripPage { x: x.y, y: x.x, sx: x.sy, sy: x.sx, rx: 0.0, ry: -x.rx, rz: -x.rz, alpha: x.alpha }
+            })
+            .collect()
     }
 }
 
@@ -848,6 +1251,52 @@ mod tests {
     }
 
     #[test]
+    fn an_open_folder_takes_its_layout_once_open() {
+        let h = HomeAnims { folder_layout: 1, folder_strength: 1, ..HomeAnims::default() };
+        let mut f = FolderView::default();
+        // still opening: on the grid
+        assert_eq!(f.frame(&h, 3, false, 1.0 / 60.0)[0].x, FOLDER_SLOTS[0][0]);
+        let mut last = Vec::new();
+        for _ in 0..40 {
+            last = f.frame(&h, 3, true, 1.0 / 60.0);
+        }
+        let pl = place_icon(Grid::Folder, 1, 1, FOLDER_SLOTS[0][0], FOLDER_SLOTS[0][1]).unwrap();
+        assert!((last[0].x - pl.x).abs() < 1e-3 && last[0].ry != 0.0, "{:?}", last[0]);
+    }
+
+    #[test]
+    fn app_pages_turn_while_the_strip_moves() {
+        let h = HomeAnims { app: Some(Anim { fx: vec![FX_CUBE_IN], ..Anim::default() }), ..HomeAnims::default() };
+        let mut s = AppStrip::default();
+        assert_eq!(s.frame(&h, &[0.0, 960.0])[1].x, 960.0);
+        let pages = s.frame(&h, &[-240.0, 720.0]);
+        // the home screen leaving to the left turns about the vertical axis, the app arriving too
+        assert!(pages[0].ry.abs() > 0.1 && pages[1].ry.abs() > 0.1, "{pages:?}");
+        assert!(pages[0].x < 0.0 && pages[1].x > 0.0);
+    }
+
+    #[test]
+    fn a_hand_made_swipe_follows_its_keys() {
+        use crate::theme::XmlNode;
+        let el = |name: &str, attrs: &[(&str, &str)], children: Vec<XmlNode>| XmlNode::Element {
+            name: name.into(),
+            attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            text: String::new(),
+            children,
+        };
+        let n = el(
+            "AppPageAnimation",
+            &[],
+            vec![el("Forward", &[], vec![el("Leaving", &[], vec![el("Key", &[("at", "0")], vec![]), el("Key", &[("at", "1"), ("scale", "0.5"), ("alpha", "0")], vec![])])])],
+        );
+        let t = app_tracks(&n).unwrap();
+        assert_eq!(t[0].len(), 2);
+        assert_eq!(key_eval(&t[0], 0.5).scale, 0.75);
+        // Back mirrored from Forward
+        assert_eq!(t[2].len(), 2);
+    }
+
+    #[test]
     fn a_sphere_layout_eases_in() {
         let mut home = Home::new();
         let h = HomeAnims { layout: 2, layout_strength: 1, pages: vec![None; 10], ..HomeAnims::default() };
@@ -856,7 +1305,7 @@ mod tests {
             let (_, icons) = home.frame(&h, 0.0, 1, &[(0, 0)], (0.0, 0.0), 1.0 / 60.0);
             last = icons[0].x;
         }
-        let pl = place_icon(2, 1, HOME_SLOTS[0][0], HOME_SLOTS[0][1]).unwrap();
+        let pl = place_icon(Grid::Home, 2, 1, HOME_SLOTS[0][0], HOME_SLOTS[0][1]).unwrap();
         assert!((last - pl.x).abs() < 1e-3);
     }
 }
