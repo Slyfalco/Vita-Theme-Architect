@@ -167,8 +167,15 @@ impl Ocean {
         self.transform(h);
     }
 
+    /// The heights as the next step makes them, without moving on (so the first frame matches).
     fn update_heights(&mut self) {
-        let h: Vec<C> = (0..CELLS).map(|i| self.phase[i].mul(self.h0[i])).collect();
+        let h: Vec<C> = (0..CELLS)
+            .map(|i| {
+                let (r, c) = (i / N, i % N);
+                let m = self.h0[(N - 1 - r) * N + c];
+                self.phase[i].mul(C { re: self.h0[i].re - m.re, im: self.h0[i].im + m.im })
+            })
+            .collect();
         self.transform(h);
     }
 

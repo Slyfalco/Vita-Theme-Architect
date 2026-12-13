@@ -1,0 +1,408 @@
+//! Reading and changing the theme's vtatheme plugin settings other than effects: per page
+//! (`m_hideImage`, `m_scrollAnimation`, `m_customWave` in a `BackgroundParam`) and theme-wide
+//! (`m_vtaExtensions`: `m_customWaves`, `m_customAnimations` with `MotionDepth` / `IconLayout` /
+//! `AppPageAnimation`, `m_systemIcons`). Written the way the plugin reads them.
+
+use crate::custom_waves;
+use crate::theme::{PluginData, XmlNode, PLUGIN_HOME_TAG};
+use crate::vita_wave::WaveValues;
+
+fn element(name: &str, attrs: Vec<(String, String)>, text: &str) -> XmlNode {
+    XmlNode::Element { name: name.into(), attrs, text: text.into(), children: Vec::new() }
+}
+
+fn is(n: &XmlNode, want: &str) -> bool {
+    matches!(n, XmlNode::Element { name, .. } if name == want)
+}
+
+fn kids_mut(n: &mut XmlNode) -> Option<&mut Vec<XmlNode>> {
+    match n {
+        XmlNode::Element { children, .. } => Some(children),
+        XmlNode::Comment(_) => None,
+    }
+}
+
+fn attr_of<'a>(n: &'a XmlNode, key: &str) -> Option<&'a str> {
+    match n {
+        XmlNode::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()),
+        XmlNode::Comment(_) => None,
+    }
+}
+
+fn set_attr(n: &mut XmlNode, key: &str, value: Option<&str>) {
+    let XmlNode::Element { attrs, .. } = n else { return };
+    match value {
+        Some(v) => match attrs.iter_mut().find(|(k, _)| k == key) {
+            Some(a) => a.1 = v.to_string(),
+            None => attrs.push((key.to_string(), v.to_string())),
+        },
+        None => attrs.retain(|(k, _)| k != key),
+    }
+}
+
+/// The child element `name` of `list`, made (at the end) when missing.
+fn child_mut<'a>(list: &'a mut Vec<XmlNode>, name: &str) -> &'a mut XmlNode {
+    let i = match list.iter().position(|c| is(c, name)) {
+        Some(i) => i,
+        None => {
+            list.push(element(name, Vec::new(), ""));
+            list.len() - 1
+        }
+    };
+    &mut list[i]
+}
+
+fn child<'a>(list: &'a [XmlNode], name: &str) -> Option<&'a XmlNode> {
+    list.iter().find(|c| is(c, name))
+}
+
+fn ext_kids(p: &PluginData) -> &[XmlNode] {
+    match &p.extensions {
+        Some(XmlNode::Element { children, .. }) => children,
+        _ => &[],
+    }
+}
+
+fn ext_kids_mut(p: &mut PluginData) -> &mut Vec<XmlNode> {
+    let ext = p.extensions.get_or_insert_with(|| element(PLUGIN_HOME_TAG, vec![("version".into(), "1".into())], ""));
+    kids_mut(ext).expect("an element")
+}
+
+/// Drops `m_vtaExtensions` children left empty (no attributes, children or text).
+fn tidy(p: &mut PluginData) {
+    if let Some(XmlNode::Element { children, .. }) = &mut p.extensions {
+        children.retain(|c| match c {
+            XmlNode::Element { attrs, children, text, .. } => !(attrs.is_empty() && children.is_empty() && text.trim().is_empty()),
+            XmlNode::Comment(_) => true,
+        });
+    }
+}
+
+// ------------------------------------------------------------------ per page
+
+/// The text of background `page`'s (1..=10) plugin element `tag`.
+pub fn page_value(p: &PluginData, page: u32, tag: &str) -> Option<String> {
+    p.backgrounds.get(&page)?.iter().find_map(|k| match k {
+        XmlNode::Element { name, text, .. } if name == tag => Some(text.trim().to_string()),
+        _ => None,
+    })
+}
+
+/// Sets (or with `None` removes) background `page`'s plugin element `tag`.
+pub fn set_page_value(p: &mut PluginData, page: u32, tag: &str, value: Option<&str>) {
+    let kids = p.backgrounds.entry(page).or_default();
+    match value {
+        Some(v) => match kids.iter_mut().find(|c| is(c, tag)) {
+            Some(XmlNode::Element { text, .. }) => *text = v.to_string(),
+            _ => kids.push(element(tag, Vec::new(), v)),
+        },
+        None => kids.retain(|c| !is(c, tag)),
+    }
+    if kids.is_empty() {
+        p.backgrounds.remove(&page);
+    }
+}
+
+fn page_int(p: &PluginData, page: u32, tag: &str) -> Option<i32> {
+    page_value(p, page, tag).and_then(|t| t.parse().ok())
+}
+
+/// With the plugin, the page shows its wave, sky and effects instead of its picture.
+pub fn hides_image(p: &PluginData, page: u32) -> bool {
+    page_int(p, page, "m_hideImage").is_some_and(|v| v != 0)
+}
+
+pub fn set_hides_image(p: &mut PluginData, page: u32, on: bool) {
+    set_page_value(p, page, "m_hideImage", on.then_some("1"));
+}
+
+/// The page's scroll animation: `None` = the theme's default, `Some(0)` = stock, else an id.
+pub fn page_scroll(p: &PluginData, page: u32) -> Option<i32> {
+    page_int(p, page, "m_scrollAnimation").filter(|v| *v >= 0)
+}
+
+pub fn set_page_scroll(p: &mut PluginData, page: u32, anim: Option<i32>) {
+    let text = anim.map(|v| v.max(0).to_string());
+    set_page_value(p, page, "m_scrollAnimation", text.as_deref());
+}
+
+/// Gives the page a custom wave (`None`: its stock wave again).
+pub fn set_page_wave(p: &mut PluginData, page: u32, id: Option<i32>) {
+    let text = id.map(|v| v.to_string());
+    set_page_value(p, page, "m_customWave", text.as_deref());
+}
+
+// ------------------------------------------------------------------ custom waves
+
+/// A new CustomWave based on stock wave `stock` (no values changed yet); its id.
+pub fn new_custom_wave(p: &mut PluginData, stock: usize) -> i32 {
+    let id = custom_waves::all(p).iter().map(|w| w.0).max().unwrap_or(0) + 1;
+    let waves = child_mut(ext_kids_mut(p), "m_customWaves");
+    let node = element(
+        "CustomWave",
+        vec![("id".into(), id.to_string()), ("name".into(), format!("Wave {id}")), ("basedOn".into(), format!("stock:{}", stock.min(30)))],
+        "",
+    );
+    kids_mut(waves).expect("an element").push(node);
+    id
+}
+
+fn custom_wave_mut(p: &mut PluginData, id: i32) -> Option<&mut XmlNode> {
+    let waves = kids_mut(child_mut(ext_kids_mut(p), "m_customWaves"))?;
+    waves.iter_mut().find(|n| is(n, "CustomWave") && attr_of(n, "id").and_then(|v| v.trim().parse().ok()) == Some(id))
+}
+
+/// Starts the wave from another stock wave; the values changed so far stay changed.
+pub fn set_based_on(p: &mut PluginData, id: i32, stock: usize) {
+    if let Some(w) = custom_wave_mut(p, id) {
+        set_attr(w, "basedOn", Some(&format!("stock:{}", stock.min(30))));
+    }
+}
+
+/// A wave value as section + field name (the plugin's names) and its offset in the value block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaveField {
+    pub section: &'static str,
+    pub field: &'static str,
+    pub offset: usize,
+    /// How many floats it has (1..=4); colours are written r/g/b/a, vectors x/y/z/w.
+    pub count: usize,
+    pub color: bool,
+}
+
+/// The wave values the studio offers (the rest stay as their stock wave has them).
+pub const WAVE_FIELDS: &[WaveField] = &[
+    WaveField { section: "Material", field: "color", offset: 0x30, count: 3, color: true },
+    WaveField { section: "WaveInstance", field: "center_color", offset: 0x210, count: 3, color: true },
+    WaveField { section: "WaveInstance", field: "edge_color", offset: 0x220, count: 3, color: true },
+    WaveField { section: "Fog", field: "color", offset: 0xC0, count: 3, color: true },
+    WaveField { section: "Fog", field: "light_color", offset: 0xE0, count: 3, color: true },
+    WaveField { section: "Sky", field: "zenith_color", offset: 0x160, count: 3, color: true },
+    WaveField { section: "Sky", field: "horizon_color", offset: 0x170, count: 3, color: true },
+    WaveField { section: "PointLightSphere", field: "ambient_color", offset: 0x90, count: 3, color: true },
+    WaveField { section: "PointLightSphere", field: "diffuse_color", offset: 0xA0, count: 3, color: true },
+    WaveField { section: "FFTWave", field: "time_step", offset: 0x1D8, count: 1, color: false },
+    WaveField { section: "WaveInstance", field: "distortion_scale", offset: 0x250, count: 1, color: false },
+    WaveField { section: "WaveInstance", field: "uv_scale", offset: 0x258, count: 1, color: false },
+    WaveField { section: "WaveInstance", field: "uv_rotate", offset: 0x25C, count: 1, color: false },
+    WaveField { section: "WaveInstance", field: "translation", offset: 0x1E0, count: 3, color: false },
+    WaveField { section: "WaveInstance", field: "global_scale", offset: 0x254, count: 1, color: false },
+    WaveField { section: "WaveInstance", field: "center_power", offset: 0x260, count: 1, color: false },
+    WaveField { section: "WaveInstance", field: "edge_power", offset: 0x264, count: 1, color: false },
+    WaveField { section: "Fog", field: "d_offset", offset: 0xF4, count: 1, color: false },
+    WaveField { section: "Fog", field: "d_scale", offset: 0xF0, count: 1, color: false },
+];
+
+/// A wave value as text: the shortest that reads back as the same number.
+fn num_text(v: f32) -> String {
+    if v == 0.0 { "0".into() } else { format!("{v}") }
+}
+
+/// Sets component `i` of a wave value. Only values that differ from the stock wave are kept in
+/// the theme: a value set back to its stock value is removed again.
+pub fn set_wave_value(p: &mut PluginData, id: i32, f: &WaveField, i: usize, v: f32) {
+    let Some(node) = custom_wave_mut(p, id) else { return };
+    let mut full = custom_waves::values(node);
+    let stock = WaveValues::stock(custom_waves::based_on(node));
+    full.0[(f.offset / 4) + i.min(f.count - 1)] = v;
+    let comps: Vec<f32> = (0..f.count).map(|k| full.0[f.offset / 4 + k]).collect();
+    let same = (0..f.count).all(|k| (comps[k] - stock.0[f.offset / 4 + k]).abs() < 1e-6);
+    let kids = kids_mut(node).expect("an element");
+    // the section (the first Fog block: a Fog element without index="1")
+    let sec_i = kids.iter().position(|c| is(c, f.section) && attr_of(c, "index").map(str::trim) != Some("1"));
+    let sec_i = match (sec_i, same) {
+        (Some(i), _) => i,
+        (None, true) => return,
+        (None, false) => {
+            kids.push(element(f.section, Vec::new(), ""));
+            kids.len() - 1
+        }
+    };
+    let sec = kids_mut(&mut kids[sec_i]).expect("an element");
+    sec.retain(|c| !is(c, f.field));
+    if !same {
+        let names = if f.color { ["r", "g", "b", "a"] } else { ["x", "y", "z", "w"] };
+        let node = if f.count == 1 {
+            element(f.field, Vec::new(), &num_text(comps[0]))
+        } else {
+            element(f.field, (0..f.count).map(|k| (names[k].to_string(), num_text(comps[k]))).collect(), "")
+        };
+        sec.push(node);
+    }
+    if sec.is_empty() {
+        kids.remove(sec_i);
+    }
+}
+
+// ------------------------------------------------------------------ animations
+
+/// The scroll animation effects (engram's keys, the plugin's order).
+pub const SCROLL_EFFECTS: [&str; 15] = [
+    "stay_put", "stairs", "cascade", "wave", "chomp", "vortex", "scatter", "cube_out", "cube_in", "hinge", "card", "blinds",
+    "spin", "shrink", "fade",
+];
+
+/// The effects app pages take.
+pub const APP_PAGE_EFFECTS: [&str; 2] = ["cube_in", "shrink"];
+
+fn anims(p: &PluginData) -> &[XmlNode] {
+    match child(ext_kids(p), "m_customAnimations") {
+        Some(XmlNode::Element { children, .. }) => children,
+        _ => &[],
+    }
+}
+
+fn anims_mut(p: &mut PluginData) -> &mut XmlNode {
+    child_mut(ext_kids_mut(p), "m_customAnimations")
+}
+
+/// The effect a ScrollAnimation id shows (its first one), if it exists.
+pub fn scroll_effect(p: &PluginData, id: i32) -> Option<String> {
+    anims(p).iter().find_map(|n| {
+        let this: i32 = attr_of(n, "id")?.trim().parse().ok()?;
+        (is(n, "ScrollAnimation") && this == id).then(|| attr_of(n, "effects").unwrap_or("").split_whitespace().next().unwrap_or("").to_string())
+    })
+}
+
+/// The id of a ScrollAnimation showing just `effect`, made when the theme has none.
+pub fn scroll_animation_for(p: &mut PluginData, effect: &str) -> i32 {
+    if let Some(id) = anims(p).iter().find_map(|n| {
+        (is(n, "ScrollAnimation") && attr_of(n, "effects").map(str::trim) == Some(effect))
+            .then(|| attr_of(n, "id")?.trim().parse::<i32>().ok())
+            .flatten()
+    }) {
+        return id;
+    }
+    let id = anims(p).iter().filter_map(|n| attr_of(n, "id")?.trim().parse::<i32>().ok()).max().unwrap_or(0) + 1;
+    let node = element("ScrollAnimation", vec![("id".into(), id.to_string()), ("effects".into(), effect.into())], "");
+    kids_mut(anims_mut(p)).expect("an element").push(node);
+    id
+}
+
+/// The theme's default scroll animation id (0 = stock).
+pub fn default_scroll(p: &PluginData) -> i32 {
+    child(ext_kids(p), "m_customAnimations")
+        .and_then(|n| attr_of(n, "scroll"))
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|v: &i32| *v >= 0)
+        .unwrap_or(0)
+}
+
+pub fn set_default_scroll(p: &mut PluginData, id: i32) {
+    set_attr(anims_mut(p), "scroll", (id > 0).then(|| id.to_string()).as_deref());
+    tidy(p);
+}
+
+/// An attribute of a theme-wide setting element (`MotionDepth`, `IconLayout`,
+/// `AppPageAnimation`) in `m_customAnimations`.
+pub fn setting(p: &PluginData, elem: &str, key: &str) -> Option<String> {
+    child(anims(p), elem).and_then(|n| attr_of(n, key)).map(|v| v.trim().to_string())
+}
+
+/// Sets (or removes) it; an element left with no attributes is removed (stock again).
+pub fn set_setting(p: &mut PluginData, elem: &str, key: &str, value: Option<&str>) {
+    let list = kids_mut(anims_mut(p)).expect("an element");
+    if value.is_none() && child(list, elem).is_none() {
+        tidy(p);
+        return;
+    }
+    let n = child_mut(list, elem);
+    set_attr(n, key, value);
+    list.retain(|c| !(is(c, elem) && matches!(c, XmlNode::Element { attrs, .. } if attrs.is_empty())));
+    tidy(p);
+}
+
+// ------------------------------------------------------------------ system icons
+
+/// The stock system apps the plugin can give the theme's own icon: (tag, name).
+pub const SYSTEM_ICONS: [(&str, &str); 4] = [
+    ("m_store", "PS Store"),
+    ("m_welcomePark", "Welcome Park"),
+    ("m_panoramicCamera", "Panorama Camera"),
+    ("m_packageInstaller", "Package Installer"),
+];
+
+/// The icon file a system app has in the theme.
+pub fn system_icon(p: &PluginData, tag: &str) -> Option<String> {
+    let XmlNode::Element { children, .. } = child(child_list(p, "m_systemIcons"), tag)? else { return None };
+    match child(children, "m_iconFilePath") {
+        Some(XmlNode::Element { text, .. }) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn child_list<'a>(p: &'a PluginData, name: &str) -> &'a [XmlNode] {
+    match child(ext_kids(p), name) {
+        Some(XmlNode::Element { children, .. }) => children,
+        _ => &[],
+    }
+}
+
+/// Gives a system app the theme's icon file (`None`: its stock icon).
+pub fn set_system_icon(p: &mut PluginData, tag: &str, file: Option<&str>) {
+    let icons = kids_mut(child_mut(ext_kids_mut(p), "m_systemIcons")).expect("an element");
+    icons.retain(|c| !is(c, tag));
+    if let Some(f) = file {
+        let mut app = element(tag, Vec::new(), "");
+        kids_mut(&mut app).expect("an element").push(element("m_iconFilePath", Vec::new(), f));
+        icons.push(app);
+    }
+    tidy(p);
+}
+
+/// Every picture file the plugin parts name (effect pictures and system icons).
+pub fn used_files(p: &PluginData) -> Vec<String> {
+    let mut out: Vec<String> = crate::effects::all_effects(p).into_iter().filter_map(|n| attr_of(n, "image").map(str::to_string)).collect();
+    out.extend(SYSTEM_ICONS.iter().filter_map(|(tag, _)| system_icon(p, tag)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_values_come_and_go() {
+        let mut p = PluginData::default();
+        set_hides_image(&mut p, 2, true);
+        set_page_scroll(&mut p, 2, Some(0));
+        assert!(hides_image(&p, 2) && page_scroll(&p, 2) == Some(0));
+        set_hides_image(&mut p, 2, false);
+        set_page_scroll(&mut p, 2, None);
+        assert!(p.backgrounds.is_empty());
+    }
+
+    #[test]
+    fn wave_values_only_kept_when_changed() {
+        let mut p = PluginData::default();
+        let id = new_custom_wave(&mut p, 12);
+        set_page_wave(&mut p, 1, Some(id));
+        let f = &WAVE_FIELDS[0];
+        set_wave_value(&mut p, id, f, 1, 0.25);
+        let v = custom_waves::page_values(&p, 1).unwrap();
+        assert_eq!(v.f(0x34), 0.25);
+        let stock = WaveValues::stock(12).f(0x34);
+        set_wave_value(&mut p, id, f, 1, stock);
+        let node = custom_waves::find(&p, id).unwrap();
+        assert!(matches!(node, XmlNode::Element { children, .. } if children.is_empty()));
+    }
+
+    #[test]
+    fn animations_and_settings() {
+        let mut p = PluginData::default();
+        let a = scroll_animation_for(&mut p, "cascade");
+        assert_eq!(scroll_animation_for(&mut p, "cascade"), a);
+        assert_eq!(scroll_effect(&p, a).as_deref(), Some("cascade"));
+        set_default_scroll(&mut p, a);
+        assert_eq!(default_scroll(&p), a);
+        set_setting(&mut p, "MotionDepth", "style", Some("turn"));
+        assert_eq!(setting(&p, "MotionDepth", "style").as_deref(), Some("turn"));
+        set_setting(&mut p, "MotionDepth", "style", None);
+        assert_eq!(setting(&p, "MotionDepth", "style"), None);
+        set_system_icon(&mut p, "m_store", Some("sys_store.png"));
+        assert_eq!(system_icon(&p, "m_store").as_deref(), Some("sys_store.png"));
+        assert_eq!(used_files(&p), vec!["sys_store.png".to_string()]);
+        set_system_icon(&mut p, "m_store", None);
+        assert_eq!(system_icon(&p, "m_store"), None);
+    }
+}

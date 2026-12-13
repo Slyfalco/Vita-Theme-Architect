@@ -16,6 +16,7 @@ use vta_core::waverender::{self, PRESETS, SHAPES, STYLES};
 
 use crate::creator_view as creator;
 use crate::fx_render::FxStage;
+use crate::studio_settings;
 use crate::{AppWindow, Creator, Shell, Studio, StudioExample, StudioField, StudioLayer, StudioPageItem};
 
 struct State {
@@ -390,7 +391,12 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
         shown: s.get_show_picture(),
         id: 0,
         title: "Page picture".into(),
-        detail: file.unwrap_or_else(|| "None (the wave shows)".into()).into(),
+        detail: match file {
+            Some(f) if creator::plugin(|p| vta_core::plugin_settings::hides_image(p, n)) => format!("{f} · hidden with the plugin"),
+            Some(f) => f,
+            None => "None (the wave shows)".into(),
+        }
+        .into(),
         removable: false,
     });
     out.push(StudioLayer {
@@ -501,6 +507,7 @@ fn refresh_layers(app: &AppWindow) {
     }
     s.set_layers(ModelRc::new(VecModel::from(ls)));
     s.set_effect_count(effects as i32);
+    s.set_hide_picture(creator::plugin(|p| vta_core::plugin_settings::hides_image(p, page_no(page))));
     s.set_effect_limit(effects::PER_PAGE as i32);
     refresh_inspector(app);
 }
@@ -600,17 +607,35 @@ fn refresh_inspector(app: &AppWindow) {
         s.set_inspector_note(note.into());
         return;
     }
-    show_rows("none".into(), Vec::new());
     let page = ST.with(|st| st.borrow().page) + 1;
+    let stock = creator::home_pages().get(page - 1).map(|p| p.2).unwrap_or(0);
     let layer = usize::try_from(s.get_layer()).ok().and_then(|i| s.get_layers().row_data(i));
+    let drawn = layer.as_ref().is_some_and(|l| l.kind == "wave" && l.detail.starts_with("Off:"));
+    let rows = match &layer {
+        Some(l) if l.kind == "wave" && !drawn => studio_settings::wave_rows(page as u32, stock),
+        Some(l) if l.kind == "picture" => studio_settings::picture_rows(page as u32),
+        None => studio_settings::page_rows(page as u32),
+        _ => Vec::new(),
+    };
+    let kind = layer.as_ref().map(|l| l.kind.to_string()).unwrap_or_default();
+    show_rows(format!("settings:{page}:{kind}"), rows);
     let (title, note) = match layer {
-        Some(l) if l.kind == "wave" => (
+        Some(l) if l.kind == "wave" && drawn => (
             "Stock wave".to_string(),
-            "The page's stock wave is chosen on the creator's Home Pages tab. To draw your own wave in its place, pick one under Waves below and change it here.".to_string(),
+            "A drawn wave on this page takes the stock wave's place. Remove it to give the page a stock or custom wave again.".to_string(),
         ),
-        Some(l) if l.kind == "picture" => {
-            ("Page picture".to_string(), "The picture is chosen on the creator's Home Pages tab.".to_string())
-        }
+        Some(l) if l.kind == "wave" => (
+            l.title.to_string(),
+            format!(
+                "The page's stock wave ({stock}) is chosen on the creator's Home Pages tab; Vitas without the plugin show it. \
+                 With the plugin the page can show a custom wave instead: a stock wave with your own colours and motion, \
+                 drawn by the Vita itself. Only what you change is saved."
+            ),
+        ),
+        Some(l) if l.kind == "picture" => (
+            "Page picture".to_string(),
+            "The picture is chosen on the creator's Home Pages tab. Vitas without the plugin always show it.".to_string(),
+        ),
         Some(l) if l.kind == "icons" => (
             "Icons".to_string(),
             "The home screen's bubbles and page dots. Hide them here to see the effects behind them; they're always on the Vita.".to_string(),
@@ -621,7 +646,7 @@ fn refresh_inspector(app: &AppWindow) {
         ),
         None => (
             format!("Page {page}"),
-            "Pick a layer to change it, or add an effect or a wave from the examples below. A theme only uses the vtatheme plugin once you add something here.".to_string(),
+            "Pick a layer to change it, or add an effect or a wave from the examples below. Below: this page's and the whole theme's plugin settings. A theme only uses the vtatheme plugin once something is set here.".to_string(),
         ),
     };
     s.set_inspector_title(title.into());
@@ -753,6 +778,12 @@ fn edit_wave(app: &AppWindow, id: i32, f: impl FnOnce(&mut XmlNode)) {
 
 fn set_field(app: &AppWindow, key: &str, v: f32) {
     if !v.is_finite() {
+        return;
+    }
+    let page = ST.with(|st| st.borrow().page);
+    let stock = creator::home_pages().get(page).map(|p| p.2).unwrap_or(0);
+    if studio_settings::set(app, page_no(page), stock, key, v) {
+        refresh_all(app);
         return;
     }
     if let Some(mut e) = selected_emitter(app) {
@@ -1027,8 +1058,7 @@ fn tick_frame(app: &AppWindow) {
         }
         let f = st.stage.render();
         let stock = pages.get(st.page).map(|p| p.2).unwrap_or(0);
-        let values = creator::plugin(|p| vta_core::custom_waves::page_values(p, page_no(st.page)))
-            .unwrap_or_else(|| crate::wave::stock(stock));
+        let values = studio_settings::page_wave_values(page_no(st.page), stock);
         s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame_values(crate::wave::Sim::Studio, values, st.clock) });
         s.set_fx_behind_picture(f.behind_picture);
         s.set_fx_behind_icons(f.behind_icons);

@@ -25,6 +25,7 @@ mod updater_view;
 mod wave;
 mod sim_art;
 mod fx_render;
+mod studio_settings;
 mod studio_view;
 
 use library_view::{LibraryState, SharedLibrary};

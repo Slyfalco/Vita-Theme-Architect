@@ -80,6 +80,8 @@ export global Studio {
     in property <bool> show-wave: true;
     in property <bool> show-picture: true;
     in property <bool> show-icons: true;
+    // the page hides its picture with the plugin (m_hideImage)
+    in property <bool> hide-picture: false;
     callback open();
     callback close();
     callback select-page(int);
@@ -174,9 +176,11 @@ component FieldRow inherits VerticalLayout {
             font-size: Type.body-sm;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            wrap: word-wrap;
         }
         Dropdown {
             min-width: 150px;
+            max-width: 170px;
             options: root.f.options;
             current-index: round(root.f.value);
             selected(i) => { Studio.set-field(root.f.key, i); }
@@ -532,7 +536,7 @@ export component StudioPage inherits Rectangle {
                                 height: parent.height;
                                 interactive: false;
                                 show-wave: Studio.show-wave;
-                                show-picture: Studio.show-picture;
+                                show-picture: Studio.show-picture && !Studio.hide-picture;
                                 show-icons: Studio.show-icons;
                                 page: Studio.page;
                                 locked: false;
@@ -678,9 +682,12 @@ export component StudioPage inherits Rectangle {
                         font-size: Type.body-sm;
                         wrap: word-wrap;
                     }
-                    ScrollView {
+                    inspector := ScrollView {
                         vertical-stretch: 1;
+                        // (as wide as the panel: long labels wrap instead of pushing the rows out)
+                        content-width: self.visible-width;
                         VerticalLayout {
+                            width: inspector.visible-width;
                             padding-right: 12px;
                             padding-bottom: 12px;
                             spacing: 8px;

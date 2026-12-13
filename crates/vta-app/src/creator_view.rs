@@ -593,7 +593,7 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     c.set_sim_bubbles(ModelRc::new(VecModel::from(bubbles)));
     SIM_PAGE_IMGS.with(|p| *p.borrow_mut() = pages);
     SIM_LOOK_KEY.with(|k| k.set(None));
-    apply_sim_look(c, &st.plugin);
+    apply_sim_look(c, st);
     // Labels use the font colour as given (a 4K console recording shows them at
     // full brightness; low-resolution screenshots only look darker because the
     // thin strokes blend with the shadow).
@@ -929,13 +929,14 @@ pub(crate) fn edit_plugin<R>(app: &AppWindow, f: impl FnOnce(&mut PluginData, &m
 
 /// Where a picture the plugin parts name is: one added in this session, else the theme's own.
 pub(crate) fn plugin_file(name: &str) -> Option<PathBuf> {
-    STATE.with(|s| {
-        let st = s.borrow();
-        if let Some(p) = st.plugin_files.get(name) {
-            return Some(PathBuf::from(p));
-        }
-        st.editing.as_ref().map(|d| d.join(name)).filter(|p| p.is_file())
-    })
+    STATE.with(|s| plugin_file_in(&s.borrow(), name))
+}
+
+fn plugin_file_in(st: &State, name: &str) -> Option<PathBuf> {
+    if let Some(p) = st.plugin_files.get(name) {
+        return Some(PathBuf::from(p));
+    }
+    st.editing.as_ref().map(|d| d.join(name)).filter(|p| p.is_file())
 }
 
 /// Page `page`'s effects as the previews show them (`hidden`: effect ids left out).
@@ -1003,7 +1004,8 @@ fn sim_page_wave(c: &Creator, page: usize) -> WaveValues {
 
 /// Shows the simulator's pages with the plugin look or the stock look: with the plugin, a page
 /// that hides its picture (`m_hideImage`) shows only its wave and effects.
-fn apply_sim_look(c: &Creator, p: &PluginData) {
+fn apply_sim_look(c: &Creator, st: &State) {
+    let p = &st.plugin;
     let uses = !p.is_empty();
     if c.get_sim_uses_plugin() != uses {
         c.set_sim_uses_plugin(uses);
@@ -1017,6 +1019,29 @@ fn apply_sim_look(c: &Creator, p: &PluginData) {
             .collect()
     });
     c.set_sim_pages(ModelRc::new(VecModel::from(pages)));
+    // the theme's own Welcome Park and PS Store icons (system icons, with the plugin)
+    let (welcome, store) = stock_icons();
+    let bubbles = c.get_sim_bubbles();
+    for i in 0..bubbles.row_count() {
+        let Some(mut b) = bubbles.row_data(i) else { continue };
+        let (tag, stock) = match b.kind {
+            2 => ("m_welcomePark", &welcome),
+            3 => ("m_store", &store),
+            _ => continue,
+        };
+        let own = look
+            .then(|| vta_core::plugin_settings::system_icon(p, tag))
+            .flatten()
+            .and_then(|f| plugin_file_in(st, &f))
+            .and_then(|f| image::open(f).ok())
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let flat = Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()));
+                crate::sim_art::sphere(&flat)
+            });
+        b.icon = own.unwrap_or_else(|| stock.1.clone());
+        bubbles.set_row_data(i, b);
+    }
     SIM_LOOK_KEY.with(|k| k.set(Some((plugin_gen(), look))));
 }
 
@@ -1133,7 +1158,7 @@ pub fn edit_theme(app: &AppWindow, theme: &LibraryTheme) {
     app.global::<Shell>().set_page(crate::Page::Creator);
 }
 
-fn pick_image(title: &str) -> Option<String> {
+pub(crate) fn pick_image(title: &str) -> Option<String> {
     rfd::FileDialog::new()
         .set_title(title)
         .add_filter("Images", &crate::platform::any_case(&["png", "jpg", "jpeg"]))
@@ -1171,15 +1196,7 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
             plugin: Some(st.plugin.clone()),
             // (only the pictures the plugin parts still use)
             plugin_files: {
-                let used = vta_core::effects::all_effects(&st.plugin)
-                    .into_iter()
-                    .filter_map(|n| match n {
-                        vta_core::theme::XmlNode::Element { attrs, .. } => {
-                            attrs.iter().find(|(k, _)| k == "image").map(|(_, v)| v.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect::<BTreeSet<String>>();
+                let used: BTreeSet<String> = vta_core::plugin_settings::used_files(&st.plugin).into_iter().collect();
                 st.plugin_files.iter().filter(|(k, _)| used.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
             },
             ..Default::default()
@@ -1514,7 +1531,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let c = app.global::<Creator>();
         let look = (plugin_gen(), sim_plugin_look(&c));
         if SIM_LOOK_KEY.with(|k| k.get()) != Some(look) {
-            STATE.with(|s| apply_sim_look(&c, &s.borrow().plugin));
+            STATE.with(|s| apply_sim_look(&c, &s.borrow()));
         }
         let target = sim_page_wave(&c, c.get_sim_page().max(0) as usize);
         if app.global::<Shell>().get_page() != crate::Page::Creator || c.get_sim_locked() {
