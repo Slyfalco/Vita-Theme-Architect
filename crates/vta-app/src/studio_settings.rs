@@ -194,7 +194,7 @@ pub fn wave_rows(page: u32) -> Vec<StudioField> {
         let waves = custom_waves::all(p);
         let current = custom_waves::page_wave(p, page);
         let Some((id, _, node)) = current.and_then(|id| waves.iter().find(|w| w.0 == id)) else { return r.out };
-        let presets: Vec<String> = (0..=30).map(|n| format!("Stock wave {n}")).collect();
+        let presets: Vec<String> = (0..=30).map(|n| format!("Stock {n}")).collect();
         let names: Vec<&str> = presets.iter().map(String::as_str).collect();
         // (loading one replaces every value)
         r.choice("cw.base", "Preset", PICK, &names, custom_waves::based_on(node));

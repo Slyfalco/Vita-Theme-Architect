@@ -111,6 +111,35 @@ export global Studio {
     callback move-area(float, float);
 }
 
+// Every inspector row: the label on the left (one line), the control in a fixed-width column on
+// the right, all at the same height, so the controls line up down the panel.
+global Row {
+    out property <length> height: 36px;
+    out property <length> control: 150px;
+}
+
+component Labeled inherits HorizontalLayout {
+    in property <string> label;
+    // (a switch only needs its own width: its label gets the rest, still ending at the same edge)
+    in property <length> control: Row.control;
+    height: Row.height;
+    spacing: 10px;
+    Text {
+        text: root.label;
+        color: Palette.text-mid;
+        font-size: Type.body-sm;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        width: root.control;
+        alignment: end;
+        spacing: 6px;
+        @children
+    }
+}
+
 // A number: typed, or dragged on its slider. (Both stay in step with the value Rust holds,
 // also after the user has moved them, which ends their plain bindings.)
 component NumberRow inherits VerticalLayout {
@@ -120,19 +149,11 @@ component NumberRow inherits VerticalLayout {
         slider.value = root.value;
         num.text = round(root.value * 100) / 100;
     }
-    spacing: 2px;
-    HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: root.f.label;
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
+    Labeled {
+        label: root.f.label;
         num := LineEdit {
-            width: 76px;
-            height: 28px;
+            width: Row.control - 40px;
+            height: Row.height - 4px;
             font-size: Type.body-sm;
             horizontal-alignment: right;
             text: round(root.f.value * 100) / 100;
@@ -147,6 +168,7 @@ component NumberRow inherits VerticalLayout {
         }
     }
     slider := Slider {
+        height: 26px;
         minimum: root.f.minimum;
         maximum: root.f.maximum;
         step: root.f.step;
@@ -180,20 +202,12 @@ component FieldRow inherits VerticalLayout {
         VerticalLayout {
             padding-left: 12px;
             padding-right: 12px;
-            padding-top: root.f.first ? 10px : 5px;
-            padding-bottom: root.f.last ? 10px : 5px;
-            spacing: 6px;
+            padding-top: root.f.first ? 8px : 3px;
+            padding-bottom: root.f.last ? 8px : 3px;
             if root.f.kind == 0: NumberRow { f: root.f; }
-            if root.f.kind == 1: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.f.label;
-                    color: Palette.text-mid;
-                    font-size: Type.body-sm;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    wrap: word-wrap;
-                }
+            if root.f.kind == 1: Labeled {
+                label: root.f.label;
+                control: 46px;
                 VerticalLayout {
                     alignment: center;
                     Toggle {
@@ -202,72 +216,39 @@ component FieldRow inherits VerticalLayout {
                     }
                 }
             }
-            if root.f.kind == 2 && root.f.options.length > 3: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.f.label;
-                    color: Palette.text-mid;
-                    font-size: Type.body-sm;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    wrap: word-wrap;
-                }
+            if root.f.kind == 2: Labeled {
+                label: root.f.label;
                 Dropdown {
-                    min-width: 150px;
-                    max-width: 170px;
+                    min-width: Row.control;
+                    max-width: Row.control;
+                    height: Row.height - 4px;
                     options: root.f.options;
                     current-index: round(root.f.value);
                     selected(i) => { Studio.set-field(root.f.key, i); }
                 }
             }
-            if root.f.kind == 4: HorizontalLayout {
-                alignment: end;
-                Btn {
-                    text: root.f.label;
-                    compact: true;
-                    kind: ButtonKind.ghost;
-                    clicked => { Studio.set-field(root.f.key, 1); }
-                }
-            }
-            if root.f.kind == 2 && root.f.options.length <= 3: VerticalLayout {
-                spacing: 4px;
-                Text {
-                    text: root.f.label;
-                    color: Palette.text-mid;
-                    font-size: Type.body-sm;
-                }
-                Rectangle {
-                    height: 34px;
-                    border-radius: 8px;
-                    background: Palette.inset;
-                    HorizontalLayout {
-                        padding: 3px;
-                        spacing: 2px;
-                        for o[i] in root.f.options: Segment {
-                            text: o;
-                            selected: round(root.f.value) == i;
-                            horizontal-stretch: 1;
-                            clicked => { Studio.set-field(root.f.key, i); }
-                        }
+            if root.f.kind == 3: Labeled {
+                label: root.f.label;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Row.control;
+                        height: Row.height - 10px;
+                        border-radius: 6px;
+                        background: root.f.swatch;
+                        border-width: 1px;
+                        border-color: Palette.outline;
                     }
                 }
             }
-            if root.f.kind == 3: HorizontalLayout {
-                spacing: 10px;
-                Text {
+            if root.f.kind == 4: HorizontalLayout {
+                height: Row.height;
+                Btn {
                     text: root.f.label;
-                    color: Palette.text-mid;
-                    font-size: Type.body-sm;
-                    vertical-alignment: center;
+                    compact: true;
+                    kind: ButtonKind.secondary;
                     horizontal-stretch: 1;
-                }
-                Rectangle {
-                    width: 64px;
-                    height: 26px;
-                    border-radius: 6px;
-                    background: root.f.swatch;
-                    border-width: 1px;
-                    border-color: Palette.outline;
+                    clicked => { Studio.set-field(root.f.key, 1); }
                 }
             }
         }
@@ -550,21 +531,31 @@ export component StudioPage inherits Rectangle {
                     padding: 14px;
                     spacing: 8px;
                     Caption { text: "HOME PAGES"; }
-                    ScrollView {
+                    Rectangle {
                         vertical-stretch: 1;
-                        min-height: 120px;
-                        VerticalLayout {
-                            spacing: 4px;
-                            alignment: start;
-                            for p[i] in Studio.pages: PageRow {
-                                item: p;
-                                selected: i == Studio.page;
-                                clicked => { Studio.select-page(i); }
+                        min-height: 80px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Palette.outline;
+                        background: Palette.surface2.transparentize(40%);
+                        ScrollView {
+                            x: 6px;
+                            y: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height - 12px;
+                            VerticalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                for p[i] in Studio.pages: PageRow {
+                                    item: p;
+                                    selected: i == Studio.page;
+                                    clicked => { Studio.select-page(i); }
+                                }
                             }
                         }
                     }
-                    Rectangle { height: 6px; }
                     HorizontalLayout {
+                        padding-top: 6px;
                         Caption { text: "LAYERS ON PAGE " + (Studio.page + 1); horizontal-stretch: 1; }
                         Text {
                             text: Studio.effect-count + "/" + Studio.effect-limit + " effects";
@@ -572,15 +563,29 @@ export component StudioPage inherits Rectangle {
                             font-size: Type.label-md;
                         }
                     }
-                    VerticalLayout {
-                        spacing: 3px;
-                        vertical-stretch: 1;
-                        alignment: start;
-                        for l[i] in Studio.layers: LayerRow {
-                            item: l;
-                            index: i;
-                            selected: i == Studio.layer;
-                            clicked => { Studio.select-layer(i); }
+                    // (tall enough for all the page's layers; the pages get the rest)
+                    Rectangle {
+                        vertical-stretch: 0;
+                        height: Studio.layers.length * 49px + 9px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Palette.outline;
+                        background: Palette.surface2.transparentize(40%);
+                        ScrollView {
+                            x: 6px;
+                            y: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height - 12px;
+                            VerticalLayout {
+                                spacing: 3px;
+                                alignment: start;
+                                for l[i] in Studio.layers: LayerRow {
+                                    item: l;
+                                    index: i;
+                                    selected: i == Studio.layer;
+                                    clicked => { Studio.select-layer(i); }
+                                }
+                            }
                         }
                     }
                     Btn {
@@ -687,16 +692,16 @@ export component StudioPage inherits Rectangle {
                         icon: Icons.refresh;
                         has-icon: true;
                         compact: true;
-                        kind: ButtonKind.ghost;
+                        kind: ButtonKind.secondary;
                         clicked => { Studio.restart(); }
                     }
                     Btn {
-                        // (same width either way: the button lights up while a made-up tune plays)
+                        // (lit while a made-up tune plays)
                         text: "Music";
                         icon: Icons.music-note;
                         has-icon: true;
                         compact: true;
-                        kind: Studio.music ? ButtonKind.secondary : ButtonKind.ghost;
+                        kind: Studio.music ? ButtonKind.primary : ButtonKind.secondary;
                         clicked => { Studio.music = !Studio.music; }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -710,7 +715,7 @@ export component StudioPage inherits Rectangle {
             }
             // Inspector
             Panel {
-                width: Density.narrow ? 300px : 340px;
+                width: Density.narrow ? 330px : 360px;
                 VerticalLayout {
                     padding: 16px;
                     spacing: 6px;

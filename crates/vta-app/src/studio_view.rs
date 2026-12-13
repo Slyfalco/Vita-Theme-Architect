@@ -98,8 +98,8 @@ const LOOK: &str = "LOOK";
 const EMITTER_DEFS: &[Def] = &[
     choice("attach", "Drawn on", WHERE, &["Page", "Wave layer", "Behind"]),
     switch("front", "In front of the icons", WHERE),
-    switch("hide_wave", "Takes the wave's place (the wave fades out)", WHERE),
-    num("max", "Particles at once", SPAWN, 1.0, 32.0, 1.0, ""),
+    switch("hide_wave", "Replaces the wave", WHERE),
+    num("max", "Max particles", SPAWN, 1.0, 32.0, 1.0, ""),
     num("rate", "New particles", SPAWN, 0.0, 60.0, 0.1, "/s"),
     num("area.x", "Start area left", SPAWN, -300.0, 1260.0, 1.0, "px"),
     num("area.y", "Start area top", SPAWN, -300.0, 844.0, 1.0, "px"),
