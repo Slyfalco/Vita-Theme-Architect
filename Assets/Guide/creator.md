@@ -54,4 +54,6 @@ Build & Save Theme (Ctrl+S) checks the theme, builds it and saves it in the libr
 ## More tools
 
 - vtatheme Plugin Studio: adds plugin effects, custom waves, music effects and system icons. It has its own guide.
-- AI Icon Generator (Ctrl+G): makes the 17 system icons from the theme's wallpapers. Only in the AI edition. It has its own guide.
+<!-- ai -->
+- AI Icon Generator (Ctrl+G): makes the 17 system icons from the theme's wallpapers. It has its own guide.
+<!-- /ai -->

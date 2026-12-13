@@ -1,6 +1,6 @@
 # AI Icon Generator
 
-The AI Theme Icon Generator makes the 17 system icons for a theme, styled by the theme's own wallpapers and characters. It is only in the AI edition of the app. Open it from the Theme Creator with AI Icon Generator (Ctrl+G).
+The AI Theme Icon Generator makes the 17 system icons for a theme, styled by the theme's own wallpapers and characters. Open it from the Theme Creator with AI Icon Generator (Ctrl+G).
 
 ## Before you start
 

@@ -26,9 +26,8 @@ How to connect to your PS Vita, at the bottom of the tab, walks through the step
 - User Key: the key the community repository gives you on your first submission. Show and Hide reveal or hide it.
 - Ask for a user key when submitting without one: asks for your key before a submission if none is saved.
 
+<!-- ai -->
 ## AI Icons
-
-This tab is only in the AI edition.
 
 - Cloud AI Provider (Google Gemini): your Google API Key and the Gemini Image Model, used when the icon generator is set to Google Gemini. Gemini image models are paid; each icon is billed to your key.
 - Local AI Model (This PC): Custom Model Checkpoint uses your own SD 1.5 or SDXL .safetensors file instead of the default model (File or Folder; Clear goes back). Model Architecture is Auto-detect, SD 1.5 or SDXL.
@@ -36,3 +35,4 @@ This tab is only in the AI edition.
 - Hugging Face User Access Token: only needed for the full FLUX.2 (Ultra+) model.
 - Minimal VRAM mode: uses less GPU memory by moving work to system RAM. Slower.
 - AI Storage: what the AI parts take on disk. Remove deletes one; it downloads again when needed. Remove Everything deletes them all.
+<!-- /ai -->

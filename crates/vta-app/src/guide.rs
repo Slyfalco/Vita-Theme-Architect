@@ -28,9 +28,28 @@ fn topics() -> Vec<&'static (&'static str, &'static str, &'static str)> {
 }
 
 /// The part of a page meant for theme makers: the README's sections from Building on are for
-/// people building the plugin.
-fn page(md: &'static str) -> &'static str {
-    md.find("\n## Building").map(|at| &md[..at]).unwrap_or(md)
+/// people building the plugin. Text between `<!-- ai -->` and `<!-- /ai -->` is about the AI
+/// icon generator, so it's only kept in the AI edition.
+fn page(md: &str) -> String {
+    let md = md.find("\n## Building").map(|at| &md[..at]).unwrap_or(md);
+    edition(md, cfg!(feature = "icon-ai"))
+}
+
+fn edition(md: &str, ai: bool) -> String {
+    let mut out = String::new();
+    let mut in_ai = false;
+    for line in md.lines() {
+        match line.trim() {
+            "<!-- ai -->" => in_ai = true,
+            "<!-- /ai -->" => in_ai = false,
+            _ if in_ai && !ai => {}
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 fn show(app: &AppWindow, i: usize) {
@@ -38,7 +57,7 @@ fn show(app: &AppWindow, i: usize) {
     let list = topics();
     let i = i.min(list.len() - 1);
     g.set_topic(i as i32);
-    g.set_blocks(ModelRc::new(VecModel::from(parse(page(list[i].2)))));
+    g.set_blocks(ModelRc::new(VecModel::from(parse(&page(list[i].2)))));
 }
 
 /// Fills in the topic list and shows the first page.
@@ -198,6 +217,13 @@ pub fn parse(md: &str) -> Vec<GuideBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_parts_only_in_the_ai_edition() {
+        let md = "a\n<!-- ai -->\nb\n<!-- /ai -->\nc\n";
+        assert_eq!(edition(md, true), "a\nb\nc\n");
+        assert_eq!(edition(md, false), "a\nc\n");
+    }
 
     #[test]
     fn markdown_blocks() {
