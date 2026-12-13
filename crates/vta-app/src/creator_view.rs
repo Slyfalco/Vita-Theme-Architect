@@ -1553,8 +1553,14 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
     crate::home3d::install(&c);
     c.on_sim_tilt(|hover, x, y| crate::wave::set_tilt(crate::wave::Sim::Creator, hover.then_some((x, y))));
     let a = app.as_weak();
+    // (the creator's sim sounds unless muted; the Studio's while its Music button is on, as its BGM)
     c.on_sim_sound(move |name| {
-        if a.upgrade().is_some_and(|app| !app.global::<Creator>().get_sim_muted()) {
+        let Some(app) = a.upgrade() else { return };
+        let on = match app.global::<Shell>().get_page() {
+            crate::Page::Studio => app.global::<crate::Studio>().get_music(),
+            _ => !app.global::<Creator>().get_sim_muted(),
+        };
+        if on {
             crate::audio::play_sim_sound(&name);
         }
     });

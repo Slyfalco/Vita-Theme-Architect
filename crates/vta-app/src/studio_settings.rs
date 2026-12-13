@@ -143,7 +143,9 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
         let at = APP_PAGE_EFFECTS.iter().position(|e| *e == app).map(|i| i + 1).unwrap_or(0);
         r.choice("th.app", "LiveArea swipe", THEME, &["Stock", "Cube in", "Shrink"], at);
         let depth = ps::setting(p, "MotionDepth", "style");
-        r.choice("th.depth", "Tilt motion", THEME, &DEPTH, depth.map(|s| pos(&DEPTH_KEYS, &s.as_str())).unwrap_or(0));
+        // (the element without a style is Float, as the plugin reads it)
+        let present = ps::setting(p, "MotionDepth", "strength").is_some();
+        r.choice("th.depth", "Tilt motion", THEME, &DEPTH, depth.map(|s| pos(&DEPTH_KEYS, &s.as_str())).unwrap_or(if present { 1 } else { 0 }));
         let st = ps::setting(p, "MotionDepth", "strength").map(|s| pos(&STRENGTH_KEYS, &s.as_str())).unwrap_or(1);
         r.choice("th.depth_strength", "Tilt strength", THEME, &STRENGTHS, st);
         let lay = ps::setting(p, "IconLayout", "layout").map(|s| pos(&LAYOUT_KEYS, &s.as_str())).unwrap_or(0);
@@ -316,8 +318,20 @@ pub fn set(app: &AppWindow, page: u32, key: &str, v: f32) -> bool {
             ps::set_default_scroll(p, id);
         }),
         "th.app" => edit(&|p| ps::set_setting(p, "AppPageAnimation", "effects", i.checked_sub(1).map(|k| APP_PAGE_EFFECTS[k.min(1)]))),
-        "th.depth" => edit(&|p| ps::set_setting(p, "MotionDepth", "style", (i > 0).then(|| DEPTH_KEYS[i.min(3)]))),
-        "th.depth_strength" => edit(&|p| ps::set_setting(p, "MotionDepth", "strength", (i != 1).then(|| STRENGTH_KEYS[i.min(3)]))),
+        "th.depth" => edit(&|p| {
+            // Off says so while the element stays for its strength (without a style the plugin
+            // reads it as Float); with nothing else set the element goes
+            let keep = ps::setting(p, "MotionDepth", "strength").is_some();
+            let style = if i > 0 { Some(DEPTH_KEYS[i.min(3)]) } else if keep { Some("off") } else { None };
+            ps::set_setting(p, "MotionDepth", "style", style)
+        }),
+        "th.depth_strength" => edit(&|p| {
+            ps::set_setting(p, "MotionDepth", "strength", (i != 1).then(|| STRENGTH_KEYS[i.min(3)]));
+            // (an element left with only style="off" does nothing: it goes)
+            if ps::setting(p, "MotionDepth", "strength").is_none() && ps::setting(p, "MotionDepth", "style").as_deref() == Some("off") {
+                ps::set_setting(p, "MotionDepth", "style", None);
+            }
+        }),
         "th.layout" => edit(&|p| ps::set_setting(p, "IconLayout", "layout", (i > 0).then(|| LAYOUT_KEYS[i.min(3)]))),
         "th.layout_strength" => edit(&|p| ps::set_setting(p, "IconLayout", "strength", (i != 1).then(|| STRENGTH_KEYS[i.min(3)]))),
         "th.folders" => edit(&|p| ps::set_setting(p, "IconLayout", "folders", (i > 0).then(|| LAYOUT_KEYS[i.min(3)]))),

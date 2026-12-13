@@ -720,8 +720,9 @@ export component StudioPage inherits Rectangle {
                         clicked => { Studio.restart(); }
                     }
                     Btn {
-                        // (lit while the theme's music plays: the preview follows it)
-                        text: "Music";
+                        // (lit while the theme's music and the home screen's sounds play: the
+                        // preview follows the music)
+                        text: "Sound";
                         icon: Icons.music-note;
                         has-icon: true;
                         compact: true;
