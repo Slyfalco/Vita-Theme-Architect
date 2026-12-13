@@ -244,6 +244,16 @@ pub const SCROLL_EFFECTS: [&str; 15] = [
 /// The effects app pages take.
 pub const APP_PAGE_EFFECTS: [&str; 2] = ["cube_in", "shrink"];
 
+/// The elements in `m_customAnimations` (ScrollAnimation, MotionDepth, IconLayout, ...).
+pub fn animation_nodes(p: &PluginData) -> &[XmlNode] {
+    anims(p)
+}
+
+/// An attribute of an element.
+pub fn node_attr<'a>(n: &'a XmlNode, key: &str) -> Option<&'a str> {
+    attr_of(n, key)
+}
+
 fn anims(p: &PluginData) -> &[XmlNode] {
     match child(ext_kids(p), "m_customAnimations") {
         Some(XmlNode::Element { children, .. }) => children,

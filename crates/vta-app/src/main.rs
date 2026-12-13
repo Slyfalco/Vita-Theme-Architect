@@ -24,6 +24,7 @@ mod tasks;
 mod updater_view;
 mod wave;
 mod music;
+mod home3d;
 mod sim_art;
 mod fx_render;
 mod guide;

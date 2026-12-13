@@ -61,6 +61,39 @@ export struct ColorSlot {
     value: color,
 }
 
+// One frame of a simulator's home icons (home3d.rs): times in ms, plane = how many pages the
+// strip has scrolled, home-x = its slide aside (fraction of the width).
+export struct HomeFrame {
+    sim: int,
+    t: float,
+    px-w: int,
+    px-h: int,
+    page-count: int,
+    plane: float,
+    home-x: float,
+    intro-at: float,
+    away-at: float,
+    la-index: int,
+    folder-index: int,
+    home-shown: bool,
+    pressed: int,
+    mu-scale: float,
+    mu-icon: color,
+    motion-x: float,
+    motion-y: float,
+    depth-style: int,
+    depth-strength: int,
+    show: bool,
+    plugin: bool,
+}
+
+// A bubble under a point, and its centre (fractions of the stage); index -1 none.
+export struct BubbleHit {
+    index: int,
+    x: float,
+    y: float,
+}
+
 export global Creator {
     in-out property <int> tab: 0;
     in-out property <string> title;
@@ -158,7 +191,10 @@ export global Creator {
     in property <float> sim-mu-scale: 1;
     in property <color> sim-mu-icon: white;
     in property <color> sim-mu-status: white;
-    pure callback sim-tint-icon(image, color) -> image;
+    // the home icons drawn as the Vita draws them (in 3D through its camera, moved by the
+    // plugin's animations): one frame of them, and which one is at a point
+    pure callback sim-home-icons(HomeFrame, [SimBubble], [color]) -> image;
+    pure callback sim-bubble-hit(int, float, float) -> BubbleHit;
     // Muted by default: no sounds and no BGM. Unmuted, the theme's BGM streams
     // (looping) while the home screen shows, as on the console.
     in-out property <bool> sim-muted: true;
@@ -1085,18 +1121,13 @@ export component VitaStage inherits Rectangle {
     in property <float> mu-scale: 1;
     in property <color> mu-icon: white;
     in property <color> mu-status: white;
-    pure callback tint-icon(image, color) -> image;
     pure function mul(a: color, t: color) -> color {
         rgba(a.red * t.red / 255, a.green * t.green / 255, a.blue * t.blue / 255, a.alpha / 255)
     }
-    property <float> depth-k: root.depth-strength == 0 ? 0.5 : root.depth-strength == 2 ? 1.6 : root.depth-strength == 3 ? 2.4 : 1.0;
-    property <bool> depth-float: root.depth-style == 1 || root.depth-style == 3;
-    property <bool> depth-turn: root.depth-style == 2 || root.depth-style == 3;
-    // (40 Vita pixels at full strength 1, as the plugin)
-    property <float> depth-dx: root.depth-float ? root.w / 960 * 40 * root.depth-k * (sin(root.motion-y * 1rad) / cos(root.motion-y * 1rad)) : 0;
-    property <float> depth-dy: root.depth-float ? -root.w / 960 * 40 * root.depth-k * (sin(root.motion-x * 1rad) / cos(root.motion-x * 1rad)) : 0;
-    property <float> depth-sx: root.depth-turn ? cos(clamp(root.motion-y * root.depth-k * 0.5, -0.3, 0.3) * 1rad) : 1;
-    property <float> depth-sy: root.depth-turn ? cos(clamp(root.motion-x * root.depth-k * 0.5, -0.3, 0.3) * 1rad) : 1;
+    // which simulator this is (0 creator, 1 studio, 2 preview snapshot: each keeps its own
+    // animation state) and whether the theme's scroll animations and icon layout show
+    in property <int> sim-id;
+    in property <bool> plugin-anims;
     property <bool> sensor-in: ta.has-hover;
     property <float> sensor-x: ta.mouse-x / max(1px, root.width);
     property <float> sensor-y: ta.mouse-y / max(1px, root.height);
@@ -1202,18 +1233,7 @@ export component VitaStage inherits Rectangle {
     property <bool> wheel-cool: false;
     property <bool> peeling-was: false;
     property <float> released-s: 0;
-    // The idle sway, measured on the console: all the bubbles sit on one plane
-    // that slowly tilts in 3D (a 12.55 s cycle, the side-to-side and up-down
-    // tilts about a quarter cycle apart), pivoting a little left of and below
-    // the centre. Under perspective, bubbles away from the pivot shift and
-    // grow/shrink the most. Tilts are per screen width; shift in screen widths.
-    property <angle> sway: root.t / 12550 * 360deg;
-    property <float> tilt-x: 0.129 * cos(root.sway + 180deg);
-    property <float> tilt-y: 0.148 * cos(root.sway + 78deg);
-    property <float> shift-x: 0.0034 * cos(root.sway + 6deg);
-    property <float> shift-y: 0.0027 * cos(root.sway + 75deg);
-    property <float> pivot-x: 0.479;
-    property <float> pivot-y: 0.593;
+    // (the idle sway of the bubbles' plane, measured on the console, is drawn with them: home3d.rs)
     // A bubble was pressed and the touch has not turned into a swipe.
     property <bool> armed: false;
     property <int> armed-index: -1;
@@ -1443,87 +1463,45 @@ export component VitaStage inherits Rectangle {
         background: black;
         opacity: 1 - clamp((root.t - root.wave-fade-at) / 450, 0, 1);
     }
-    // The bubbles, on their own strip (page pitch 512/544), moving in step.
-    Rectangle {
-        visible: root.show-icons;
-        x: root.home-x;
+    // The bubbles' strip (page pitch 512/544) scrolls with the swipe; the bubbles themselves
+    // are drawn as the Vita draws them, in 3D, by home3d.rs (the console's sway, zoom and
+    // press, and the theme's scroll animations, layout and Motion Depth as the plugin moves them).
+    strip := Rectangle {
         y: -root.page * root.pitch + root.pull;
         animate y { duration: ta.pressed ? 0ms : 380ms; easing: cubic-bezier(0.2, 0.9, 0.3, 1.04); }
+        width: 0;
+        height: 0;
+    }
+    Image {
         width: root.width;
-        height: root.page-count * root.pitch + root.height;
-        for b[bi] in root.bubbles: Rectangle {
-            // Position on the swaying plane (perspective of a small 3D tilt).
-            property <float> px: (root.cxs[b.slot] - root.pivot-x) ;
-            property <float> py: (root.cys[b.slot] - root.pivot-y) * root.h / root.w;
-            property <float> depth: root.tilt-x * self.px - root.tilt-y * self.py;
-            property <float> dx: root.w * (self.px * self.depth + root.shift-x) + root.depth-dx;
-            property <float> dy: root.w * (self.py * self.depth + root.shift-y) + root.depth-dy;
-            property <float> breathe: 1 + self.depth;
-            // Zooming in (after unlock / closing an app) and away (opening one).
-            property <float> ip: clamp((root.t - root.intro-at - b.delay) / 380, 0, 1);
-            property <float> ie: 1 - (1 - self.ip) * (1 - self.ip) * (1 - self.ip);
-            property <float> zo: root.away-at < 0 ? 0 : clamp((root.t - root.away-at) / 220, 0, 1);
-            property <float> spread: (1 - self.ie) * 0.6 + self.zo * 0.5;
-            property <float> ccx: root.w / 2 + (root.w * root.cxs[b.slot] + self.dx - root.w / 2) * (1 + self.spread);
-            property <float> ccy: root.h / 2 + (root.h * root.cys[b.slot] + self.dy - root.h / 2) * (1 + self.spread);
-            property <float> fx: (ta.pressed-x / 1px - self.ccx) / (root.diam / 1px);
-            property <float> fy: (ta.pressed-y / 1px - self.ccy) / (root.diam / 1px);
-            property <bool> hit: ta.pressed && root.home-idle && b.page == root.page && abs(root.drag-y) < 8px
-                && self.fx * self.fx + self.fy * self.fy < 0.25;
-            property <length> d: root.diam * self.breathe * (1 + self.spread) * (self.hit ? 0.9 : 1.0) * root.mu-scale;
-            changed hit => {
-                if self.hit {
-                    root.armed = true;
-                    root.armed-index = bi;
-                    root.armed-x = self.ccx;
-                    root.armed-y = self.ccy;
-                }
-            }
-            // Faded per piece (face, label), not as a group: a translucent
-            // group is redrawn into its own layer every frame.
-            property <float> alpha: (bi == root.la-index && !root.home-shown) || bi == root.folder-index ? 0 : min(1, self.ip * 2.5) * (1 - self.zo);
-            visible: b.page >= 0 && b.page < root.page-count && self.alpha > 0.001;
-            // (Motion Depth's turn: the icon seen turned, narrower across its axis)
-            x: self.ccx * 1px - self.d * root.depth-sx / 2;
-            y: b.page * root.pitch + self.ccy * 1px - self.d * root.depth-sy / 2;
-            width: self.d * root.depth-sx;
-            height: self.d * root.depth-sy;
-            BubbleFace {
-                width: parent.width;
-                height: parent.height;
-                b: b;
-                face: root.mu-icon == white ? b.icon : root.tint-icon(b.icon, root.mu-icon);
-                unit: root.height;
-                alpha: parent.alpha;
-            }
-            // Labels in the page font colour with the console's shadow (offsets in
-            // Vita pixels, root.height / 544, so it looks the same at any size)
-            // (m_fontShadow): a soft dark blur right behind the text, a touch
-            // down-right; built from faint copies in a ring, since Slint can't
-            // blur text.
-            for o in [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7], [2, 0.4], [-2, 0.4], [0.4, 2], [0.4, -2]]: Text {
-                opacity: parent.alpha;
-                y: parent.height / 2 + root.height * 0.128 - self.height / 2 + (o[1] * 1.1) * root.height / 544;
-                x: (parent.width - self.width) / 2 + (o[0] * 1.1) * root.height / 544;
-                width: root.width * 0.24;
-                text: b.label;
-                color: #00000024;
-                font-size: root.height * 0.034;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
-            Text {
-                opacity: parent.alpha;
-                y: parent.height / 2 + root.height * 0.128 - self.height / 2;
-                x: (parent.width - self.width) / 2;
-                width: root.width * 0.24;
-                text: b.label;
-                color: b.page < root.font-colors.length ? root.font-colors[b.page] : #ffffff;
-                font-size: root.height * 0.034;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
-        }
+        height: root.height;
+        // (its own size never sizes the stage)
+        preferred-width: 0px;
+        preferred-height: 0px;
+        image-fit: fill;
+        source: Creator.sim-home-icons({
+            sim: root.sim-id,
+            t: root.t,
+            px-w: round(root.width / 1phx),
+            px-h: round(root.height / 1phx),
+            page-count: root.page-count,
+            plane: -strip.y / root.pitch,
+            home-x: root.home-x / max(1px, root.width),
+            intro-at: root.intro-at,
+            away-at: root.away-at,
+            la-index: root.la-index,
+            folder-index: root.folder-index,
+            home-shown: root.home-shown,
+            pressed: ta.pressed && root.armed && abs(root.drag-y) < 8px ? root.armed-index : -1,
+            mu-scale: root.mu-scale,
+            mu-icon: root.mu-icon,
+            motion-x: root.motion-x,
+            motion-y: root.motion-y,
+            depth-style: root.depth-style,
+            depth-strength: root.depth-strength,
+            show: root.show-icons,
+            plugin: root.plugin-anims,
+        }, root.bubbles, root.font-colors);
     }
     // Effects in front of the icons.
     if root.fx-on: Image {
@@ -2392,6 +2370,16 @@ export component VitaStage inherits Rectangle {
             if e.kind == PointerEventKind.down {
                 root.armed = false;
                 root.la-snap = false;
+                // a bubble pressed where it's drawn (wherever an animation or layout has it)
+                if root.home-idle && self.mouse-y > root.bar-h {
+                    let hit = Creator.sim-bubble-hit(root.sim-id, self.mouse-x / max(1px, self.width), self.mouse-y / max(1px, self.height));
+                    if hit.index >= 0 && hit.index < root.bubbles.length && root.bubbles[hit.index].page == root.page {
+                        root.armed = true;
+                        root.armed-index = hit.index;
+                        root.armed-x = hit.x * root.w;
+                        root.armed-y = hit.y * root.h;
+                    }
+                }
             }
             if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
                 root.peeling-was = self.pressed-x > root.width * 0.7 && self.pressed-y < root.height * 0.45;
@@ -2601,11 +2589,12 @@ component SimPanel inherits Panel {
                 sound(s) => { Creator.sim-sound(s); }
                 tilt(h, x, y) => { Creator.sim-tilt(h, x, y); }
                 // (the plugin's: none in the stock look)
+                sim-id: 0;
+                plugin-anims: Creator.sim-plugin-look && Creator.sim-uses-plugin;
                 depth-style: Creator.sim-plugin-look ? Creator.sim-depth-style : 0;
                 mu-scale: Creator.sim-plugin-look ? Creator.sim-mu-scale : 1;
                 mu-icon: Creator.sim-plugin-look ? Creator.sim-mu-icon : white;
                 mu-status: Creator.sim-plugin-look ? Creator.sim-mu-status : white;
-                tint-icon(i, t) => { return Creator.sim-tint-icon(i, t); }
                 depth-strength: Creator.sim-depth-strength;
                 motion-x: Creator.sim-motion-x;
                 motion-y: Creator.sim-motion-y;
@@ -3166,6 +3155,7 @@ export component SimSnapshot inherits Window {
         custom-dots: Creator.sim-custom-dots;
         wave: root.wave;
         page: 0;
+        sim-id: 2;
         locked: root.lock;
     }
 }

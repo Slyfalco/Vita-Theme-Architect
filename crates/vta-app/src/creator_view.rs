@@ -1041,40 +1041,6 @@ fn rgb(c: [f32; 3]) -> slint::Color {
     slint::Color::from_rgb_u8(u(c[0]), u(c[1]), u(c[2]))
 }
 
-thread_local! {
-    /// Icons tinted by the music: (icon, tint) -> the tinted icon, recent ones only.
-    static TINTED: RefCell<Vec<(Image, slint::Color, Image)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// An icon multiplied by a colour (the plugin's icon tint), cached.
-fn tint_icon(icon: &Image, t: slint::Color) -> Image {
-    if t == slint::Color::from_rgb_u8(255, 255, 255) {
-        return icon.clone();
-    }
-    // (in steps of 1/32, so a moving tint re-colours each icon only now and then)
-    let q = |v: u8| ((v as u32 * 32 + 127) / 255 * 255 / 32) as u8;
-    let t = slint::Color::from_rgb_u8(q(t.red()), q(t.green()), q(t.blue()));
-    TINTED.with(|c| {
-        let mut c = c.borrow_mut();
-        if let Some((_, _, img)) = c.iter().find(|(i, k, _)| i == icon && *k == t) {
-            return img.clone();
-        }
-        let Some(mut buf) = icon.to_rgba8() else { return icon.clone() };
-        let m = [t.red() as u32, t.green() as u32, t.blue() as u32];
-        for p in buf.make_mut_slice() {
-            p.r = (p.r as u32 * m[0] / 255) as u8;
-            p.g = (p.g as u32 * m[1] / 255) as u8;
-            p.b = (p.b as u32 * m[2] / 255) as u8;
-        }
-        let img = Image::from_rgba8(buf);
-        if c.len() >= 256 {
-            c.drain(..128);
-        }
-        c.push((icon.clone(), t, img.clone()));
-        img
-    })
-}
-
 /// The theme's MotionDepth: (style 0 off / 1 float / 2 turn / 3 both, strength 0..3).
 fn motion_depth(p: &PluginData) -> (i32, i32) {
     use vta_core::plugin_settings as ps;
@@ -1132,6 +1098,7 @@ fn apply_sim_look(c: &Creator, st: &State) {
         b.icon = own.unwrap_or_else(|| stock.1.clone());
         bubbles.set_row_data(i, b);
     }
+    crate::home3d::set_anims(vta_core::home_anim::HomeAnims::from(p));
     SIM_LOOK_KEY.with(|k| k.set(Some((plugin_gen(), look))));
 }
 
@@ -1566,7 +1533,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         STATE.with(|s| set_validation(&c, &s.borrow(), ready));
     });
 
-    c.on_sim_tint_icon(|icon, t| tint_icon(&icon, t));
+    crate::home3d::install(&c);
     c.on_sim_tilt(|hover, x, y| crate::wave::set_tilt(crate::wave::Sim::Creator, hover.then_some((x, y))));
     let a = app.as_weak();
     c.on_sim_sound(move |name| {

@@ -627,6 +627,8 @@ export component StudioPage inherits Rectangle {
                             VitaStage {
                                 width: parent.width;
                                 height: parent.height;
+                                sim-id: 1;
+                                plugin-anims: true;
                                 // (as interactive as the creator's: swipes, apps, LiveArea, notifications)
                                 show-wave: Studio.show-wave;
                                 show-picture: Studio.show-picture && !Studio.hide-picture;
@@ -676,7 +678,6 @@ export component StudioPage inherits Rectangle {
                                 mu-scale: Creator.sim-mu-scale;
                                 mu-icon: Creator.sim-mu-icon;
                                 mu-status: Creator.sim-mu-status;
-                                tint-icon(i, t) => { return Creator.sim-tint-icon(i, t); }
                                 motion-x: Studio.motion-x;
                                 motion-y: Studio.motion-y;
                             }
