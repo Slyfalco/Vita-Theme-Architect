@@ -57,6 +57,31 @@ pub struct Emitter {
     pub alpha: [f32; 2],
     pub fade_in: f32,
     pub color: [f32; 3],
+    /// `pulse="band size alpha"` on the Effect (read only; written as it was): (band, size, alpha).
+    pub pulse: Option<(usize, f32, f32)>,
+    /// `musicRate="band amount"` on the Effect (read only): (band, amount).
+    pub music_rate: Option<(usize, f32)>,
+}
+
+/// A music setting `"band n..."` as the plugin reads it: the band (`MB_*`: level bass mid treble
+/// beat, then bar0..bar15) and `n` numbers (missing ones 0), clamped to -1..10. None: off.
+pub fn band_attr(attrs: &[(String, String)], name: &str, n: usize) -> Option<(usize, Vec<f32>)> {
+    let v = attr(attrs, name)?.trim();
+    let (w, rest) = v.split_once(char::is_whitespace).unwrap_or((v, ""));
+    let band = match ["level", "bass", "mid", "treble", "beat"].iter().position(|b| *b == w) {
+        Some(i) => i,
+        None => {
+            let k = w.strip_prefix("bar").filter(|k| (1..=2).contains(&k.len()) && k.bytes().all(|c| c.is_ascii_digit()))?;
+            let k: usize = k.parse().ok()?;
+            if k >= 16 {
+                return None;
+            }
+            5 + k
+        }
+    };
+    let mut nums = floats(rest);
+    nums.resize(n, 0.0);
+    Some((band, nums.into_iter().map(|x| x.clamp(-1.0, 10.0)).collect()))
 }
 
 impl Default for Emitter {
@@ -83,6 +108,8 @@ impl Default for Emitter {
             alpha: [1.0, 0.0],
             fade_in: 0.3,
             color: [1.0, 1.0, 1.0],
+            pulse: None,
+            music_rate: None,
         }
     }
 }
@@ -190,6 +217,8 @@ impl Emitter {
                 e.color = [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)];
             }
         }
+        e.pulse = band_attr(attrs, "pulse", 2).map(|(b, v)| (b, v[0], v[1].min(1.0)));
+        e.music_rate = band_attr(attrs, "musicRate", 1).map(|(b, v)| (b, v[0]));
         Some(e)
     }
 

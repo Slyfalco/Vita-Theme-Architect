@@ -682,7 +682,13 @@ fn sync_sim_bgm(app: &AppWindow) {
         l.1.elapsed() >= std::time::Duration::from_millis(700)
     });
     let loop_start: Option<u32> = if is_at9 { None } else { loop_text.parse().ok().filter(|v| *v > 0) };
-    let want = !c.get_sim_muted() && !c.get_sim_locked() && !bgm.is_empty() && app.global::<Shell>().get_page() == crate::Page::Creator;
+    // (the Studio plays it while its Music button is on)
+    let shown = match app.global::<Shell>().get_page() {
+        crate::Page::Creator => !c.get_sim_muted() && !c.get_sim_locked(),
+        crate::Page::Studio => app.global::<crate::Studio>().get_music(),
+        _ => false,
+    };
+    let want = shown && !bgm.is_empty();
     if want && !is_at9 && !settled {
         return;
     }
@@ -743,6 +749,8 @@ fn sync_sim_bgm(app: &AppWindow) {
                 }
                 if let Ok(track) = track {
                     if let Ok(p) = crate::audio::Player::new(std::sync::Arc::new(track), true) {
+                        // the previews follow it as the plugin follows the theme's BGM
+                        p.set_tap(true);
                         p.play();
                         s.1 = Some(p);
                     }
@@ -1004,6 +1012,69 @@ fn sim_page_wave(c: &Creator, page: usize) -> WaveValues {
 
 /// Shows the simulator's pages with the plugin look or the stock look: with the plugin, a page
 /// that hides its picture (`m_hideImage`) shows only its wave and effects.
+/// The theme's MusicUI this frame, as the plugin applies it: the icons' size, and the colours the
+/// icons and the status bar are multiplied by (white: unchanged).
+fn music_ui(p: &PluginData, bands: &crate::music::Bands) -> (f32, [f32; 3], [f32; 3]) {
+    use vta_core::plugin_settings as ps;
+    // (band, numbers clamped as the plugin's band_attr: -1..10)
+    let get = |key: &str| {
+        let (band, nums) = ps::music_ui(p, key)?;
+        let b = crate::music::Bands::index(&band)?;
+        let nums: Vec<f32> = nums.iter().map(|v| v.clamp(-1.0, 10.0)).collect();
+        Some((bands.band(b), nums))
+    };
+    let scale = get("iconPulse").map(|(v, n)| 1.0 + n.first().copied().unwrap_or(0.0).clamp(-0.3, 0.3) * v).unwrap_or(1.0);
+    let tint = |key: &str| {
+        get(key)
+            .map(|(v, n)| {
+                let k = n.first().copied().unwrap_or(0.0).clamp(0.0, 1.0) * v;
+                let c = |i: usize| n.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+                [1.0 + (c(1) - 1.0) * k, 1.0 + (c(2) - 1.0) * k, 1.0 + (c(3) - 1.0) * k]
+            })
+            .unwrap_or([1.0; 3])
+    };
+    (scale, tint("iconTint"), tint("statusTint"))
+}
+
+fn rgb(c: [f32; 3]) -> slint::Color {
+    let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    slint::Color::from_rgb_u8(u(c[0]), u(c[1]), u(c[2]))
+}
+
+thread_local! {
+    /// Icons tinted by the music: (icon, tint) -> the tinted icon, recent ones only.
+    static TINTED: RefCell<Vec<(Image, slint::Color, Image)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An icon multiplied by a colour (the plugin's icon tint), cached.
+fn tint_icon(icon: &Image, t: slint::Color) -> Image {
+    if t == slint::Color::from_rgb_u8(255, 255, 255) {
+        return icon.clone();
+    }
+    // (in steps of 1/32, so a moving tint re-colours each icon only now and then)
+    let q = |v: u8| ((v as u32 * 32 + 127) / 255 * 255 / 32) as u8;
+    let t = slint::Color::from_rgb_u8(q(t.red()), q(t.green()), q(t.blue()));
+    TINTED.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((_, _, img)) = c.iter().find(|(i, k, _)| i == icon && *k == t) {
+            return img.clone();
+        }
+        let Some(mut buf) = icon.to_rgba8() else { return icon.clone() };
+        let m = [t.red() as u32, t.green() as u32, t.blue() as u32];
+        for p in buf.make_mut_slice() {
+            p.r = (p.r as u32 * m[0] / 255) as u8;
+            p.g = (p.g as u32 * m[1] / 255) as u8;
+            p.b = (p.b as u32 * m[2] / 255) as u8;
+        }
+        let img = Image::from_rgba8(buf);
+        if c.len() >= 256 {
+            c.drain(..128);
+        }
+        c.push((icon.clone(), t, img.clone()));
+        img
+    })
+}
+
 /// The theme's MotionDepth: (style 0 off / 1 float / 2 turn / 3 both, strength 0..3).
 fn motion_depth(p: &PluginData) -> (i32, i32) {
     use vta_core::plugin_settings as ps;
@@ -1495,6 +1566,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         STATE.with(|s| set_validation(&c, &s.borrow(), ready));
     });
 
+    c.on_sim_tint_icon(|icon, t| tint_icon(&icon, t));
     c.on_sim_tilt(|hover, x, y| crate::wave::set_tilt(crate::wave::Sim::Creator, hover.then_some((x, y))));
     let a = app.as_weak();
     c.on_sim_sound(move |name| {
@@ -1552,11 +1624,20 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         let (mx, my) = crate::wave::motion(crate::wave::Sim::Creator);
         c.set_sim_motion_x(mx);
         c.set_sim_motion_y(my);
+        // MusicUI: the icons and the status bar follow the music (either preview's)
+        let bands = crate::music::bands();
+        let (scale, icon, status) = STATE.with(|s| music_ui(&s.borrow().plugin, &bands));
+        c.set_sim_mu_scale(scale);
+        c.set_sim_mu_icon(rgb(icon));
+        c.set_sim_mu_status(rgb(status));
         let look = (plugin_gen(), sim_plugin_look(&c));
         if SIM_LOOK_KEY.with(|k| k.get()) != Some(look) {
             STATE.with(|s| apply_sim_look(&c, &s.borrow()));
         }
         let target = sim_page_wave(&c, c.get_sim_page().max(0) as usize);
+        let page = c.get_sim_page().max(0) as u32 + 1;
+        let binds = if sim_plugin_look(&c) { plugin(|p| vta_core::custom_waves::page_music(p, page)) } else { Vec::new() };
+        crate::wave::set_music(crate::wave::Sim::Creator, binds);
         if app.global::<Shell>().get_page() != crate::Page::Creator || c.get_sim_locked() {
             // Behind the lock screen (or away from the creator) the home wave is
             // simply the page's wave: unlocking or coming back shows it as it

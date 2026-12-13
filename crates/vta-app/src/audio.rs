@@ -203,6 +203,8 @@ struct Shared {
     src_rate: u32,
     dev_rate: u32,
     dev_channels: u16,
+    /// What's played goes to the previews' music analysis too (`crate::music`).
+    tap: AtomicBool,
 }
 
 /// An open output stream streaming one track.
@@ -248,6 +250,7 @@ impl Player {
             src_rate: track.sample_rate.max(1),
             dev_rate: config.sample_rate.max(1),
             dev_channels: config.channels,
+            tap: AtomicBool::new(false),
         });
         let source = track.make_source()?;
         let stream = match supported.sample_format() {
@@ -267,6 +270,11 @@ impl Player {
             })
         };
         Ok(Player { shared, _stream: stream, thread: Some(thread), done })
+    }
+
+    /// Lets the previews follow this track (the sim's BGM), as the plugin follows the theme's.
+    pub fn set_tap(&self, on: bool) {
+        self.shared.tap.store(on, Ordering::Relaxed);
     }
 
     pub fn play(&self) {
@@ -481,11 +489,25 @@ where
             return;
         }
         let mut ring = shared.ring.lock().unwrap();
-        for s in data.iter_mut() {
-            *s = match ring.pop_front() {
+        let tap = shared.tap.load(Ordering::Relaxed);
+        let ch = shared.dev_channels.max(1) as usize;
+        let mut mono = 0.0f32;
+        for (i, s) in data.iter_mut().enumerate() {
+            let v = ring.pop_front();
+            if tap {
+                mono += v.unwrap_or(0.0);
+                if i % ch == ch - 1 {
+                    crate::music::push(mono / ch as f32);
+                    mono = 0.0;
+                }
+            }
+            *s = match v {
                 Some(v) => T::from_sample(v),
                 None => silence,
             };
+        }
+        if tap {
+            crate::music::played(shared.dev_rate);
         }
         if ring.is_empty() && shared.finished.load(Ordering::Relaxed) {
             shared.playing.store(false, Ordering::SeqCst);

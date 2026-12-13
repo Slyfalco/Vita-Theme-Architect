@@ -23,6 +23,7 @@ mod submit_view;
 mod tasks;
 mod updater_view;
 mod wave;
+mod music;
 mod sim_art;
 mod fx_render;
 mod guide;

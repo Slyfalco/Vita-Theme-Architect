@@ -1,0 +1,253 @@
+//! The previews follow the music as the plugin does on the Vita: what the sim's BGM player sends
+//! out is analysed the plugin's way (1024-point FFT, 16 bars 40 Hz..16 kHz with a gain from the
+//! song's own peak, bass/mid/treble/level from the bars, a beat when the bass jumps), so a theme's
+//! music settings (MusicUI, effects, wave renders, custom waves) can be seen with its own song.
+
+use std::f32::consts::PI;
+use std::sync::Mutex;
+use std::time::Instant;
+
+pub const BARS: usize = 16;
+const RING: usize = 8192;
+const N: usize = 1024;
+
+/// The bands (the plugin's `vta_music`).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Bands {
+    pub playing: bool,
+    pub level: f32,
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub beat: f32,
+    pub bars: [f32; BARS],
+}
+
+impl Bands {
+    /// A band by the plugin's number (`MB_*`: level bass mid treble beat, then bar0..bar15).
+    pub fn band(&self, b: usize) -> f32 {
+        match b {
+            0 => self.level,
+            1 => self.bass,
+            2 => self.mid,
+            3 => self.treble,
+            4 => self.beat,
+            _ => self.bars.get(b - 5).copied().unwrap_or(0.0),
+        }
+    }
+
+    /// A band by name (`bass`, `bar3`, `bar03`...); None if unknown (the setting is off).
+    pub fn index(name: &str) -> Option<usize> {
+        let n = name.trim();
+        if let Some(i) = ["level", "bass", "mid", "treble", "beat"].iter().position(|b| *b == n) {
+            return Some(i);
+        }
+        n.strip_prefix("bar").and_then(|k| k.parse::<usize>().ok()).filter(|&k| k < BARS).map(|k| k + 5)
+    }
+}
+
+struct Tap {
+    ring: Vec<f32>,
+    total: usize,
+    rate: u32,
+    at: Option<Instant>,
+}
+
+static TAP: Mutex<Tap> = Mutex::new(Tap { ring: Vec::new(), total: 0, rate: 48000, at: None });
+
+/// A mono sample the player sent out (from the audio thread).
+pub fn push(v: f32) {
+    if let Ok(mut t) = TAP.try_lock() {
+        if t.ring.len() < RING {
+            t.ring.resize(RING, 0.0);
+        }
+        let i = t.total % RING;
+        t.ring[i] = v;
+        t.total += 1;
+    }
+}
+
+/// The end of one output buffer (from the audio thread).
+pub fn played(rate: u32) {
+    if let Ok(mut t) = TAP.try_lock() {
+        t.rate = rate.max(1);
+        t.at = Some(Instant::now());
+    }
+}
+
+struct Analyser {
+    bands: Bands,
+    peak_db: f32,
+    bass_avg: f32,
+    bass_prev: f32,
+    last_beat: Option<Instant>,
+    last: Option<Instant>,
+}
+
+thread_local! {
+    static AN: std::cell::RefCell<Analyser> = const {
+        std::cell::RefCell::new(Analyser {
+            bands: Bands { playing: false, level: 0.0, bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, bars: [0.0; BARS] },
+            peak_db: -60.0,
+            bass_avg: 0.0,
+            bass_prev: 0.0,
+            last_beat: None,
+            last: None,
+        })
+    };
+}
+
+fn fft(re: &mut [f32; N], im: &mut [f32; N]) {
+    let mut j = 0;
+    for i in 1..N {
+        let mut bit = N >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut size = 2;
+    while size <= N {
+        let half = size / 2;
+        for k in 0..half {
+            let a = -2.0 * PI * k as f32 / size as f32;
+            let (wr, wi) = (a.cos(), a.sin());
+            for i in (0..N).step_by(size) {
+                let (x, y) = (i + k, i + k + half);
+                let xr = re[y] * wr - im[y] * wi;
+                let xi = re[y] * wi + im[y] * wr;
+                re[y] = re[x] - xr;
+                im[y] = im[x] - xi;
+                re[x] += xr;
+                im[x] += xi;
+            }
+        }
+        size <<= 1;
+    }
+}
+
+/// The music now. Every caller in a frame gets the same values: it moves on by the real time
+/// passed, at most once every 10 ms.
+pub fn bands() -> Bands {
+    AN.with(|a| {
+        let mut a = a.borrow_mut();
+        let now = Instant::now();
+        let dt = a.last.map(|l| now.duration_since(l).as_secs_f32()).unwrap_or(0.016);
+        if dt < 0.01 {
+            return a.bands;
+        }
+        let dt = dt.min(0.1);
+        a.last = Some(now);
+        let (samples, rate, playing) = {
+            let t = TAP.lock().unwrap_or_else(|e| e.into_inner());
+            let playing = t.at.is_some_and(|at| now.duration_since(at).as_secs_f32() < 0.25) && t.total >= N;
+            let mut v = [0f32; N];
+            if playing {
+                for (n, s) in v.iter_mut().enumerate() {
+                    *s = t.ring[(t.total - N + n) % RING];
+                }
+            }
+            (v, t.rate as f32, playing)
+        };
+        let clamp01 = |x: f32| x.clamp(0.0, 1.0);
+        let mut b = a.bands;
+        if playing {
+            let mut re = [0f32; N];
+            let mut im = [0f32; N];
+            for n in 0..N {
+                re[n] = samples[n] * (0.5 - 0.5 * (2.0 * PI * n as f32 / N as f32).cos());
+            }
+            fft(&mut re, &mut im);
+            // bars: 40 Hz .. 16 kHz, each 1.4542 x the last (400^(1/16)), at least one bin each
+            let hz = rate / N as f32;
+            let mut f = 40.0f32;
+            let mut lo = ((f / hz + 0.5) as usize).max(1);
+            let (mut db, mut top, mut bass_p, mut centre) = ([0f32; BARS], -120f32, 0f32, [0f32; BARS]);
+            for k in 0..BARS {
+                let f2 = f * 1.454_215_4;
+                let hi = ((f2 / hz + 0.5) as usize).max(lo + 1).min(N / 2);
+                let p: f32 = (lo.min(hi)..hi).map(|i| re[i] * re[i] + im[i] * im[i]).sum();
+                centre[k] = f * 1.2059;
+                if centre[k] < 160.0 {
+                    bass_p += p;
+                }
+                // a full-scale sine is about 0 dB
+                db[k] = 10.0 * (p * (16.0 / (N * N) as f32) + 1e-12).log10();
+                top = top.max(db[k]);
+                lo = hi;
+                f = f2;
+            }
+            // the gain from the song's own peak: rises at once, falls 4 dB/s
+            a.peak_db -= 4.0 * dt;
+            a.peak_db = if top > a.peak_db { top } else { a.peak_db.max(-50.0) };
+            let (rise, fall) = (clamp01(dt * 30.0), 1.8 * dt);
+            for k in 0..BARS {
+                let v = clamp01((db[k] - (a.peak_db - 42.0)) / 42.0).powi(2);
+                let c = b.bars[k];
+                b.bars[k] = if v > c { c + (v - c) * rise } else { (c - fall).max(v) };
+            }
+            // beat: the bass power jumping well over its recent average
+            a.bass_avg += (bass_p - a.bass_avg) * clamp01(dt * 1.5);
+            let gap = a.last_beat.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(9.0);
+            if bass_p > a.bass_avg * 1.6 && bass_p > a.bass_prev && gap > 0.28 && bass_p > 1e-3 {
+                b.beat = 1.0;
+                a.last_beat = Some(now);
+            } else {
+                b.beat -= b.beat * clamp01(dt * 8.0);
+            }
+            a.bass_prev = bass_p;
+            let (mut sum, mut cnt) = ([0f32; 3], [0f32; 3]);
+            for k in 0..BARS {
+                let g = if centre[k] < 250.0 {
+                    0
+                } else if centre[k] < 2500.0 {
+                    1
+                } else {
+                    2
+                };
+                sum[g] += b.bars[k];
+                cnt[g] += 1.0;
+            }
+            b.bass = if cnt[0] > 0.0 { sum[0] / cnt[0] } else { 0.0 };
+            b.mid = if cnt[1] > 0.0 { sum[1] / cnt[1] } else { 0.0 };
+            b.treble = if cnt[2] > 0.0 { sum[2] / cnt[2] } else { 0.0 };
+            b.level = (sum[0] + sum[1] + sum[2]) / BARS as f32;
+        } else {
+            for v in b.bars.iter_mut() {
+                *v = (*v - 1.8 * dt).max(0.0);
+            }
+            b.beat -= b.beat * clamp01(dt * 8.0);
+            for v in [&mut b.level, &mut b.bass, &mut b.mid, &mut b.treble] {
+                *v = (*v - 1.8 * dt).max(0.0);
+            }
+        }
+        b.playing = playing;
+        a.bands = b;
+        b
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bass_tone_lights_the_bass() {
+        for i in 0..4096 {
+            push((2.0 * PI * 80.0 * i as f32 / 48000.0).sin() * 0.8);
+        }
+        played(48000);
+        let b = bands();
+        assert!(b.playing);
+        assert!(b.bass > 0.2, "{b:?}");
+        assert!(b.bass > b.treble * 4.0, "{b:?}");
+        assert_eq!(Bands::index("bar03"), Some(8));
+        assert_eq!(Bands::index("bass"), Some(1));
+        assert_eq!(Bands::index("bar16"), None);
+    }
+}

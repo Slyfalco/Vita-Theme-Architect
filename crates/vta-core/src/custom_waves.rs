@@ -232,6 +232,51 @@ pub fn page_values(p: &PluginData, page: u32) -> Option<WaveValues> {
     page_wave(p, page).and_then(|id| find(p, id)).map(values)
 }
 
+/// A `<Music section field band add>` of a custom wave: that field follows the music, `add` x the
+/// band's 0..1 value per component (as the plugin's `parse_wave_music`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MusicBind {
+    /// Where the field is in `WaveValues`, in bytes.
+    pub offset: usize,
+    /// The band (`MB_*`).
+    pub band: usize,
+    pub add: Vec<f32>,
+}
+
+/// The usable `Music` elements of a custom wave (the plugin uses the first 8).
+pub fn music(node: &XmlNode) -> Vec<MusicBind> {
+    let XmlNode::Element { children, .. } = node else { return Vec::new() };
+    let mut out = Vec::new();
+    for c in children {
+        let XmlNode::Element { name, attrs, .. } = c else { continue };
+        if name != "Music" || out.len() >= 8 {
+            continue;
+        }
+        let get = |k: &str| attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.trim());
+        let Some(&(_, base)) = get("section").and_then(|s| SECTIONS.iter().find(|(n, _)| *n == s)) else { continue };
+        let Some(f) = get("field").and_then(|s| FIELDS.iter().find(|f| f.0 == base && f.1 == s)) else { continue };
+        let Some((band, _)) = crate::effects::band_attr(attrs, "band", 0) else { continue };
+        let add: Vec<f32> = get("add")
+            .unwrap_or("")
+            .split_whitespace()
+            .map_while(|w| w.parse::<f32>().ok())
+            .take(4)
+            .map(|v| v.clamp(-100.0, 100.0))
+            .collect();
+        let offset = base + f.2;
+        if add.is_empty() || offset < 0x10 || offset + 4 * add.len() > std::mem::size_of::<WaveValues>() {
+            continue;
+        }
+        out.push(MusicBind { offset, band, add });
+    }
+    out
+}
+
+/// The music bindings of the custom wave on background `page` (none: a stock wave).
+pub fn page_music(p: &PluginData, page: u32) -> Vec<MusicBind> {
+    page_wave(p, page).and_then(|id| find(p, id)).map(music).unwrap_or_default()
+}
+
 /// One value of a custom wave as the app edits it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Field {

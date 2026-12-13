@@ -153,6 +153,12 @@ export global Creator {
     in property <int> sim-depth-strength: 1;
     in property <float> sim-motion-x;
     in property <float> sim-motion-y;
+    // the theme's MusicUI this frame: the icons' size, and what the icons and the status bar are
+    // multiplied by (white: unchanged)
+    in property <float> sim-mu-scale: 1;
+    in property <color> sim-mu-icon: white;
+    in property <color> sim-mu-status: white;
+    pure callback sim-tint-icon(image, color) -> image;
     // Muted by default: no sounds and no BGM. Unmuted, the theme's BGM streams
     // (looping) while the home screen shows, as on the console.
     in-out property <bool> sim-muted: true;
@@ -1000,12 +1006,13 @@ component SimAvatar inherits Rectangle {
 }
 
 component BubbleFace inherits Rectangle {    in property <SimBubble> b;
+    in property <image> face: root.b.icon;   // the icon as shown (tinted by the music)
     in property <length> unit;   // the stage height, for text sizes
     in property <float> alpha: 1;
     // Theme icon, or the Welcome Park / PS Store stand-in (kinds 2, 3): already a
     // lit, round sphere (sim_art), so no clipping needed.
     if root.b.kind == 0 || root.b.kind == 2 || root.b.kind == 3: Image {
-        source: root.b.icon;
+        source: root.face;
         width: parent.width;
         height: parent.height;
         image-fit: contain;
@@ -1074,6 +1081,14 @@ export component VitaStage inherits Rectangle {
     in property <int> depth-strength: 1;
     in property <float> motion-x;
     in property <float> motion-y;
+    // MusicUI (see Creator.sim-mu-*)
+    in property <float> mu-scale: 1;
+    in property <color> mu-icon: white;
+    in property <color> mu-status: white;
+    pure callback tint-icon(image, color) -> image;
+    pure function mul(a: color, t: color) -> color {
+        rgba(a.red * t.red / 255, a.green * t.green / 255, a.blue * t.blue / 255, a.alpha / 255)
+    }
     property <float> depth-k: root.depth-strength == 0 ? 0.5 : root.depth-strength == 2 ? 1.6 : root.depth-strength == 3 ? 2.4 : 1.0;
     property <bool> depth-float: root.depth-style == 1 || root.depth-style == 3;
     property <bool> depth-turn: root.depth-style == 2 || root.depth-style == 3;
@@ -1455,7 +1470,7 @@ export component VitaStage inherits Rectangle {
             property <float> fy: (ta.pressed-y / 1px - self.ccy) / (root.diam / 1px);
             property <bool> hit: ta.pressed && root.home-idle && b.page == root.page && abs(root.drag-y) < 8px
                 && self.fx * self.fx + self.fy * self.fy < 0.25;
-            property <length> d: root.diam * self.breathe * (1 + self.spread) * (self.hit ? 0.9 : 1.0);
+            property <length> d: root.diam * self.breathe * (1 + self.spread) * (self.hit ? 0.9 : 1.0) * root.mu-scale;
             changed hit => {
                 if self.hit {
                     root.armed = true;
@@ -1477,6 +1492,7 @@ export component VitaStage inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 b: b;
+                face: root.mu-icon == white ? b.icon : root.tint-icon(b.icon, root.mu-icon);
                 unit: root.height;
                 alpha: parent.alpha;
             }
@@ -1958,8 +1974,8 @@ export component VitaStage inherits Rectangle {
         y: 0;
         width: root.width;
         height: root.bar-h;
-        bar-color: root.bar-color;
-        ink: root.indicator-color;
+        bar-color: root.mul(root.bar-color, root.mu-status);
+        ink: root.mul(root.indicator-color, root.mu-status);
         clock: root.clock;
         ampm: root.ampm;
         // Room for the notice image: a theme's own (120 px wide), or the stock
@@ -2242,8 +2258,8 @@ export component VitaStage inherits Rectangle {
             y: 0;
             width: root.width;
             height: root.bar-h;
-            bar-color: root.bar-color;
-            ink: root.indicator-color;
+            bar-color: root.mul(root.bar-color, root.mu-status);
+            ink: root.mul(root.indicator-color, root.mu-status);
             clock: root.clock;
             ampm: root.ampm;
             home: false;
@@ -2586,6 +2602,10 @@ component SimPanel inherits Panel {
                 tilt(h, x, y) => { Creator.sim-tilt(h, x, y); }
                 // (the plugin's: none in the stock look)
                 depth-style: Creator.sim-plugin-look ? Creator.sim-depth-style : 0;
+                mu-scale: Creator.sim-plugin-look ? Creator.sim-mu-scale : 1;
+                mu-icon: Creator.sim-plugin-look ? Creator.sim-mu-icon : white;
+                mu-status: Creator.sim-plugin-look ? Creator.sim-mu-status : white;
+                tint-icon(i, t) => { return Creator.sim-tint-icon(i, t); }
                 depth-strength: Creator.sim-depth-strength;
                 motion-x: Creator.sim-motion-x;
                 motion-y: Creator.sim-motion-y;

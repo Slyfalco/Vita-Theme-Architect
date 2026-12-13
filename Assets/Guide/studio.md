@@ -9,7 +9,7 @@ A theme only uses the plugin once something is set in the studio. Vitas without 
 - Home pages (left): pick the page to work on. Pages, their pictures and their stock waves are set on the creator's Home Pages tab.
 - Layers (left, under the pages): what's on the page, front to back. Click one to change it, the eye to hide it in the preview only, or the bin to remove it from the page.
 - Add to page (under the layers): pick what to add, then start from Blank or an example.
-- Preview (middle): the page as the Vita draws it, using the plugin's own code. Pause stops it, Page comes into view replays the page's entrance, Music plays a made-up tune so music effects move.
+- Preview (middle): the page as the Vita draws it, using the plugin's own code. Pause stops it, Page comes into view replays the page's entrance, Music plays the theme's music (or the simulator's) and everything set to follow it moves with it, as on the Vita. Move the mouse over the preview to tilt the Vita: the wave's camera turns with it, and with Tilt motion on, so do the icons.
 - Settings (right): what you picked. With no layer picked it shows the page's and the whole theme's settings.
 
 The info bar and notifications always show on the Vita, whatever is on the page.
@@ -57,7 +57,7 @@ Pick no layer to see these.
 
 ## Music
 
-The home screen can follow the theme's background music. For each of Icons pulse, Icons tint and Status bar tint, pick what it follows (the whole music, bass, mids, treble or the beat), then how much and, for the tints, the colour. Off turns it off.
+The home screen can follow the theme's background music. For each of Icons pulse, Icons tint and Status bar tint, pick what it follows (the whole music, bass, mids, treble or the beat), then how much (the sensitivity) and, for the tints, the colour. Off turns it off. Tilt motion and Tilt strength do the same for the Vita's tilt: Off, or the icons float, turn, or both.
 
 ## System icons
 

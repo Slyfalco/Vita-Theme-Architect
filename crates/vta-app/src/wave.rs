@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use vta_core::custom_waves::MusicBind;
 use vta_core::vita_wave::{VitaWave, WaveValues};
 
 /// Render size: half the Vita's screen, so the water's fine moving detail survives the scale-up.
@@ -30,6 +31,31 @@ thread_local! {
     /// How each preview's Vita is held (the mouse over it): the sensor's (pitch, roll).
     static TILT: RefCell<HashMap<Sim, (f32, f32)>> = RefCell::new(HashMap::new());
     static MOTION: RefCell<HashMap<Sim, Motion>> = RefCell::new(HashMap::new());
+    /// Each preview's custom wave fields that follow the music (its `Music` elements).
+    static MUSIC: RefCell<HashMap<Sim, Vec<MusicBind>>> = RefCell::new(HashMap::new());
+}
+
+/// The fields of the wave `sim` shows that follow the music (none for a stock wave).
+pub fn set_music(sim: Sim, binds: Vec<MusicBind>) {
+    MUSIC.with(|m| m.borrow_mut().insert(sim, binds));
+}
+
+/// The values moved by the music (each field + add x its band), as the plugin does each frame.
+fn with_music(sim: Sim, mut v: WaveValues) -> WaveValues {
+    MUSIC.with(|m| {
+        let m = m.borrow();
+        let Some(binds) = m.get(&sim).filter(|b| !b.is_empty()) else { return };
+        let bands = crate::music::bands();
+        for b in binds {
+            let k = bands.band(b.band);
+            for (i, a) in b.add.iter().enumerate() {
+                if let Some(x) = v.0.get_mut(b.offset / 4 + i) {
+                    *x += a * k;
+                }
+            }
+        }
+    });
+    v
 }
 
 /// The Vita held at rest (the stock waves' pitch_rest, 40 degrees up from upright).
@@ -123,7 +149,7 @@ pub fn frame_values(sim: Sim, values: WaveValues, secs: f32) -> Image {
     SIMS.with(|s| {
         let mut sims = s.borrow_mut();
         let st = sims.entry(sim).or_insert_with(|| State { wave: VitaWave::new(values), last: None });
-        st.wave.set_values(values);
+        st.wave.set_values(with_music(sim, values));
         st.wave.set_tilt(TILT.with(|t| t.borrow().get(&sim).copied()));
         let dt = st.last.map(|l| (secs - l).clamp(0.0, 0.25)).unwrap_or(0.0);
         st.last = Some(secs);

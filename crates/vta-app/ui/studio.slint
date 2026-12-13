@@ -673,6 +673,10 @@ export component StudioPage inherits Rectangle {
                                 tilt(h, x, y) => { Studio.tilt(h, x, y); }
                                 depth-style: Creator.sim-depth-style;
                                 depth-strength: Creator.sim-depth-strength;
+                                mu-scale: Creator.sim-mu-scale;
+                                mu-icon: Creator.sim-mu-icon;
+                                mu-status: Creator.sim-mu-status;
+                                tint-icon(i, t) => { return Creator.sim-tint-icon(i, t); }
                                 motion-x: Studio.motion-x;
                                 motion-y: Studio.motion-y;
                             }
@@ -714,7 +718,7 @@ export component StudioPage inherits Rectangle {
                         clicked => { Studio.restart(); }
                     }
                     Btn {
-                        // (lit while a made-up tune plays)
+                        // (lit while the theme's music plays: the preview follows it)
                         text: "Music";
                         icon: Icons.music-note;
                         has-icon: true;

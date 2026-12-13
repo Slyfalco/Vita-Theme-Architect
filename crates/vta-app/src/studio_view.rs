@@ -1231,7 +1231,7 @@ fn tick_frame(app: &AppWindow) {
             st.stage.set(fx, restart);
             st.stage_key = key;
         }
-        st.stage.music = s.get_music();
+
         if s.get_playing() {
             st.stage.step(dt);
             st.clock += dt;
@@ -1247,6 +1247,7 @@ fn tick_frame(app: &AppWindow) {
         let f = st.stage.render();
         let stock = pages.get(st.page).map(|p| p.2).unwrap_or(0);
         let values = studio_settings::page_wave_values(page_no(st.page), stock);
+        crate::wave::set_music(crate::wave::Sim::Studio, creator::plugin(|p| vta_core::custom_waves::page_music(p, page_no(st.page))));
         s.set_wave(if f.hides_wave { Image::default() } else { crate::wave::frame_values(crate::wave::Sim::Studio, values, st.clock) });
         s.set_fx_behind_picture(f.behind_picture);
         s.set_fx_behind_icons(f.behind_icons);

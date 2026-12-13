@@ -630,6 +630,11 @@ pub fn set_music(t: Option<f32>) {
     }
 }
 
+/// The music the previews play along to, as measured: (level, bass, mid, treble, beat), the bars.
+pub fn set_music_bands(level: f32, bass: f32, mid: f32, treble: f32, beat: f32, bars: &[f32; MUSIC_BARS]) {
+    unsafe { vta_app_wr_music(1, level, bass, mid, treble, beat, bars.as_ptr()) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

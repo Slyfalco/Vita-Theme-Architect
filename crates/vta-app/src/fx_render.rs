@@ -129,9 +129,8 @@ pub struct Frame {
 pub struct FxStage {
     layers: Vec<Layer>,
     textures: HashMap<PathBuf, Option<Rc<Tex>>>,
-    /// Play along to a made-up tune (so music settings can be seen), and its clock.
-    pub music: bool,
-    clock: f32,
+    /// The music this frame (the sim's BGM, measured as the plugin does), while it plays.
+    bands: Option<crate::music::Bands>,
 }
 
 impl FxStage {
@@ -179,10 +178,15 @@ impl FxStage {
     }
 
     pub fn step(&mut self, dt: f32) {
-        self.clock += dt;
+        let b = crate::music::bands();
+        self.bands = b.playing.then_some(b);
+        let m = |band: usize| self.bands.map(|b| b.band(band)).unwrap_or(0.0);
         for l in &mut self.layers {
             match l {
-                Layer::Particles { emitter, sim, .. } => sim.step(emitter, dt),
+                Layer::Particles { emitter, sim, .. } => {
+                    let boost = emitter.music_rate.map(|(b, k)| 1.0 + k * m(b)).unwrap_or(1.0);
+                    sim.step_with(emitter, dt, boost)
+                }
                 Layer::Wave { sim, .. } => sim.step(dt),
             }
         }
@@ -191,7 +195,8 @@ impl FxStage {
     pub fn render(&mut self) -> Frame {
         let mut bufs: [Option<SharedPixelBuffer<Px>>; 3] = [None, None, None];
         let mut hides_wave = false;
-        let music = self.music.then_some(self.clock);
+        let bands = self.bands;
+        let m = |band: usize| bands.map(|b| b.band(band)).unwrap_or(0.0);
         for l in &mut self.layers {
             match l {
                 Layer::Particles { emitter, sim, tex } => {
@@ -203,8 +208,13 @@ impl FxStage {
                         (_, true) => 2,
                     };
                     let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
+                    // pulse="band size alpha": size x (1 + size x value), alpha x (1 - alpha + alpha x value)
+                    let (ps, pa) = match emitter.pulse {
+                        Some((b, size, alpha)) => (1.0 + size * m(b), (1.0 - alpha + alpha * m(b)).max(0.0)),
+                        None => (1.0, 1.0),
+                    };
                     for s in sim.sprites(emitter, 1.0) {
-                        draw_sprite(buf, tex, s.x, s.y, s.size, s.rot, emitter.color, s.alpha);
+                        draw_sprite(buf, tex, s.x, s.y, s.size * ps, s.rot, emitter.color, s.alpha * pa);
                     }
                 }
                 // the wave layer, behind the page picture, where the stock wave is
@@ -212,7 +222,10 @@ impl FxStage {
                     hides_wave = true;
                     let frame = sim.frame();
                     if cache.as_ref().map(|c| c.0) != Some(frame) {
-                        waverender::set_music(music);
+                        match bands {
+                            Some(b) => waverender::set_music_bands(b.level, b.bass, b.mid, b.treble, b.beat, &b.bars),
+                            None => waverender::set_music(None),
+                        }
                         let mut px = vec![Px::default(); (W * H) as usize];
                         if let Some((y, area)) = sky {
                             draw_sky(&mut px, y, *area);
