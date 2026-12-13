@@ -370,7 +370,7 @@ const SIM_FOLDER_LABELS: [&str; 4] = ["Photos", "Email", "Calendar", "near"];
 
 /// One simulator bubble. (The idle sway is one tilting plane shared by all the
 /// bubbles, drawn in the UI; each bubble only gets its own zoom-in stagger.)
-fn sim_bubble(page: i32, slot: i32, icon: Image, label: &str, kind: i32, minis: Vec<Image>, mini_labels: Vec<&str>) -> SimBubble {
+fn sim_bubble(page: i32, slot: i32, icon: Image, flat: Image, label: &str, kind: i32, minis: Vec<Image>, mini_labels: Vec<&str>) -> SimBubble {
     // A small deterministic generator, so each bubble keeps its own stagger.
     let mut seed = (page as u32).wrapping_mul(7919) ^ (slot as u32).wrapping_mul(104_729) ^ 0x9e37_79b9;
     let mut next = || {
@@ -383,6 +383,7 @@ fn sim_bubble(page: i32, slot: i32, icon: Image, label: &str, kind: i32, minis: 
         page,
         slot,
         icon,
+        flat,
         label: label.into(),
         kind,
         minis: ModelRc::new(VecModel::from(minis)),
@@ -480,19 +481,19 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
             } else {
                 (Vec::new(), Vec::new())
             };
-            let icon = match kind {
-                2 => welcome.1.clone(),
-                3 => store.1.clone(),
-                _ => img(id),
+            let (icon, flat) = match kind {
+                2 => (welcome.1.clone(), welcome.0.clone()),
+                3 => (store.1.clone(), store.0.clone()),
+                _ => (img(id), icons.get(id).cloned().unwrap_or_default()),
             };
-            sim_bubble(page, slot, icon, label, kind, minis, labels)
+            sim_bubble(page, slot, icon, flat, label, kind, minis, labels)
         })
         .collect();
     // The folder's apps, as bubbles on page -1 (never shown on the home screen),
     // so they can be launched from inside the folder.
     c.set_sim_folder_first(bubbles.len() as i32);
     for (j, id) in SIM_FOLDER.iter().enumerate() {
-        bubbles.push(sim_bubble(-1, j as i32, img(id), SIM_FOLDER_LABELS[j], 0, Vec::new(), Vec::new()));
+        bubbles.push(sim_bubble(-1, j as i32, img(id), icons.get(*id).cloned().unwrap_or_default(), SIM_FOLDER_LABELS[j], 0, Vec::new(), Vec::new()));
     }
 
     let col = |st: &State, id: &str, def: &str| parse_argb(st.colors.get(id).map(String::as_str).unwrap_or(def));
@@ -539,7 +540,7 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     for page in SIM_MIN_PAGES as i32..count {
         for slot in 0..10 {
             let n = (page - SIM_MIN_PAGES as i32) * 10 + slot + 1;
-            bubbles.push(sim_bubble(page, slot, Image::default(), &format!("Game {n}"), 4, Vec::new(), Vec::new()));
+            bubbles.push(sim_bubble(page, slot, Image::default(), Image::default(), &format!("Game {n}"), 4, Vec::new(), Vec::new()));
         }
     }
     let flat: Vec<Image> = SIM_HOME
@@ -1109,9 +1110,9 @@ fn apply_sim_look(c: &Creator, st: &State) {
             .map(|img| {
                 let rgba = img.to_rgba8();
                 let flat = Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()));
-                crate::sim_art::sphere(&flat)
+                (crate::sim_art::sphere(&flat), flat)
             });
-        b.icon = own.unwrap_or_else(|| stock.1.clone());
+        (b.icon, b.flat) = own.unwrap_or_else(|| (stock.1.clone(), stock.0.clone()));
         bubbles.set_row_data(i, b);
     }
     crate::home3d::set_anims(vta_core::home_anim::HomeAnims::from(p));

@@ -363,12 +363,9 @@ struct Target<'a> {
     d: f32,
 }
 
-/// Draws `tex` over the local rectangle (left, top, width, height; y up) of the widget `m`.
-/// Returns the screen-to-texture mapping (texture units 0..1).
-fn draw(t: &mut Target, tex: &Tex, m: &Aff, rect: [f32; 4], alpha: f32, tint: [f32; 3]) -> Option<[[f32; 3]; 3]> {
-    if alpha <= 0.002 {
-        return None;
-    }
+/// The screen-to-rectangle mapping (rectangle units 0..1) of the local rectangle (left, top,
+/// width, height; y up) of the widget `m`, and its pixel bounds (x0, x1, y0, y1).
+fn project(t: &Target, m: &Aff, rect: [f32; 4]) -> Option<([[f32; 3]; 3], [usize; 4])> {
     let [l, top, rw, rh] = rect;
     let o = apply(m, [l, top, 0.0]);
     let lin = |v: [f32; 3]| [m[0][0] * v[0] + m[0][1] * v[1], m[1][0] * v[0] + m[1][1] * v[1], m[2][0] * v[0] + m[2][1] * v[1]];
@@ -397,6 +394,16 @@ fn draw(t: &mut Target, tex: &Tex, m: &Aff, rect: [f32; 4], alpha: f32, tint: [f
     let x1 = (xs.iter().copied().fold(f32::MIN, f32::max).ceil() as isize).clamp(0, t.w as isize) as usize;
     let y0 = ys.iter().copied().fold(f32::MAX, f32::min).floor().max(0.0) as usize;
     let y1 = (ys.iter().copied().fold(f32::MIN, f32::max).ceil() as isize).clamp(0, t.h as isize) as usize;
+    Some((inv, [x0, x1, y0, y1]))
+}
+
+/// Draws `tex` over the local rectangle (left, top, width, height; y up) of the widget `m`.
+/// Returns the screen-to-texture mapping (texture units 0..1).
+fn draw(t: &mut Target, tex: &Tex, m: &Aff, rect: [f32; 4], alpha: f32, tint: [f32; 3]) -> Option<[[f32; 3]; 3]> {
+    if alpha <= 0.002 {
+        return None;
+    }
+    let (inv, [x0, x1, y0, y1]) = project(t, m, rect)?;
     let (tw, th) = (tex.w as f32, tex.h as f32);
     let plain = tint == [1.0, 1.0, 1.0];
     for y in y0..y1 {
@@ -429,6 +436,170 @@ fn draw(t: &mut Target, tex: &Tex, m: &Aff, rect: [f32; 4], alpha: f32, tint: [f
             for k in 0..4 {
                 t.px[i + k] = (s[k] + t.px[i + k] as f32 * ia).round().min(255.0) as u8;
             }
+        }
+    }
+    Some(inv)
+}
+
+// ------------------------------------------------------------------ the bubble lens
+
+/// A home icon as Paf draws it (its BubbleObj): a lens, the flattened ellipsoid made by turning
+/// the profile (sin a, 0.3 cos a) round the axis toward the viewer, its radius half the icon's
+/// size. It turns with the icon in 3D (only the widget's x scale sizes it, so it stays round),
+/// the icon is laid straight onto its face, and it is lit by the bubble light (a point light
+/// above the screen) with the bubble material's diffuse, specular and fresnel terms; its back
+/// half fades to the material's grey back colour. Values from Paf's "bubble" light and its
+/// default "bubble_opaque" material.
+mod lens {
+    /// half-thickness of the lens relative to its radius
+    pub const THICK: f32 = 0.3;
+    /// the bubble light, as Paf places it (distance 939.06 at theta 1.15005, phi -0.0561; y up)
+    pub const LIGHT: [f32; 3] = [-48.06, 383.4, 855.8];
+    pub const AMBIENT: f32 = 0.2;
+    pub const DIFFUSE: f32 = 0.9643;
+    /// SpecularFactor (the material's specular coefficient x4) and power
+    pub const SPECULAR: f32 = 0.029_04 * 4.0;
+    pub const POWER: f32 = 153.76;
+    pub const FRESNEL_CONTROL: f32 = 0.5171;
+    pub const FRESNEL: f32 = 0.7219;
+    pub const REFRACTION: f32 = -0.03;
+    /// the back colour and where the face takes over (fractions of the depth, back to front)
+    pub const BACK: f32 = 0.6;
+    pub const BACK_BEGIN: f32 = 0.05;
+    pub const BACK_END: f32 = 0.37;
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn norm(a: [f32; 3]) -> [f32; 3] {
+    let l = dot(a, a).sqrt().max(1e-12);
+    [a[0] / l, a[1] / l, a[2] / l]
+}
+
+/// Draws `tex` (a square face of `face` texels inside `pad` clear ones) on the lens of the
+/// widget `m`, `radius` Vita pixels out from its middle. Returns the screen-to-face mapping
+/// (for taps, as [`draw`] does).
+#[allow(clippy::too_many_arguments)]
+fn draw_lens(t: &mut Target, tex: &Tex, face: f32, pad: f32, m: &Aff, radius: f32, alpha: f32, tint: [f32; 3]) -> Option<[[f32; 3]; 3]> {
+    if alpha <= 0.002 {
+        return None;
+    }
+    let (inv, _) = project(t, m, [-radius, radius, 2.0 * radius, 2.0 * radius])?;
+    // the widget's turn (its axes made square) and its x scale
+    let col = |j: usize| [m[0][j], m[1][j], m[2][j]];
+    let (c0, c1) = (col(0), col(1));
+    let s = dot(c0, c0).sqrt() * radius;
+    if s < 1e-3 {
+        return None;
+    }
+    let r0 = norm(c0);
+    let k = dot(c1, r0);
+    let r1 = norm([c1[0] - k * r0[0], c1[1] - k * r0[1], c1[2] - k * r0[2]]);
+    let r2 = [r0[1] * r1[2] - r0[2] * r1[1], r0[2] * r1[0] - r0[0] * r1[2], r0[0] * r1[1] - r0[1] * r1[0]];
+    let o = [m[0][3], m[1][3], m[2][3]];
+    let to_obj = |v: [f32; 3]| [dot(v, r0) / s, dot(v, r1) / s, dot(v, r2) / s];
+    let to_world = |v: [f32; 3]| {
+        [
+            r0[0] * v[0] + r1[0] * v[1] + r2[0] * v[2],
+            r0[1] * v[0] + r1[1] * v[1] + r2[1] * v[2],
+            r0[2] * v[0] + r1[2] * v[1] + r2[2] * v[2],
+        ]
+    };
+
+    // its pixel bounds: the corners of the box round it, all in front of the eye
+    let (cx, cy, d) = (t.w as f32 / 2.0, t.h as f32 / 2.0, t.d);
+    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for i in 0..8 {
+        let p = [if i & 1 == 0 { -s } else { s }, if i & 2 == 0 { -s } else { s }, if i & 4 == 0 { -s } else { s } * lens::THICK];
+        let w = to_world(p);
+        let z = d - (o[2] + w[2]);
+        if z < 100.0 {
+            return None;
+        }
+        let (sx, sy) = (cx + t.kx * d * (o[0] + w[0]) / z, cy - t.ky * d * (o[1] + w[1]) / z);
+        (x0, x1, y0, y1) = (x0.min(sx), x1.max(sx), y0.min(sy), y1.max(sy));
+    }
+    let x0 = x0.floor().max(0.0) as usize;
+    let x1 = (x1.ceil() as isize).clamp(0, t.w as isize) as usize;
+    let y0 = y0.floor().max(0.0) as usize;
+    let y1 = (y1.ceil() as isize).clamp(0, t.h as isize) as usize;
+
+    // rays from the eye, in the lens's own space (its depth stretched to make it a unit sphere)
+    let eye_w = [0.0, 0.0, d];
+    let e = to_obj([-o[0], -o[1], d - o[2]]);
+    let es = [e[0], e[1], e[2] / lens::THICK];
+    let c = dot(es, es) - 1.0;
+    let hit = |fx: f32, fy: f32| -> Option<[f32; 3]> {
+        let dir = to_obj([(fx - cx) / t.kx, -(fy - cy) / t.ky, -d]);
+        let ds = [dir[0], dir[1], dir[2] / lens::THICK];
+        let a = dot(ds, ds);
+        let b = dot(es, ds);
+        let disc = b * b - a * c;
+        if disc <= 0.0 {
+            return None;
+        }
+        let tt = (-b - disc.sqrt()) / a;
+        (tt > 0.0).then(|| [e[0] + tt * dir[0], e[1] + tt * dir[1], e[2] + tt * dir[2]])
+    };
+    let back = lens::BACK * 255.0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            // coverage from four samples, so the outline is smooth
+            let mut cover = 0.0;
+            let mut first = None;
+            for (dx, dy) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
+                if let Some(h) = hit(fx + dx, fy + dy) {
+                    cover += 0.25;
+                    first.get_or_insert(h);
+                }
+            }
+            let Some(p) = hit(fx, fy).or(first) else { continue };
+            // the surface: its normal, and where it is in the world
+            let n_obj = norm([p[0], p[1], p[2] / (lens::THICK * lens::THICK)]);
+            let n = to_world(n_obj);
+            let pw = to_world([p[0] * s, p[1] * s, p[2] * s]);
+            let pw = [pw[0] + o[0], pw[1] + o[1], pw[2] + o[2]];
+            // the icon, laid straight on the face (shifted a little by the lens's refraction)
+            let u = 0.5 + 0.5 * p[0] + lens::REFRACTION * n_obj[0];
+            let v = 0.5 - 0.5 * p[1] - lens::REFRACTION * n_obj[1];
+            let sm = tex.sample(pad + u * face - 0.5, pad + v * face - 0.5);
+            let ia = sm[3] / 255.0;
+            let mut rgb = if ia > 0.0 { [sm[0] / ia, sm[1] / ia, sm[2] / ia] } else { [0.0; 3] };
+            // the back half: the grey back colour (solid)
+            let depth = (p[2] / lens::THICK + 1.0) * 0.5;
+            let front = ((depth - lens::BACK_BEGIN) / (lens::BACK_END - lens::BACK_BEGIN)).clamp(0.0, 1.0);
+            let base_a = 1.0 + (ia - 1.0) * front;
+            for k in 0..3 {
+                rgb[k] = back + (rgb[k] * tint[k] - back) * front;
+            }
+            // lit by the bubble light, with its highlight
+            let l = norm([lens::LIGHT[0] - pw[0], lens::LIGHT[1] - pw[1], lens::LIGHT[2] - pw[2]]);
+            let vv = norm([eye_w[0] - pw[0], eye_w[1] - pw[1], eye_w[2] - pw[2]]);
+            let lit = lens::AMBIENT + lens::DIFFUSE * dot(n, l).max(0.0);
+            let hv = norm([l[0] + vv[0], l[1] + vv[1], l[2] + vv[2]]);
+            let spec = lens::SPECULAR * dot(n, hv).max(0.0).powf(lens::POWER) * 255.0;
+            // the glassy rim: the light from above reflected toward the edge
+            let ndv = dot(n, vv).clamp(0.0, 1.0);
+            let f = lens::FRESNEL * (1.0 - ndv).powf(1.0 / lens::FRESNEL_CONTROL);
+            let ry = 2.0 * ndv * n[1] - vv[1];
+            let env = (0.35 + 0.65 * ((ry + 0.3) / 1.1).clamp(0.0, 1.0)) * 255.0;
+            // premultiplied: the face under the rim's reflection, the highlight on top
+            let a = (base_a * (1.0 - f) + f).min(1.0);
+            let k_out = cover * alpha;
+            let a_out = a * k_out;
+            if a_out <= 0.0 {
+                continue;
+            }
+            let i = (y * t.w + x) * 4;
+            let keep = 1.0 - a_out;
+            for k in 0..3 {
+                let src = ((rgb[k] * lit * base_a * (1.0 - f) + env * f + spec * a).min(255.0 * a)) * k_out;
+                t.px[i + k] = (src + t.px[i + k] as f32 * keep).round().min(255.0) as u8;
+            }
+            t.px[i + 3] = (a_out * 255.0 + t.px[i + 3] as f32 * keep).round().min(255.0) as u8;
         }
     }
     Some(inv)
@@ -484,8 +655,10 @@ fn face<'a>(faces: &'a mut Faces, i: usize, b: &SimBubble) -> &'a Tex {
     if faces.faces.len() <= i {
         faces.faces.resize_with(i + 1, || None);
     }
+    // (the theme's icon as it is: the lens lights it)
+    let src = if b.flat.size().width > 0 { &b.flat } else { &b.icon };
     let fresh = match &faces.faces[i] {
-        Some((img, kind, m, _)) => *img != b.icon || *kind != b.kind || *m != minis,
+        Some((img, kind, m, _)) => img != src || *kind != b.kind || *m != minis,
         None => true,
     };
     if fresh {
@@ -493,9 +666,9 @@ fn face<'a>(faces: &'a mut Faces, i: usize, b: &SimBubble) -> &'a Tex {
         let tex = match b.kind {
             1 => folder_tex(&minis, size, TEX_PAD),
             4 => game_tex(size, TEX_PAD),
-            _ => tex_from_image(&b.icon, size, TEX_PAD),
+            _ => tex_from_image(src, size, TEX_PAD),
         };
-        faces.faces[i] = Some((b.icon.clone(), b.kind, minis, tex));
+        faces.faces[i] = Some((src.clone(), b.kind, minis, tex));
     }
     &faces.faces[i].as_ref().expect("made").3
 }
@@ -597,9 +770,8 @@ fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint:
                     ),
                 );
                 let tint = [f.mu_icon.red() as f32 / 255.0, f.mu_icon.green() as f32 / 255.0, f.mu_icon.blue() as f32 / 255.0];
-                let half = FACE / 2.0 + TEX_PAD as f32 / TEX_K;
                 let tex = face(&mut faces, i, b);
-                if let Some(inv) = draw(&mut target, tex, &m, [-half, half, 2.0 * half, 2.0 * half], alpha, tint) {
+                if let Some(inv) = draw_lens(&mut target, tex, FACE * TEX_K, TEX_PAD as f32, &m, FACE / 2.0, alpha, tint) {
                     stage.drawn.push(Drawn { bubble: i, inv, centre: centre_of(&m, &target) });
                 }
                 let col = fonts.row_data(b.page.max(0) as usize).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255));
@@ -661,14 +833,16 @@ pub fn render_folder(f: &FolderFrame, bubbles: &slint::ModelRc<SimBubble>) -> Im
             let mut faces = faces.borrow_mut();
             for (j, io) in icons.iter().enumerate() {
                 let i = f.folder_first.max(0) as usize + j;
-                let Some(img) = fold.minis.row_data(j) else { continue };
+                let Some(mut img) = fold.minis.row_data(j) else { continue };
+                if let Some(flat) = bubbles.get(i).map(|b| b.flat.clone()).filter(|f| f.size().width > 0) {
+                    img = flat;
+                }
                 let name = fold.mini_labels.row_data(j).unwrap_or_default();
                 let sx = bx - d0 / 2.0 + d0 * 0.16 + (j % 3) as f32 * s0 + m0 / 2.0;
                 let sy = by + d0 / 2.0 - d0 * 0.26 - if j < 3 { 0.0 } else { s0 } - m0 / 2.0;
                 let (ex, ey) = (io.x, io.y + FOLDER_CY);
                 let size = (m0 + (FOLDER_FACE - m0) * fe) / FACE;
                 let m = widget(sx + (ex - sx) * fe, sy + (ey - sy) * fe, io.sx * size, io.sy * size, io.rx, io.ry, io.rz);
-                let half = FACE / 2.0 + TEX_PAD as f32 / TEX_K;
                 if faces.minis.len() <= j {
                     faces.minis.resize_with(j + 1, || (Image::default(), Tex::new(1, 1)));
                 }
@@ -676,7 +850,7 @@ pub fn render_folder(f: &FolderFrame, bubbles: &slint::ModelRc<SimBubble>) -> Im
                     let size = (FACE * TEX_K) as usize;
                     faces.minis[j] = (img.clone(), tex_from_image(&img, size, TEX_PAD));
                 }
-                if let Some(inv) = draw(&mut target, &faces.minis[j].1, &m, [-half, half, 2.0 * half, 2.0 * half], 1.0, [1.0; 3]) {
+                if let Some(inv) = draw_lens(&mut target, &faces.minis[j].1, FACE * TEX_K, TEX_PAD as f32, &m, FACE / 2.0, 1.0, [1.0; 3]) {
                     stage.folder_drawn.push(Drawn { bubble: i, inv, centre: centre_of(&m, &target) });
                 }
                 if fe > 0.0 {
@@ -866,7 +1040,12 @@ pub fn render_strip(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &
             let mut faces = faces.borrow_mut();
             let fresh = !matches!(&faces.card, Some((name, j, _)) if *name == b.label.as_str() && *j == i);
             if fresh {
-                let tex = card_tex(&b.label, face(&mut faces, i, b));
+                // (the LiveArea shows the icon as its round picture)
+                let tex = if b.icon.size().width > 0 {
+                    card_tex(&b.label, &tex_from_image(&b.icon, (FACE * TEX_K) as usize, TEX_PAD))
+                } else {
+                    card_tex(&b.label, face(&mut faces, i, b))
+                };
                 faces.card = Some((b.label.to_string(), i, tex));
             }
             let card = &faces.card.as_ref().expect("made").2;
@@ -938,12 +1117,12 @@ mod tests {
         use slint::{ModelRc, VecModel};
         use vta_core::home_anim::Anim;
         let Ok(out) = std::env::var("VTA_H3D_OUT") else { return };
-        let icon = |name: &str| {
+        let flat = |name: &str| {
             let p = format!("{}/../../Assets/SimIcons/{name}", env!("CARGO_MANIFEST_DIR"));
             let img = image::open(p).unwrap().to_rgba8();
-            let flat = Image::from_rgba8(SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()));
-            crate::sim_art::sphere(&flat)
+            Image::from_rgba8(SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()))
         };
+        let icon = |name: &str| crate::sim_art::sphere(&flat(name));
         let names = ["icon_video.png", "icon_music.png", "icon_photos.png", "icon_email.png", "icon_calendar.png", "icon_near.png", "icon_settings.png", "icon_web.png", "icon_trophy.png", "icon_friend.png"];
         let mut bubbles = Vec::new();
         for page in 0..2 {
@@ -952,6 +1131,7 @@ mod tests {
                     page,
                     slot: slot as i32,
                     icon: icon(n),
+                    flat: flat(n),
                     label: n.trim_start_matches("icon_").trim_end_matches(".png").into(),
                     kind: 0,
                     minis: ModelRc::new(VecModel::from(Vec::<Image>::new())),
