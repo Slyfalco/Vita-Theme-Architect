@@ -1082,19 +1082,6 @@ pub fn wire(app: &AppWindow) {
             open(&app);
         }
     });
-    s.set_guide_topics(ModelRc::new(VecModel::from(
-        crate::guide::TOPICS.iter().map(|(t, _)| SharedString::from(*t)).collect::<Vec<_>>(),
-    )));
-    let a = app.as_weak();
-    s.on_show_guide(move |i| {
-        if let Some(app) = a.upgrade() {
-            let s = app.global::<Studio>();
-            let i = (i.max(0) as usize).min(crate::guide::TOPICS.len() - 1);
-            s.set_guide_topic(i as i32);
-            s.set_guide(ModelRc::new(VecModel::from(crate::guide::parse(crate::guide::page(i)))));
-            s.set_guide_open(true);
-        }
-    });
     let a = app.as_weak();
     s.on_close(move || {
         if let Some(app) = a.upgrade() {

@@ -1,23 +1,67 @@
-//! The studio's guide: Markdown pages shown in the app. The plugin pages are copies of the plugin
-//! repo's README.md and docs/theme-xml.md, so the app and the repo say the same thing (copy them
-//! again when they change).
+//! The Guide page: how to use the app and the vtatheme plugin, from Markdown pages. The plugin
+//! pages are copies of the plugin repo's README.md and docs/theme-xml.md, so the app and the repo
+//! say the same thing (copy them again when they change).
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::GuideBlock;
+use crate::{AppWindow, Guide, GuideBlock, GuideTopic};
 
-/// (topic, Markdown).
-pub const TOPICS: [(&str, &str); 3] = [
-    ("Plugin Studio", include_str!("../../../Assets/Guide/studio.md")),
-    ("vtatheme plugin", include_str!("../../../Assets/Guide/plugin.md")),
-    ("theme.xml reference", include_str!("../../../Assets/Guide/theme-xml.md")),
+const APP: &str = "USING THE APP";
+const PLUGIN: &str = "VTATHEME PLUGIN";
+
+/// (group, topic, Markdown).
+const TOPICS: &[(&str, &str, &str)] = &[
+    (APP, "Getting started", include_str!("../../../Assets/Guide/getting-started.md")),
+    (APP, "Theme Library", include_str!("../../../Assets/Guide/library.md")),
+    (APP, "Theme Creator", include_str!("../../../Assets/Guide/creator.md")),
+    (APP, "Plugin Studio", include_str!("../../../Assets/Guide/studio.md")),
+    (APP, "AI Icons", include_str!("../../../Assets/Guide/ai-icons.md")),
+    (APP, "Community Browser", include_str!("../../../Assets/Guide/community.md")),
+    (APP, "Settings", include_str!("../../../Assets/Guide/settings.md")),
+    (PLUGIN, "What it does", include_str!("../../../Assets/Guide/plugin.md")),
+    (PLUGIN, "theme.xml reference", include_str!("../../../Assets/Guide/theme-xml.md")),
 ];
+
+/// The topics this build has (the AI icon page only in the AI edition).
+fn topics() -> Vec<&'static (&'static str, &'static str, &'static str)> {
+    TOPICS.iter().filter(|t| cfg!(feature = "icon-ai") || t.1 != "AI Icons").collect()
+}
 
 /// The part of a page meant for theme makers: the README's sections from Building on are for
 /// people building the plugin.
-pub fn page(i: usize) -> &'static str {
-    let md = TOPICS[i.min(TOPICS.len() - 1)].1;
+fn page(md: &'static str) -> &'static str {
     md.find("\n## Building").map(|at| &md[..at]).unwrap_or(md)
+}
+
+fn show(app: &AppWindow, i: usize) {
+    let g = app.global::<Guide>();
+    let list = topics();
+    let i = i.min(list.len() - 1);
+    g.set_topic(i as i32);
+    g.set_blocks(ModelRc::new(VecModel::from(parse(page(list[i].2)))));
+}
+
+/// Fills in the topic list and shows the first page.
+pub fn init(app: &AppWindow) {
+    let list = topics();
+    let topics: Vec<GuideTopic> = list
+        .iter()
+        .enumerate()
+        .map(|(i, (group, title, _))| GuideTopic {
+            title: (*title).into(),
+            group: (*group).into(),
+            first: i == 0 || list[i - 1].0 != *group,
+        })
+        .collect();
+    let g = app.global::<Guide>();
+    g.set_topics(ModelRc::new(VecModel::from(topics)));
+    let w = app.as_weak();
+    g.on_show(move |i| {
+        if let Some(app) = w.upgrade() {
+            show(&app, i.max(0) as usize);
+        }
+    });
+    show(app, 0);
 }
 
 const TITLE: i32 = 0;

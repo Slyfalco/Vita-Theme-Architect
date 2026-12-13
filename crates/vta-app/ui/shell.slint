@@ -163,6 +163,12 @@ export component NavRail inherits Rectangle {
             active: Shell.page == Page.community;
             clicked => { Shell.navigate(Page.community); }
         }
+        NavItem {
+            text: "Guide";
+            icon: Icons.info;
+            active: Shell.page == Page.guide;
+            clicked => { Shell.navigate(Page.guide); }
+        }
         Rectangle { vertical-stretch: 1; }
         Caption {
             text: "SYSTEM";

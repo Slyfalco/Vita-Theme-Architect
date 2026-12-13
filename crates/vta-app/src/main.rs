@@ -381,6 +381,11 @@ fn dev_preselect(app: &App) {
         app.window.global::<Creator>().set_tab(t);
     }
     // (VTA_DEV_STUDIO=<page>: the Home Screen Studio on that page, after VTA_DEV_EDIT)
+    // (VTA_DEV_GUIDE=<topic>: the Guide page on that topic)
+    if let Some(t) = std::env::var("VTA_DEV_GUIDE").ok().and_then(|v| v.parse::<i32>().ok()) {
+        app.window.global::<Guide>().invoke_show(t);
+        app.window.global::<Shell>().set_page(Page::Guide);
+    }
     if let Some(p) = std::env::var("VTA_DEV_STUDIO").ok().and_then(|v| v.parse::<i32>().ok()) {
         app.window.global::<Studio>().invoke_open();
         app.window.global::<Studio>().invoke_select_page(p.max(1) - 1);
@@ -401,7 +406,6 @@ fn dev_preselect(app: &App) {
                 let Some((k, v)) = step.split_once('=') else { continue };
                 match (k.trim(), v.trim().parse::<f32>()) {
                     ("layer", Ok(v)) => st.invoke_select_layer(v as i32),
-                    ("guide", Ok(v)) => st.invoke_show_guide(v as i32),
                     ("remove", Ok(v)) => {
                         // (a layer row: its effect id)
                         if let Some(l) = slint::Model::row_data(&st.get_layers(), v as usize) {
@@ -548,6 +552,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 DATA_DIRS.with(|d| *d.borrow_mut() = Some(app.dirs.clone()));
                 icongen_view::wire(&app.window);
                 studio_view::wire(&app.window);
+                guide::init(&app.window);
                 ai_storage_view::wire(&app.window, &app.dirs);
                 // Saves/imports a previous run didn't finish, before listing.
                 tasks::recover_library(&app.library.borrow().root.clone());

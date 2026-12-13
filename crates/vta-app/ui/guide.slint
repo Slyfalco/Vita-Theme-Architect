@@ -1,0 +1,179 @@
+// The Guide page: how to use the app and the vtatheme plugin, from Markdown pages (guide.rs).
+
+import { ScrollView } from "std-widgets.slint";
+import { Palette, Type, Density } from "palette.slint";
+import { Panel, Caption } from "widgets.slint";
+
+// One block of a guide page. kind: 0 title, 1 heading, 2 subheading, 3 paragraph, 4 bullet,
+// 5 code, 6 table row (cells), 7 table header.
+export struct GuideBlock {
+    kind: int,
+    text: string,
+    cells: [string],
+}
+
+// A topic in the list; `first` starts its group (with the group's caption).
+export struct GuideTopic {
+    title: string,
+    group: string,
+    first: bool,
+}
+
+export global Guide {
+    in property <[GuideTopic]> topics;
+    in property <int> topic;
+    in property <[GuideBlock]> blocks;
+    callback show(int);
+}
+
+component BlockView inherits VerticalLayout {
+    in property <GuideBlock> b;
+    if root.b.kind == 0: VerticalLayout {
+        padding-bottom: 4px;
+        Text {
+            text: root.b.text;
+            color: Palette.text-hi;
+            font-size: Type.headline-lg;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+    }
+    if root.b.kind == 1: VerticalLayout {
+        padding-top: 18px;
+        spacing: 6px;
+        Text {
+            text: root.b.text;
+            color: Palette.text-hi;
+            font-size: Type.body-lg;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 1px; background: Palette.outline.transparentize(50%); }
+    }
+    if root.b.kind == 2: VerticalLayout {
+        padding-top: 10px;
+        Text {
+            text: root.b.text;
+            color: Palette.text-hi;
+            font-size: Type.body-md;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+    }
+    if root.b.kind == 3: Text {
+        text: root.b.text;
+        color: Palette.text-mid;
+        font-size: Type.body-md;
+        wrap: word-wrap;
+    }
+    if root.b.kind == 4: HorizontalLayout {
+        spacing: 10px;
+        padding-left: 4px;
+        Text { text: "•"; color: Palette.accent; font-size: Type.body-md; }
+        Text {
+            text: root.b.text;
+            color: Palette.text-mid;
+            font-size: Type.body-md;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    if root.b.kind == 5: Rectangle {
+        border-radius: 8px;
+        background: Palette.inset;
+        border-width: 1px;
+        border-color: Palette.outline.transparentize(40%);
+        VerticalLayout {
+            padding: 12px;
+            Text {
+                text: root.b.text;
+                color: Palette.text-hi;
+                font-size: Type.label-md;
+                font-family: Palette.mono-font;
+                wrap: word-wrap;
+            }
+        }
+    }
+    if root.b.kind == 6 || root.b.kind == 7: Rectangle {
+        background: root.b.kind == 7 ? Palette.inset : transparent;
+        HorizontalLayout {
+            padding: 7px;
+            spacing: 14px;
+            for c in root.b.cells: Text {
+                text: c;
+                horizontal-stretch: 1;
+                color: root.b.kind == 7 ? Palette.text-hi : Palette.text-mid;
+                font-size: Type.label-md;
+                font-weight: root.b.kind == 7 ? 600 : 400;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Palette.outline.transparentize(60%); }
+    }
+}
+
+export component GuidePage inherits Rectangle {
+    HorizontalLayout {
+        padding-left: 28px;
+        padding-right: 28px;
+        padding-bottom: 16px;
+        spacing: 16px;
+        Panel {
+            width: Density.narrow ? 220px : 260px;
+            ScrollView {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 4px;
+                    alignment: start;
+                    for t[i] in Guide.topics: VerticalLayout {
+                        spacing: 4px;
+                        if t.first: VerticalLayout {
+                            padding-top: i == 0 ? 0 : 14px;
+                            padding-bottom: 2px;
+                            Caption { text: t.group; }
+                        }
+                        Rectangle {
+                            height: 38px;
+                            border-radius: 8px;
+                            background: Guide.topic == i ? Palette.surface3 : touch.has-hover ? Palette.surface2 : transparent;
+                            border-width: Guide.topic == i ? 1px : 0;
+                            border-color: Palette.accent.transparentize(40%);
+                            Text {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                text: t.title;
+                                color: Guide.topic == i ? Palette.text-hi : Palette.text-mid;
+                                font-size: Type.body-sm;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Guide.show(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Panel {
+            horizontal-stretch: 1;
+            scroll := ScrollView {
+                content-width: self.visible-width;
+                HorizontalLayout {
+                    width: scroll.visible-width;
+                    alignment: start;
+                    VerticalLayout {
+                        // (a readable line length on wide windows)
+                        width: min(scroll.visible-width, 900px);
+                        padding: 28px;
+                        padding-right: 40px;
+                        spacing: 9px;
+                        alignment: start;
+                        for b in Guide.blocks: BlockView { b: b; }
+                    }
+                }
+            }
+        }
+    }
+}
