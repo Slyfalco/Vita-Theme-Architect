@@ -461,8 +461,10 @@ mod lens {
     pub const LIGHT: [f32; 3] = [-48.06, 383.4, 855.8];
     /// material colour x diffuse coefficient x the panel light's diffuse colour (1)
     pub const DIFFUSE: f32 = 0.9643;
-    /// SpecularFactor (the material's specular coefficient x4) and power
-    pub const SPECULAR: f32 = 0.029_04 * 4.0;
+    /// the highlight's strength (SpecularFactor) and power. The material's specular coefficient
+    /// is 0.02904; this strength is matched to the console's own home screen (a soft spot
+    /// adding about a quarter at most), where the coefficient x4 would burn it white.
+    pub const SPECULAR: f32 = 0.029_04 * 0.5;
     pub const POWER: f32 = 153.76;
     pub const FRESNEL_CONTROL: f32 = 0.5171;
     pub const FRESNEL: f32 = 0.7219;
