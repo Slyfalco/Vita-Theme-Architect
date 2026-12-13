@@ -445,25 +445,30 @@ fn draw(t: &mut Target, tex: &Tex, m: &Aff, rect: [f32; 4], alpha: f32, tint: [f
 
 /// A home icon as Paf draws it (its BubbleObj): a lens, the flattened ellipsoid made by turning
 /// the profile (sin a, 0.3 cos a) round the axis toward the viewer, its radius half the icon's
-/// size. It turns with the icon in 3D (only the widget's x scale sizes it, so it stays round),
-/// the icon is laid straight onto its face, and it is lit by the bubble light (a point light
-/// above the screen) with the bubble material's diffuse, specular and fresnel terms; its back
-/// half fades to the material's grey back colour. Values from Paf's "bubble" light and its
-/// default "bubble_opaque" material.
+/// size. It turns with the icon in 3D (only the widget's x scale sizes it, so it stays round).
+/// The shading is Paf's own bubble shaders (bubble_opaque / bubble_opaque_folder), with the
+/// values of its "bubble" light and its default "bubble_opaque" material:
+/// - the icon is laid straight onto the face (uv = 0.5 + 0.5 * x, nudged by the refraction),
+///   lit by the light as half-Lambert squared (no ambient);
+/// - toward the back the lens turns to the grey back colour;
+/// - the rim reflects the environment map (the screen behind, as a sphere map) by a fresnel
+///   term, and a normalised Blinn-Phong highlight is added on top;
+/// - a home icon is solid (the icon's own alpha isn't used); the folder blends by it.
 mod lens {
     /// half-thickness of the lens relative to its radius
     pub const THICK: f32 = 0.3;
     /// the bubble light, as Paf places it (distance 939.06 at theta 1.15005, phi -0.0561; y up)
     pub const LIGHT: [f32; 3] = [-48.06, 383.4, 855.8];
-    pub const AMBIENT: f32 = 0.2;
+    /// material colour x diffuse coefficient x the panel light's diffuse colour (1)
     pub const DIFFUSE: f32 = 0.9643;
     /// SpecularFactor (the material's specular coefficient x4) and power
     pub const SPECULAR: f32 = 0.029_04 * 4.0;
     pub const POWER: f32 = 153.76;
     pub const FRESNEL_CONTROL: f32 = 0.5171;
     pub const FRESNEL: f32 = 0.7219;
+    pub const REFRACTION_COEFF: f32 = 1.0015;
     pub const REFRACTION: f32 = -0.03;
-    /// the back colour and where the face takes over (fractions of the depth, back to front)
+    /// the back colour, and where the face takes over (BackColorZRange: begin, 1 / (end - begin))
     pub const BACK: f32 = 0.6;
     pub const BACK_BEGIN: f32 = 0.05;
     pub const BACK_END: f32 = 0.37;
@@ -478,12 +483,75 @@ fn norm(a: [f32; 3]) -> [f32; 3] {
     [a[0] / l, a[1] / l, a[2] / l]
 }
 
+/// The bubble mesh: 19 rows down the profile (10 degrees apart), 32 columns round it.
+const LENS_ROW: f32 = std::f32::consts::PI / 18.0;
+const LENS_ROWS: f32 = 18.0;
+const LENS_COLS: f32 = 31.0;
+
+/// What the bubble vertex shader hands on at a vertex.
+#[derive(Clone, Copy)]
+struct LensVertex {
+    lit: f32,
+    spec: f32,
+    fres: f32,
+    front: f32,
+    env: [f32; 2],
+    uv: [f32; 2],
+}
+
+impl LensVertex {
+    /// Across a triangle: `self` + wb * (b - self) + wc * (c - self).
+    fn mix(&self, b: &LensVertex, c: &LensVertex, wb: f32, wc: f32) -> LensVertex {
+        let f = |x: f32, y: f32, z: f32| x + wb * (y - x) + wc * (z - x);
+        LensVertex {
+            lit: f(self.lit, b.lit, c.lit),
+            spec: f(self.spec, b.spec, c.spec),
+            fres: f(self.fres, b.fres, c.fres),
+            front: f(self.front, b.front, c.front),
+            env: [f(self.env[0], b.env[0], c.env[0]), f(self.env[1], b.env[1], c.env[1])],
+            uv: [f(self.uv[0], b.uv[0], c.uv[0]), f(self.uv[1], b.uv[1], c.uv[1])],
+        }
+    }
+}
+
+/// The bubbles' environment map: the screen behind them (the page picture), small and soft.
+struct Env {
+    tex: Tex,
+    key: Image,
+}
+
+const ENV_W: usize = 48;
+const ENV_H: usize = 27;
+
+fn env_tex(img: &Image) -> Tex {
+    let mut t = Tex::new(ENV_W, ENV_H);
+    let grey = [38u8, 40, 46, 255];
+    let Some((px, w, h)) = pixels(img) else {
+        t.px.fill(grey);
+        return t;
+    };
+    let Some(src) = image::RgbaImage::from_raw(w as u32, h as u32, px.into_iter().flatten().collect()) else {
+        t.px.fill(grey);
+        return t;
+    };
+    let small = image::imageops::resize(&src, ENV_W as u32, ENV_H as u32, image::imageops::FilterType::Triangle);
+    let small = image::imageops::blur(&small, 1.2);
+    for (x, y, p) in small.enumerate_pixels() {
+        // (a picture's see-through parts show the dark home behind)
+        let a = p[3] as f32 / 255.0;
+        let mix = |c: u8, g: u8| (c as f32 * a + g as f32 * (1.0 - a)).round() as u8;
+        t.px[y as usize * ENV_W + x as usize] = [mix(p[0], grey[0]), mix(p[1], grey[1]), mix(p[2], grey[2]), 255];
+    }
+    t
+}
+
 /// Draws `tex` (a square face of `face` texels inside `pad` clear ones) on the lens of the
-/// widget `m`, `radius` Vita pixels out from its middle. Returns the screen-to-face mapping
-/// (for taps, as [`draw`] does).
+/// widget `m`, `radius` Vita pixels out from its middle. `folder`: the see-through folder
+/// bubble. Returns the screen-to-face mapping (for taps, as [`draw`] does).
 #[allow(clippy::too_many_arguments)]
-fn draw_lens(t: &mut Target, tex: &Tex, face: f32, pad: f32, m: &Aff, radius: f32, alpha: f32, tint: [f32; 3]) -> Option<[[f32; 3]; 3]> {
-    if alpha <= 0.002 {
+fn draw_lens(t: &mut Target, tex: &Tex, env: &Tex, face: f32, pad: f32, m: &Aff, radius: f32, alpha: f32, tint: [f32; 3], folder: bool) -> Option<[[f32; 3]; 3]> {
+    if alpha < 0.05 {
+        // (Paf skips a bubble this faint)
         return None;
     }
     let (inv, _) = project(t, m, [-radius, radius, 2.0 * radius, 2.0 * radius])?;
@@ -543,7 +611,41 @@ fn draw_lens(t: &mut Target, tex: &Tex, face: f32, pad: f32, m: &Aff, radius: f3
         let tt = (-b - disc.sqrt()) / a;
         (tt > 0.0).then(|| [e[0] + tt * dir[0], e[1] + tt * dir[1], e[2] + tt * dir[2]])
     };
+    // Paf's bubble vertex shader, at one mesh vertex (column i, row j)
+    let vertex = |i: f32, j: f32| -> LensVertex {
+        let (st, ct) = (j * LENS_ROW).sin_cos();
+        let (sp, cp) = ((1.0 - i / LENS_COLS) * std::f32::consts::TAU).sin_cos();
+        let q = [st * cp, st * sp, lens::THICK * ct];
+        // (the profile's normal: (0.3 sin, cos) turned round, made unit)
+        let nr = norm([lens::THICK * st, ct, 0.0]);
+        let n = to_world([nr[0] * cp, nr[0] * sp, nr[1]]);
+        let pw = to_world([q[0] * s, q[1] * s, q[2] * s]);
+        let pw = [pw[0] + o[0], pw[1] + o[1], pw[2] + o[2]];
+        let v = norm([eye_w[0] - pw[0], eye_w[1] - pw[1], eye_w[2] - pw[2]]);
+        let l = norm([lens::LIGHT[0] - pw[0], lens::LIGHT[1] - pw[1], lens::LIGHT[2] - pw[2]]);
+        let ndv = dot(n, v);
+        // the light: half-Lambert, squared
+        let hl = 0.5 * dot(n, l) + 0.5;
+        let lit = lens::DIFFUSE * hl * hl;
+        // the highlight (normalised Blinn-Phong), faded where the light doesn't reach
+        let hv = norm([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
+        let dark = 1.0 - hl * hl;
+        let spec = (lens::POWER + 2.0) * 0.125 * dot(n, hv).max(0.0).powf(lens::POWER) * (1.0 - dark * dark * dark) * lens::SPECULAR;
+        // the rim's reflection: how much, and where in the sphere map
+        let fl = ((ndv - lens::FRESNEL_CONTROL) / (1.0 - lens::FRESNEL_CONTROL)).clamp(0.0, 1.0);
+        let fres = lens::FRESNEL * (1.0 - fl * fl * (3.0 - 2.0 * fl));
+        let k = 0.05 + 0.95 * (2.0 * ndv).abs();
+        let r = [k * n[0] - v[0], k * n[1] - v[1], k * n[2] - v[2]];
+        let rl = (r[0] * r[0] + r[1] * r[1]).sqrt();
+        let a = rl.atan2(r[2]) / std::f32::consts::TAU / rl.max(1e-6);
+        // the icon's place: straight on, nudged by the refraction (view-space normal)
+        let uv = [0.5 + 0.5 * lens::REFRACTION_COEFF * q[0] + lens::REFRACTION * n[0], 0.5 + 0.5 * lens::REFRACTION_COEFF * q[1] + lens::REFRACTION * n[1]];
+        let depth = (ct + 1.0) * 0.5;
+        let front = ((depth - lens::BACK_BEGIN) / (lens::BACK_END - lens::BACK_BEGIN)).clamp(0.0, 1.0);
+        LensVertex { lit, spec, fres, front, env: [0.5 + a * r[0], 0.5 + a * r[1]], uv }
+    };
     let back = lens::BACK * 255.0;
+    let (ew, eh) = (env.w as f32, env.h as f32);
     for y in y0..y1 {
         for x in x0..x1 {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -557,49 +659,48 @@ fn draw_lens(t: &mut Target, tex: &Tex, face: f32, pad: f32, m: &Aff, radius: f3
                 }
             }
             let Some(p) = hit(fx, fy).or(first) else { continue };
-            // the surface: its normal, and where it is in the world
-            let n_obj = norm([p[0], p[1], p[2] / (lens::THICK * lens::THICK)]);
-            let n = to_world(n_obj);
-            let pw = to_world([p[0] * s, p[1] * s, p[2] * s]);
-            let pw = [pw[0] + o[0], pw[1] + o[1], pw[2] + o[2]];
-            // the icon, laid straight on the face (shifted a little by the lens's refraction)
-            let u = 0.5 + 0.5 * p[0] + lens::REFRACTION * n_obj[0];
-            let v = 0.5 - 0.5 * p[1] - lens::REFRACTION * n_obj[1];
-            let sm = tex.sample(pad + u * face - 0.5, pad + v * face - 0.5);
-            let ia = sm[3] / 255.0;
-            let mut rgb = if ia > 0.0 { [sm[0] / ia, sm[1] / ia, sm[2] / ia] } else { [0.0; 3] };
-            // the back half: the grey back colour (solid)
-            let depth = (p[2] / lens::THICK + 1.0) * 0.5;
-            let front = ((depth - lens::BACK_BEGIN) / (lens::BACK_END - lens::BACK_BEGIN)).clamp(0.0, 1.0);
-            let base_a = 1.0 + (ia - 1.0) * front;
-            for k in 0..3 {
-                rgb[k] = back + (rgb[k] * tint[k] - back) * front;
-            }
-            // lit by the bubble light, with its highlight
-            let l = norm([lens::LIGHT[0] - pw[0], lens::LIGHT[1] - pw[1], lens::LIGHT[2] - pw[2]]);
-            let vv = norm([eye_w[0] - pw[0], eye_w[1] - pw[1], eye_w[2] - pw[2]]);
-            let lit = lens::AMBIENT + lens::DIFFUSE * dot(n, l).max(0.0);
-            let hv = norm([l[0] + vv[0], l[1] + vv[1], l[2] + vv[2]]);
-            let spec = lens::SPECULAR * dot(n, hv).max(0.0).powf(lens::POWER) * 255.0;
-            // the glassy rim: the light from above reflected toward the edge
-            let ndv = dot(n, vv).clamp(0.0, 1.0);
-            let f = lens::FRESNEL * (1.0 - ndv).powf(1.0 / lens::FRESNEL_CONTROL);
-            let ry = 2.0 * ndv * n[1] - vv[1];
-            let env = (0.35 + 0.65 * ((ry + 0.3) / 1.1).clamp(0.0, 1.0)) * 255.0;
-            // premultiplied: the face under the rim's reflection, the highlight on top
-            let a = (base_a * (1.0 - f) + f).min(1.0);
-            let k_out = cover * alpha;
-            let a_out = a * k_out;
-            if a_out <= 0.0 {
-                continue;
-            }
+            // where it is on the mesh (profile angle down from the front, turn round the axis),
+            // and its triangle there: the vertex shader's outputs blend across it
+            let th = (p[2] / lens::THICK).clamp(-1.0, 1.0).acos() / LENS_ROW;
+            let ph = (1.0 - p[1].atan2(p[0]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU) * LENS_COLS;
+            let (j0, i0) = (th.floor().min(LENS_ROWS - 1.0), ph.floor().min(LENS_COLS - 1.0));
+            let (fj, fi) = (th - j0, ph - i0);
+            let at = |i: f32, j: f32| vertex(i, j);
+            let vo = if fi + fj <= 1.0 {
+                let (a0, a1, a2) = (at(i0, j0), at(i0 + 1.0, j0), at(i0, j0 + 1.0));
+                a0.mix(&a1, &a2, fi, fj)
+            } else {
+                let (a0, a1, a2) = (at(i0 + 1.0, j0 + 1.0), at(i0, j0 + 1.0), at(i0 + 1.0, j0));
+                a0.mix(&a1, &a2, 1.0 - fi, 1.0 - fj)
+            };
+            let en = env.sample(vo.env[0] * ew - 0.5, (1.0 - vo.env[1]) * eh - 0.5);
+            // the icon on the face (y flipped), and the back colour behind
+            let (u, vv) = (vo.uv[0].clamp(0.0, 1.0), vo.uv[1].clamp(0.0, 1.0));
+            let ic = tex.sample(pad + u * face - 0.5, pad + (1.0 - vv) * face - 0.5);
+            let (lit, spec, fres, front) = (vo.lit, vo.spec, vo.fres, vo.front);
             let i = (y * t.w + x) * 4;
-            let keep = 1.0 - a_out;
-            for k in 0..3 {
-                let src = ((rgb[k] * lit * base_a * (1.0 - f) + env * f + spec * a).min(255.0 * a)) * k_out;
-                t.px[i + k] = (src + t.px[i + k] as f32 * keep).round().min(255.0) as u8;
+            let k_out = cover * alpha;
+            if folder {
+                // see-through: the face blends by its alpha, the rim and highlight add on top
+                let ia = ic[3] / 255.0;
+                let a = ((ia * lit * front + (1.0 - front)) * k_out).clamp(0.0, 1.0);
+                let keep = 1.0 - a;
+                for ch in 0..3 {
+                    // (premultiplied texel: its colour already carries its alpha)
+                    let base = if ia > 0.0 { ic[ch] / ia * tint[ch] * lit * front + back * (1.0 - front) } else { back * (1.0 - front) };
+                    let add = (en[ch] * fres + spec * 255.0) * k_out;
+                    t.px[i + ch] = (base * a + t.px[i + ch] as f32 * keep + add).round().min(255.0) as u8;
+                }
+                t.px[i + 3] = (a * 255.0 + t.px[i + 3] as f32 * keep).round().min(255.0) as u8;
+            } else {
+                // solid: the texel's colour as it is (a see-through texel shows its black)
+                let keep = 1.0 - k_out;
+                for ch in 0..3 {
+                    let c = ic[ch] * tint[ch] * lit * front + back * (1.0 - front) + en[ch] * fres + spec * 255.0;
+                    t.px[i + ch] = (c.min(255.0) * k_out + t.px[i + ch] as f32 * keep).round().min(255.0) as u8;
+                }
+                t.px[i + 3] = (k_out * 255.0 + t.px[i + 3] as f32 * keep).round().min(255.0) as u8;
             }
-            t.px[i + 3] = (a_out * 255.0 + t.px[i + 3] as f32 * keep).round().min(255.0) as u8;
         }
     }
     Some(inv)
@@ -627,6 +728,8 @@ struct Stage {
     drawn: Vec<Drawn>,
     folder_drawn: Vec<Drawn>,
     out: (usize, usize),
+    /// the bubbles' environment map (from the page picture)
+    env: Option<Env>,
 }
 
 thread_local! {
@@ -688,6 +791,7 @@ fn stage(st: &mut HashMap<i32, Stage>, sim: i32, t: f32) -> &mut Stage {
         drawn: Vec::new(),
         folder_drawn: Vec::new(),
         out: (1, 1),
+        env: None,
     })
 }
 
@@ -698,7 +802,7 @@ fn centre_of(m: &Aff, t: &Target) -> [f32; 2] {
 }
 
 /// The home icons of one frame, drawn into a `w` x `h` premultiplied buffer (steps the stage).
-fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint::Color>, w: usize, h: usize) -> SharedPixelBuffer<Rgba8Pixel> {
+fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint::Color>, picture: &Image, w: usize, h: usize) -> SharedPixelBuffer<Rgba8Pixel> {
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
     let d = eye();
     let pages = f.page_count.max(1) as usize;
@@ -717,6 +821,10 @@ fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint:
         let (page_out, icon_out) = stage.home.frame(&anims, f.plane * PAGE_H, pages, &icons, (f.motion_x, f.motion_y), dt);
         stage.drawn.clear();
         stage.out = (w, h);
+        if stage.env.as_ref().is_none_or(|e| e.key != *picture) {
+            stage.env = Some(Env { tex: env_tex(picture), key: picture.clone() });
+        }
+        let env = &stage.env.as_ref().expect("made").tex;
         if !f.show {
             return;
         }
@@ -771,7 +879,7 @@ fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint:
                 );
                 let tint = [f.mu_icon.red() as f32 / 255.0, f.mu_icon.green() as f32 / 255.0, f.mu_icon.blue() as f32 / 255.0];
                 let tex = face(&mut faces, i, b);
-                if let Some(inv) = draw_lens(&mut target, tex, FACE * TEX_K, TEX_PAD as f32, &m, FACE / 2.0, alpha, tint) {
+                if let Some(inv) = draw_lens(&mut target, tex, env, FACE * TEX_K, TEX_PAD as f32, &m, FACE / 2.0, alpha, tint, b.kind == 1) {
                     stage.drawn.push(Drawn { bubble: i, inv, centre: centre_of(&m, &target) });
                 }
                 let col = fonts.row_data(b.page.max(0) as usize).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255));
@@ -791,10 +899,10 @@ fn out_size(f: &HomeFrame) -> (usize, usize) {
 }
 
 /// One frame of a simulator's home icons, drawn into an image the stage's size.
-pub fn render(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint::ModelRc<slint::Color>) -> Image {
+pub fn render(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &slint::ModelRc<slint::Color>, picture: &Image) -> Image {
     let (w, h) = out_size(f);
     let bubbles: Vec<SimBubble> = bubbles.iter().collect();
-    Image::from_rgba8_premultiplied(draw_home(f, &bubbles, fonts, w, h))
+    Image::from_rgba8_premultiplied(draw_home(f, &bubbles, fonts, picture, w, h))
 }
 
 // ------------------------------------------------------------------ an open folder
@@ -824,6 +932,8 @@ pub fn render_folder(f: &FolderFrame, bubbles: &slint::ModelRc<SimBubble>) -> Im
         let fe = f.open.clamp(0.0, 1.0);
         let icons = stage.folder.frame(&anims, n, fe >= 1.0 && f.settled, dt);
         stage.folder_drawn.clear();
+        // (the folder's apps reflect what the home screen's bubbles do)
+        let env = &stage.env.get_or_insert_with(|| Env { tex: env_tex(&Image::default()), key: Image::default() }).tex;
         let mut target = Target { px: buf.make_mut_bytes(), w, h, kx: w as f32 / SCREEN_W, ky: h as f32 / SCREEN_H, d };
         // where the folder bubble sits (the minis start inside it, as it draws them)
         let (bx, by) = (f.from_x * SCREEN_W - SCREEN_W / 2.0, SCREEN_H / 2.0 - f.from_y * SCREEN_H);
@@ -850,7 +960,7 @@ pub fn render_folder(f: &FolderFrame, bubbles: &slint::ModelRc<SimBubble>) -> Im
                     let size = (FACE * TEX_K) as usize;
                     faces.minis[j] = (img.clone(), tex_from_image(&img, size, TEX_PAD));
                 }
-                if let Some(inv) = draw_lens(&mut target, &faces.minis[j].1, FACE * TEX_K, TEX_PAD as f32, &m, FACE / 2.0, 1.0, [1.0; 3]) {
+                if let Some(inv) = draw_lens(&mut target, &faces.minis[j].1, env, FACE * TEX_K, TEX_PAD as f32, &m, FACE / 2.0, 1.0, [1.0; 3], false) {
                     stage.folder_drawn.push(Drawn { bubble: i, inv, centre: centre_of(&m, &target) });
                 }
                 if fe > 0.0 {
@@ -1023,7 +1133,7 @@ pub fn render_strip(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &
     for (i, img) in layers.iter().enumerate().take(3) {
         blit(&mut home, img, i == 1);
     }
-    let icons = draw_home(&HomeFrame { home_x: 0.0, ..f.clone() }, &bubbles, fonts, tw, th);
+    let icons = draw_home(&HomeFrame { home_x: 0.0, ..f.clone() }, &bubbles, fonts, &layers.get(1).cloned().unwrap_or_default(), tw, th);
     for (p, s) in home.px.iter_mut().zip(icons.as_slice()) {
         premul_over(p, [s.r as f32, s.g as f32, s.b as f32, s.a as f32]);
     }
@@ -1060,7 +1170,7 @@ pub fn render_strip(f: &HomeFrame, bubbles: &slint::ModelRc<SimBubble>, fonts: &
 
 /// Gives a window's simulators their home icons.
 pub fn install(c: &crate::Creator) {
-    c.on_sim_home_icons(|f, bubbles, fonts| render(&f, &bubbles, &fonts));
+    c.on_sim_home_icons(|f, bubbles, fonts, picture| render(&f, &bubbles, &fonts, &picture));
     c.on_sim_folder_icons(|f, bubbles| render_folder(&f, &bubbles));
     c.on_sim_app_strip(|f, bubbles, fonts, layers| render_strip(&f, &bubbles, &fonts, &layers));
     c.on_sim_bubble_hit(hit);
@@ -1142,6 +1252,15 @@ mod tests {
         }
         let bubbles = ModelRc::new(VecModel::from(bubbles));
         let fonts = ModelRc::new(VecModel::from(vec![slint::Color::from_rgb_u8(255, 255, 255); 2]));
+        // (VTA_H3D_PIC=<png>: a page picture for the bubbles to reflect)
+        let picture = std::env::var("VTA_H3D_PIC")
+            .ok()
+            .and_then(|p| image::open(p).ok())
+            .map(|i| {
+                let i = i.to_rgba8();
+                Image::from_rgba8(SharedPixelBuffer::clone_from_slice(i.as_raw(), i.width(), i.height()))
+            })
+            .unwrap_or_default();
         let fx = |e: &str| Anim { id: 1, fx: vec![vta_core::plugin_settings::SCROLL_EFFECTS.iter().position(|x| *x == e).unwrap()], ..Anim::default() };
         let cases: Vec<(&str, HomeAnims, f32, (f32, f32), i32)> = vec![
             ("rest", HomeAnims::default(), 0.0, (0.0, 0.0), 0),
@@ -1182,7 +1301,7 @@ mod tests {
                     show: true,
                     plugin: true,
                 };
-                img = render(&f, &bubbles, &fonts);
+                img = render(&f, &bubbles, &fonts, &picture);
             }
             let buf = img.to_rgba8_premultiplied().unwrap();
             let mut rgba = image::RgbaImage::new(960, 544);

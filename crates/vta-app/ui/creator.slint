@@ -211,7 +211,8 @@ export global Creator {
     in property <color> sim-mu-status: white;
     // the home icons drawn as the Vita draws them (in 3D through its camera, moved by the
     // plugin's animations): one frame of them, and which one is at a point
-    pure callback sim-home-icons(HomeFrame, [SimBubble], [color]) -> image;
+    // (the last image: the page picture, which the bubbles reflect)
+    pure callback sim-home-icons(HomeFrame, [SimBubble], [color], image) -> image;
     // (sim, layer: 0 home screen, 1 open folder, x, y)
     pure callback sim-bubble-hit(int, int, float, float) -> BubbleHit;
     pure callback sim-folder-icons(FolderFrame, [SimBubble]) -> image;
@@ -1538,7 +1539,7 @@ export component VitaStage inherits Rectangle {
             depth-strength: root.depth-strength,
             show: root.show-icons,
             plugin: root.plugin-anims,
-        }, root.bubbles, root.font-colors);
+        }, root.bubbles, root.font-colors, root.show-picture && root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url(""));
     }
     // Effects in front of the icons.
     if root.fx-on: Image {
