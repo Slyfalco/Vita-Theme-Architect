@@ -660,7 +660,7 @@ fn refresh_inspector(app: &AppWindow) {
         ),
         None => (
             format!("Page {page}"),
-            "Pick a layer, or Add to put something on the page.".to_string(),
+            "Pick a layer, or Add to put something on the page. Click the page again to come back here.".to_string(),
         ),
     };
     s.set_inspector_title(title.into());
@@ -760,6 +760,8 @@ fn select_page(app: &AppWindow, i: i32) {
         st.wave_layer = 0;
     });
     let s = app.global::<Studio>();
+    // (picking a page shows its settings: the page's, the theme's and the system icons)
+    s.set_layer(-1);
     s.set_page(i);
     s.set_layer(first_effect(app, i.max(0) as usize));
     refresh_layers(app);
@@ -1284,7 +1286,9 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_select_layer(move |i| {
         if let Some(app) = a.upgrade() {
-            app.global::<Studio>().set_layer(i);
+            // (the selected layer clicked again goes back to the page's settings)
+            let s = app.global::<Studio>();
+            s.set_layer(if s.get_layer() == i { -1 } else { i });
             ST.with(|st| st.borrow_mut().wave_layer = 0);
             refresh_inspector(&app);
         }
