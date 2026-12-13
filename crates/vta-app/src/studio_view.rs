@@ -1232,8 +1232,12 @@ fn tick_frame(app: &AppWindow) {
         let key = (st.page, creator::plugin_gen(), st.vis_gen);
         if st.stage_key != key {
             let restart = st.stage_key.0 != key.0;
+            if st.stage_key.0 == usize::MAX {
+                // "Page comes into view"
+                st.stage.replay();
+            }
             let fx = creator::page_effects_preview(page_no(key.0), &st.hidden);
-            st.stage.set(fx, restart);
+            st.stage.set(key.0 as i32, fx, restart);
             st.stage_key = key;
         }
 

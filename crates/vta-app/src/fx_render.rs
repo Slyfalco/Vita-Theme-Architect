@@ -99,7 +99,8 @@ impl Tex {
 }
 
 enum Layer {
-    Particles { emitter: Emitter, sim: EmitterSim, tex: Option<Rc<Tex>> },
+    /// Particles, and the file of their picture (loaded in the background, as on the Vita).
+    Particles { emitter: Emitter, sim: EmitterSim, path: PathBuf },
     /// A drawn wave, and its sky and wave composited for the plugin frame it was last drawn at
     /// (the plugin draws 30 frames a second; the preview shows each until the next). `sky_from`:
     /// the sky it blends from (as last shown) and when that began, after a page switch handed
@@ -132,21 +133,62 @@ pub struct Frame {
     pub front: Image,
 }
 
+/// One page's running effects (the plugin's slots: its page effects and its wave-layer ones).
+struct Group {
+    page: i32,
+    layers: Vec<Layer>,
+    /// how far its page effects and its wave-layer effects have faded in (0..1)
+    page_fade: f32,
+    wave_fade: f32,
+    /// its wave-layer effects stay under the page coming in, going as that comes in (1 - f^2)
+    held: bool,
+    /// how long it has waited for its pictures before fading in (at most LOAD_WAIT)
+    wait: f32,
+    /// effects shown at full strength through the switch (a drawn wave handed over to it)
+    full: Vec<i32>,
+}
+
+impl Group {
+    fn new(page: i32, faded_in: bool) -> Group {
+        let f = if faded_in { 1.0 } else { 0.0 };
+        Group { page, layers: Vec::new(), page_fade: f, wave_fade: f, held: false, wait: 0.0, full: Vec::new() }
+    }
+
+    fn alpha(&self, l: &Layer) -> f32 {
+        if self.full.contains(&l.id()) {
+            1.0
+        } else if l.on_wave_layer() {
+            self.wave_fade
+        } else {
+            self.page_fade
+        }
+    }
+}
+
+/// A page coming in waits this long at most for its pictures (the plugin's 0.6 s).
+const LOAD_WAIT: f32 = 0.6;
+
+/// A picture loading in the background, or loaded (None: it couldn't be read).
+enum TexSlot {
+    Loading(std::sync::mpsc::Receiver<Option<Tex>>),
+    Done(Option<Rc<Tex>>),
+}
+
 /// The effects of the page shown, and while the Vita switches pages, those of the page it
-/// leaves, as the plugin runs them: the new page's effects fade in over the switch on top; the
-/// old page's wave-layer effects stay under them, going as they come in (1 - f^2), and its page
-/// effects fade out. A drawn wave on both pages (the same picture size and area) isn't faded:
-/// the old one becomes the new one by the plugin's morph, its sky blending into the new sky.
+/// leaves, as the plugin runs them (fx.c): the new page's effects fade in over the switch
+/// (once their pictures are loaded, waiting up to 0.6 s), on top; the old page's wave-layer
+/// effects stay under them, going as they come in (1 - f^2), and its page effects fade out. A
+/// drawn wave on both pages (the same picture size and area) isn't faded: the old one becomes
+/// the new one by the plugin's morph, its sky blending into the new sky. Back to the page that
+/// is leaving mid-switch, the switch turns round from where it has got to (and a drawn wave
+/// handed over is handed back).
 #[derive(Default)]
 pub struct FxStage {
-    layers: Vec<Layer>,
-    leaving: Vec<Layer>,
-    /// how far the page shown has faded in (1: in)
-    fade: f32,
-    /// effects shown at full strength through the switch (a drawn wave handed over)
-    full: Vec<i32>,
+    groups: Vec<Group>,
+    /// the page shown (an index into groups)
+    cur: usize,
     clock: f32,
-    textures: HashMap<PathBuf, Option<Rc<Tex>>>,
+    textures: HashMap<PathBuf, TexSlot>,
     /// The music this frame (the sim's BGM, measured as the plugin does), while it plays.
     bands: Option<crate::music::Bands>,
 }
@@ -164,57 +206,94 @@ fn sky_mix(a: &Sky, b: &Sky, u: f32) -> Sky {
 }
 
 impl FxStage {
-    /// Shows these effects (each with its picture's file). An effect already running keeps
-    /// its particles and just takes the new settings, so edits show live; `switch`: the Vita
-    /// moved to this page, so it comes in as on the console (see the struct).
-    pub fn set(&mut self, effects: Vec<StageFx>, switch: bool) {
-        let mut old: Vec<Layer> = std::mem::take(&mut self.layers);
-        let mut handed: Option<(WaveSim, Option<Sky>)> = None;
-        if switch {
-            self.full.clear();
-            // the old page's drawn wave morphs into the new page's (the plugin's handover)
-            if let Some(StageFx::Wave { fx, .. }) = effects.iter().find(|f| matches!(f, StageFx::Wave { .. })) {
-                if let Some(i) = old.iter().position(|l| matches!(l, Layer::Wave { sim, .. } if same_area(&sim.fx().area, &fx.area))) {
-                    if let Layer::Wave { mut sim, sky, sky_from, .. } = old.remove(i) {
-                        let shown = sky.map(|(y, _)| match sky_from {
-                            Some((from, t0)) => sky_mix(&from, &y, (self.clock - t0) / crate::wave::SWITCH_SECS),
-                            None => y,
-                        });
-                        if sim.morph(fx, crate::wave::SWITCH_SECS) {
-                            handed = Some((sim, shown));
-                        }
+    /// Shows page `page`'s effects (each with its picture's file). An effect already running
+    /// keeps its particles and just takes the new settings, so edits show live; `switch`: the
+    /// Vita moved to this page, so it comes in as on the console (see the struct).
+    pub fn set(&mut self, page: i32, effects: Vec<StageFx>, switch: bool) {
+        for fx in &effects {
+            if let StageFx::Particles(_, path) = fx {
+                self.request(path);
+            }
+        }
+        if self.groups.is_empty() {
+            self.groups.push(Group::new(page, !switch));
+            self.cur = 0;
+        } else if switch && self.groups[self.cur].page != page {
+            if let Some(back) = self.groups.iter().position(|g| g.page == page) {
+                // back to the page that was leaving: it comes in again from where it is, the
+                // other goes (no longer held)
+                self.cur = back;
+                for g in &mut self.groups {
+                    g.held = false;
+                }
+            } else {
+                // a new page: it takes the place of the one faded out the most and goes on top;
+                // the one left stays under it
+                if self.groups.len() >= 2 {
+                    let low = (0..self.groups.len()).min_by(|&a, &b| self.groups[a].wave_fade.total_cmp(&self.groups[b].wave_fade)).unwrap_or(0);
+                    self.groups.remove(low);
+                }
+                for g in &mut self.groups {
+                    g.held = true;
+                }
+                self.groups.push(Group::new(page, false));
+                self.cur = self.groups.len() - 1;
+            }
+        } else {
+            self.groups[self.cur].page = page;
+        }
+        let cur = self.cur;
+        // the other page's drawn wave becomes this page's (the plugin's handover, both ways)
+        let mut handed: Option<(i32, WaveSim, Option<Sky>)> = None;
+        // (a new page has nothing yet; a page whose drawn wave was handed on lacks it)
+        let lacks = !self.groups[cur].layers.iter().any(|l| matches!(l, Layer::Wave { .. }));
+        if switch && lacks {
+            if let Some(StageFx::Wave { id, fx, .. }) = effects.iter().find(|f| matches!(f, StageFx::Wave { .. })) {
+                let clock = self.clock;
+                for k in (0..self.groups.len()).filter(|&k| k != cur) {
+                    let g = &mut self.groups[k];
+                    let Some(i) = g.layers.iter().position(|l| matches!(l, Layer::Wave { sim, .. } if same_area(&sim.fx().area, &fx.area))) else { continue };
+                    let Layer::Wave { id: old_id, sim, sky, sky_from, cache } = g.layers.remove(i) else { continue };
+                    let shown = sky.map(|(y, _)| match sky_from {
+                        Some((from, t0)) => sky_mix(&from, &y, (clock - t0) / crate::wave::SWITCH_SECS),
+                        None => y,
+                    });
+                    let mut sim = sim;
+                    if sim.morph(fx, crate::wave::SWITCH_SECS) {
+                        g.full.retain(|f| *f != old_id);
+                        handed = Some((*id, sim, shown));
+                    } else {
+                        // (another picture size: it stays and they blend as usual)
+                        g.layers.insert(i, Layer::Wave { id: old_id, sim, sky, sky_from, cache });
                     }
+                    break;
                 }
             }
-            // (a switch during a switch: the page that was leaving is gone)
-            self.leaving = old;
-            old = Vec::new();
-            self.fade = 0.0;
         }
+        let clock = self.clock;
+        let g = &mut self.groups[cur];
+        let mut old: Vec<Layer> = std::mem::take(&mut g.layers);
         for fx in effects {
             let keep = old.iter().position(|l| l.id() == fx.id());
             let kept = keep.map(|i| old.swap_remove(i));
             let layer = match (fx, kept) {
                 (StageFx::Particles(e, path), kept) => {
-                    let tex = self
-                        .textures
-                        .entry(path.clone())
-                        .or_insert_with(|| Tex::load(&path).map(Rc::new))
-                        .clone();
                     let sim = match kept {
                         Some(Layer::Particles { sim, .. }) => sim,
                         _ => EmitterSim::new(&e),
                     };
-                    Layer::Particles { emitter: e, sim, tex }
+                    Layer::Particles { emitter: e, sim, path }
                 }
                 (StageFx::Wave { id, fx, sky }, Some(Layer::Wave { mut sim, sky_from, .. })) => {
                     sim.set(&fx);
                     Layer::Wave { id, sim, sky, sky_from, cache: None }
                 }
                 (StageFx::Wave { id, fx, sky }, _) => match handed.take() {
-                    Some((sim, shown)) => {
-                        self.full.push(id);
-                        let sky_from = shown.map(|y| (y, self.clock));
+                    Some((_, sim, shown)) => {
+                        if !g.full.contains(&id) {
+                            g.full.push(id);
+                        }
+                        let sky_from = shown.map(|y| (y, clock));
                         Layer::Wave { id, sim, sky, sky_from, cache: None }
                     }
                     None => match WaveSim::new(&fx) {
@@ -223,68 +302,173 @@ impl FxStage {
                     },
                 },
             };
-            self.layers.push(layer);
+            g.layers.push(layer);
         }
+    }
+
+    /// The page shown starts again as if it had just come into view (its effects fade in anew).
+    pub fn replay(&mut self) {
+        self.groups.clear();
+        self.cur = 0;
+    }
+
+    /// Starts loading a picture in the background (once).
+    fn request(&mut self, path: &Path) {
+        if self.textures.contains_key(path) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(Tex::load(&p));
+        });
+        self.textures.insert(path.to_path_buf(), TexSlot::Loading(rx));
+    }
+
+    /// Takes in pictures that have finished loading.
+    fn poll_textures(&mut self) {
+        for slot in self.textures.values_mut() {
+            if let TexSlot::Loading(rx) = slot {
+                match rx.try_recv() {
+                    Ok(t) => *slot = TexSlot::Done(t.map(Rc::new)),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => *slot = TexSlot::Done(None),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        }
+    }
+
+    fn loaded(&self, path: &Path) -> bool {
+        !matches!(self.textures.get(path), Some(TexSlot::Loading(_)))
     }
 
     /// Straight to the page shown, no transition (the preview was away or locked).
     pub fn settle(&mut self) {
-        self.fade = 1.0;
-        self.leaving.clear();
-        self.full.clear();
+        if self.groups.is_empty() {
+            return;
+        }
+        let mut g = self.groups.swap_remove(self.cur);
+        g.page_fade = 1.0;
+        g.wave_fade = 1.0;
+        g.held = false;
+        g.full.clear();
+        self.groups = vec![g];
+        self.cur = 0;
     }
 
     /// Forgets loaded pictures (one was replaced on disk).
     pub fn forget_pictures(&mut self) {
         self.textures.clear();
+        let paths: Vec<PathBuf> = self
+            .groups
+            .iter()
+            .flat_map(|g| g.layers.iter())
+            .filter_map(|l| match l {
+                Layer::Particles { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        for p in paths {
+            self.request(&p);
+        }
     }
 
-    /// Nothing to show (the page has no effects and none are leaving).
+    /// Nothing to show (no page has effects).
     pub fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.leaving.is_empty()
+        self.groups.iter().all(|g| g.layers.is_empty())
     }
 
     /// The page shown replaces the stock wave (a drawn wave, or hideWave): the plugin switches
     /// the Vita to the black wave and then turns it off.
     pub fn hides_wave(&self) -> bool {
-        self.layers.iter().any(|l| match l {
-            Layer::Particles { emitter, .. } => emitter.hide_wave,
-            Layer::Wave { .. } => true,
+        self.groups.get(self.cur).is_some_and(|g| {
+            g.layers.iter().any(|l| match l {
+                Layer::Particles { emitter, .. } => emitter.hide_wave,
+                Layer::Wave { .. } => true,
+            })
         })
     }
 
     pub fn step(&mut self, dt: f32) {
+        self.poll_textures();
         let b = crate::music::bands();
         self.bands = b.playing.then_some(b);
-        let m = |band: usize| self.bands.map(|b| b.band(band)).unwrap_or(0.0);
-        let fading_in = self.fade < 1.0;
         self.clock += dt;
-        self.fade = (self.fade + dt / crate::wave::SWITCH_SECS).min(1.0);
-        let full = &self.full;
-        for (l, new) in self.layers.iter_mut().map(|l| (l, true)).chain(self.leaving.iter_mut().map(|l| (l, false))) {
-            match l {
-                Layer::Particles { emitter, sim, .. } => {
-                    // (start="afterFade": held still while its page fades in)
-                    if new && fading_in && emitter.start_after_fade && !full.contains(&emitter.id) {
-                        continue;
-                    }
-                    let boost = emitter.music_rate.map(|(b, k)| 1.0 + k * m(b)).unwrap_or(1.0);
-                    sim.step_with(emitter, dt, boost)
+        let d = dt / crate::wave::SWITCH_SECS;
+        let cur = self.cur;
+        // (the page coming in first: one held under it goes as it comes in)
+        let mut order: Vec<usize> = (0..self.groups.len()).collect();
+        order.sort_by_key(|&k| k != cur);
+        for k in order {
+            let cur_wave = self.groups[cur].wave_fade;
+            let target = if k == cur { 1.0 } else { 0.0 };
+            // coming in: wait (up to 0.6 s) until its pictures are loaded
+            let g = &self.groups[k];
+            if k == cur && g.wave_fade <= 0.0 && g.page_fade <= 0.0 && g.wait < LOAD_WAIT {
+                let ready = g.layers.iter().all(|l| match l {
+                    Layer::Particles { path, .. } => self.loaded(path),
+                    Layer::Wave { .. } => true,
+                });
+                if !ready {
+                    self.groups[k].wait += dt;
+                    continue;
                 }
-                Layer::Wave { sim, sky_from, cache, .. } => {
-                    sim.step(dt);
-                    if let Some((_, t0)) = sky_from {
-                        // (new sky colours every frame while it blends)
-                        *cache = None;
-                        if self.clock - *t0 >= crate::wave::SWITCH_SECS {
-                            *sky_from = None;
+            }
+            let g = &mut self.groups[k];
+            if target > 0.0 && g.page_fade <= 0.0 && g.wave_fade <= 0.0 {
+                // coming back from fully faded out: it starts again, like a newly shown page
+                for l in &mut g.layers {
+                    if let Layer::Particles { emitter, sim, .. } = l {
+                        *sim = EmitterSim::new(emitter);
+                    }
+                }
+            }
+            let mv = |f: f32| if f < target { (f + d).min(target) } else { (f - d).max(target) };
+            let fading = (target > g.page_fade, target > g.wave_fade);
+            g.page_fade = mv(g.page_fade);
+            g.wave_fade = if g.held && k != cur { 1.0 - cur_wave * cur_wave } else { mv(g.wave_fade) };
+            if g.wave_fade > 0.0 || g.page_fade > 0.0 {
+                g.wait = 0.0;
+            }
+            let bands = self.bands;
+            let m = |band: usize| bands.map(|b| b.band(band)).unwrap_or(0.0);
+            let full = &g.full;
+            for l in &mut g.layers {
+                let fading_in = if l.on_wave_layer() { fading.1 } else { fading.0 };
+                match l {
+                    Layer::Particles { emitter, sim, .. } => {
+                        // (start="afterFade": held still while its page fades in)
+                        if fading_in && emitter.start_after_fade && !full.contains(&emitter.id) {
+                            continue;
+                        }
+                        let boost = emitter.music_rate.map(|(b, k)| 1.0 + k * m(b)).unwrap_or(1.0);
+                        sim.step_with(emitter, dt, boost)
+                    }
+                    Layer::Wave { sim, sky_from, cache, .. } => {
+                        sim.step(dt);
+                        if let Some((_, t0)) = sky_from {
+                            // (new sky colours every frame while it blends)
+                            *cache = None;
+                            if self.clock - *t0 >= crate::wave::SWITCH_SECS {
+                                *sky_from = None;
+                            }
                         }
                     }
                 }
             }
         }
-        if self.fade >= 1.0 {
-            self.leaving.clear();
+        // a page that has gone (faded right out, not shown) is dropped
+        let mut k = 0;
+        while k < self.groups.len() {
+            let g = &self.groups[k];
+            if k != self.cur && g.page_fade <= 0.0 && g.wave_fade <= 0.0 {
+                self.groups.remove(k);
+                if self.cur > k {
+                    self.cur -= 1;
+                }
+            } else {
+                k += 1;
+            }
         }
     }
 
@@ -293,71 +477,66 @@ impl FxStage {
         let mut bufs: [Option<SharedPixelBuffer<Px>>; 3] = [None, None, None];
         let bands = self.bands;
         let m = |band: usize| bands.map(|b| b.band(band)).unwrap_or(0.0);
-        let (fade, clock) = (self.fade, self.clock);
-        let full = &self.full;
-        // the page leaving under the page coming in
-        let leaving = self.leaving.iter_mut().map(|l| {
-            let a = if l.on_wave_layer() { 1.0 - fade * fade } else { 1.0 - fade };
-            (l, a)
-        });
-        let shown = self.layers.iter_mut().map(|l| {
-            let a = if full.contains(&l.id()) { 1.0 } else { fade };
-            (l, a)
-        });
-        for (l, alpha) in leaving.chain(shown) {
-            if alpha <= 0.0 {
-                continue;
-            }
-            match l {
-                Layer::Particles { emitter, sim, tex } => {
-                    let Some(tex) = tex else { continue };
-                    let k = match (emitter.attach, emitter.front) {
-                        (Attach::BehindImage, _) => 0,
-                        (_, false) => 1,
-                        (_, true) => 2,
-                    };
-                    let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
-                    // pulse="band size alpha": size x (1 + size x value), alpha x (1 - alpha + alpha x value)
-                    let (ps, pa) = match emitter.pulse {
-                        Some((b, size, alpha)) => (1.0 + size * m(b), (1.0 - alpha + alpha * m(b)).max(0.0)),
-                        None => (1.0, 1.0),
-                    };
-                    for s in sim.sprites(emitter, alpha) {
-                        draw_sprite(buf, tex, s.x, s.y, s.size * ps, s.rot, emitter.color, s.alpha * pa);
-                    }
+        let clock = self.clock;
+        let textures = &self.textures;
+        // bottom to top, as the pages were put on
+        for g in &mut self.groups {
+            let alphas: Vec<f32> = g.layers.iter().map(|l| g.alpha(l)).collect();
+            for (l, alpha) in g.layers.iter_mut().zip(alphas) {
+                if alpha <= 0.0 {
+                    continue;
                 }
-                // the wave layer, behind the page picture, where the stock wave is (never
-                // together with the stock wave: shown as the gate lets it)
-                Layer::Wave { sim, sky, sky_from, cache, .. } => {
-                    let a = alpha * gate;
-                    if a <= 0.0 {
-                        continue;
-                    }
-                    let frame = sim.frame();
-                    if cache.as_ref().map(|c| c.0) != Some(frame) {
-                        match bands {
-                            Some(b) => waverender::set_music_bands(b.level, b.bass, b.mid, b.treble, b.beat, &b.bars),
-                            None => waverender::set_music(None),
+                match l {
+                    Layer::Particles { emitter, sim, path } => {
+                        let Some(TexSlot::Done(Some(tex))) = textures.get(path.as_path()) else { continue };
+                        let k = match (emitter.attach, emitter.front) {
+                            (Attach::BehindImage, _) => 0,
+                            (_, false) => 1,
+                            (_, true) => 2,
+                        };
+                        let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
+                        // pulse="band size alpha": size x (1 + size x value), alpha x (1 - alpha + alpha x value)
+                        let (ps, pa) = match emitter.pulse {
+                            Some((b, size, alpha)) => (1.0 + size * m(b), (1.0 - alpha + alpha * m(b)).max(0.0)),
+                            None => (1.0, 1.0),
+                        };
+                        for s in sim.sprites(emitter, alpha) {
+                            draw_sprite(buf, tex, s.x, s.y, s.size * ps, s.rot, emitter.color, s.alpha * pa);
                         }
-                        let mut px = vec![Px::default(); (W * H) as usize];
-                        if let Some((y, area)) = sky {
-                            let y = match sky_from {
-                                Some((from, t0)) => sky_mix(from, y, (clock - *t0) / crate::wave::SWITCH_SECS),
-                                None => *y,
-                            };
-                            draw_sky(&mut px, &y, *area);
-                        }
-                        let area = sim.fx().area;
-                        let (w, h, raw) = sim.draw();
-                        draw_picture(&mut px, &raw, w as usize, h as usize, area);
-                        *cache = Some((frame, px));
                     }
-                    let src = &cache.as_ref().unwrap().1;
-                    let k = (a.clamp(0.0, 1.0) * 256.0) as u32;
-                    let b = bufs[0].get_or_insert_with(|| SharedPixelBuffer::new(W, H));
-                    for (d, s) in b.make_mut_slice().iter_mut().zip(src) {
-                        let p = [s.r as u32, s.g as u32, s.b as u32, s.a as u32];
-                        over(d, if k >= 256 { p } else { p.map(|v| (v * k) >> 8) });
+                    // the wave layer, behind the page picture, where the stock wave is (never
+                    // together with the stock wave: shown as the gate lets it)
+                    Layer::Wave { sim, sky, sky_from, cache, .. } => {
+                        let a = alpha * gate;
+                        if a <= 0.0 {
+                            continue;
+                        }
+                        let frame = sim.frame();
+                        if cache.as_ref().map(|c| c.0) != Some(frame) {
+                            match bands {
+                                Some(b) => waverender::set_music_bands(b.level, b.bass, b.mid, b.treble, b.beat, &b.bars),
+                                None => waverender::set_music(None),
+                            }
+                            let mut px = vec![Px::default(); (W * H) as usize];
+                            if let Some((y, area)) = sky {
+                                let y = match sky_from {
+                                    Some((from, t0)) => sky_mix(from, y, (clock - *t0) / crate::wave::SWITCH_SECS),
+                                    None => *y,
+                                };
+                                draw_sky(&mut px, &y, *area);
+                            }
+                            let area = sim.fx().area;
+                            let (w, h, raw) = sim.draw();
+                            draw_picture(&mut px, &raw, w as usize, h as usize, area);
+                            *cache = Some((frame, px));
+                        }
+                        let src = &cache.as_ref().unwrap().1;
+                        let k = (a.clamp(0.0, 1.0) * 256.0) as u32;
+                        let b = bufs[0].get_or_insert_with(|| SharedPixelBuffer::new(W, H));
+                        for (d, s) in b.make_mut_slice().iter_mut().zip(src) {
+                            let p = [s.r as u32, s.g as u32, s.b as u32, s.a as u32];
+                            over(d, if k >= 256 { p } else { p.map(|v| (v * k) >> 8) });
+                        }
                     }
                 }
             }
@@ -449,25 +628,47 @@ mod switch_tests {
     #[test]
     fn a_drawn_wave_on_both_pages_morphs_instead_of_fading() {
         let mut st = FxStage::default();
-        st.set(vec![wave(0, 1)], false);
-        st.settle();
-        // presets 0 and 1 share their area: handed over, shown at full, nothing leaving
-        st.set(vec![wave(1, 2)], true);
-        assert!(st.leaving.is_empty());
-        assert_eq!(st.full, vec![2]);
+        st.set(1, vec![wave(0, 1)], false);
+        // presets 0 and 1 share their area: handed over, shown at full, nothing left on page 1
+        st.set(2, vec![wave(1, 2)], true);
+        assert_eq!(st.groups.len(), 2);
+        assert!(st.groups[0].layers.is_empty());
+        assert_eq!(st.groups[1].full, vec![2]);
         st.step(0.5);
         let _ = st.render(1.0);
+        // back to page 1 half-way: handed back
+        st.set(1, vec![wave(0, 1)], true);
+        assert_eq!(st.cur, 0);
+        assert_eq!(st.groups[0].full, vec![1]);
+        assert!(st.groups[1].layers.is_empty());
     }
 
     #[test]
     fn otherwise_the_new_page_fades_in_over_the_old() {
         let mut st = FxStage::default();
-        st.set(vec![wave(0, 1)], false);
-        st.settle();
-        st.set(vec![], true);
-        assert_eq!(st.leaving.len(), 1);
+        st.set(1, vec![wave(0, 1)], false);
+        st.set(2, vec![], true);
         assert!(!st.hides_wave());
-        st.step(crate::wave::SWITCH_SECS + 0.01);
+        st.step(0.55);
+        // the old page's wave layer under the new one: 1 - f^2
+        let f = st.groups[1].wave_fade;
+        assert!((st.groups[0].wave_fade - (1.0 - f * f)).abs() < 1e-5);
+        st.step(crate::wave::SWITCH_SECS);
         assert!(st.is_empty());
+        assert_eq!(st.groups.len(), 1);
+    }
+
+    #[test]
+    fn back_mid_switch_turns_round_from_where_it_is() {
+        let mut st = FxStage::default();
+        st.set(1, vec![wave(0, 1)], false);
+        st.set(2, vec![wave(4, 2)], true);
+        st.step(0.44);
+        let (old, new) = (st.groups[0].wave_fade, st.groups[1].wave_fade);
+        st.set(1, vec![wave(0, 1)], true);
+        st.step(0.11);
+        // page 1 comes up from where it was held, page 2 goes down from where it got to
+        assert!(st.groups[0].wave_fade > old && st.groups[1].wave_fade < new, "{:?}", (old, new, st.groups[0].wave_fade, st.groups[1].wave_fade));
+        assert!(!st.groups[0].held && !st.groups[1].held);
     }
 }

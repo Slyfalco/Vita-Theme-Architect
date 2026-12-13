@@ -980,7 +980,7 @@ fn sim_wave_frame(c: &Creator, dt: f32, target: WaveValues, secs: f32) -> Image 
         let (stage, at_page, at_gen) = &mut *s;
         if *at_page != page || *at_gen != gen {
             let fx = if gen == u64::MAX { Vec::new() } else { page_effects_preview(page as u32 + 1, &BTreeSet::new()) };
-            stage.set(fx, *at_page != page && !fresh);
+            stage.set(page, fx, *at_page != page && !fresh);
             *at_page = page;
             *at_gen = gen;
         }
