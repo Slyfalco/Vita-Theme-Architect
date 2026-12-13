@@ -1,7 +1,7 @@
 //! Reading and changing the theme's vtatheme plugin settings other than effects: per page
 //! (`m_hideImage`, `m_scrollAnimation`, `m_customWave` in a `BackgroundParam`) and theme-wide
 //! (`m_vtaExtensions`: `m_customWaves`, `m_customAnimations` with `MotionDepth` / `IconLayout` /
-//! `AppPageAnimation`, `m_systemIcons`). Written the way the plugin reads them.
+//! `AppPageAnimation`, `MusicUI`, `m_systemIcons`). Written the way the plugin reads them.
 
 use crate::custom_waves;
 use crate::theme::{PluginData, XmlNode, PLUGIN_HOME_TAG};
@@ -312,6 +312,37 @@ pub fn set_setting(p: &mut PluginData, elem: &str, key: &str, value: Option<&str
     tidy(p);
 }
 
+// ------------------------------------------------------------------ music UI
+
+/// The music bands the plugin follows (`bar0`..`bar15` work too).
+pub const MUSIC_BANDS: [&str; 5] = ["level", "bass", "mid", "treble", "beat"];
+
+/// `<MusicUI iconPulse="band amount" iconTint="band amount r g b" statusTint="band amount r g b"/>`:
+/// one of its attributes as (band, numbers).
+pub fn music_ui(p: &PluginData, key: &str) -> Option<(String, Vec<f32>)> {
+    let v = attr_of(child(ext_kids(p), "MusicUI")?, key)?;
+    let mut words = v.split_whitespace();
+    let band = words.next()?.to_string();
+    Some((band, words.filter_map(|w| w.parse().ok()).collect()))
+}
+
+/// Sets (or removes) one; `MusicUI` left empty is removed.
+pub fn set_music_ui(p: &mut PluginData, key: &str, value: Option<(&str, &[f32])>) {
+    let text = value.map(|(band, nums)| {
+        let mut s = band.to_string();
+        for n in nums {
+            s.push(' ');
+            s.push_str(&num_text(*n));
+        }
+        s
+    });
+    if text.is_none() && child(ext_kids(p), "MusicUI").is_none() {
+        return;
+    }
+    set_attr(child_mut(ext_kids_mut(p), "MusicUI"), key, text.as_deref());
+    tidy(p);
+}
+
 // ------------------------------------------------------------------ system icons
 
 /// The stock system apps the plugin can give the theme's own icon: (tag, name).
@@ -404,5 +435,14 @@ mod tests {
         assert_eq!(used_files(&p), vec!["sys_store.png".to_string()]);
         set_system_icon(&mut p, "m_store", None);
         assert_eq!(system_icon(&p, "m_store"), None);
+    }
+
+    #[test]
+    fn music_ui_comes_and_goes() {
+        let mut p = PluginData::default();
+        set_music_ui(&mut p, "iconTint", Some(("bass", &[0.5, 1.0, 0.25, 0.0])));
+        assert_eq!(music_ui(&p, "iconTint"), Some(("bass".to_string(), vec![0.5, 1.0, 0.25, 0.0])));
+        set_music_ui(&mut p, "iconTint", None);
+        assert!(p.extensions.as_ref().is_none_or(|e| matches!(e, XmlNode::Element { children, .. } if children.is_empty())));
     }
 }

@@ -22,6 +22,23 @@ const DEPTH: [&str; 4] = ["Off", "Float", "Turn", "Both"];
 const DEPTH_KEYS: [&str; 4] = ["off", "float", "turn", "both"];
 const LAYOUTS: [&str; 4] = ["Grid (stock)", "Book", "Sphere", "Inside a sphere"];
 const LAYOUT_KEYS: [&str; 4] = ["grid", "book", "sphere", "sphereInside"];
+const BAND_NAMES: [&str; 6] = ["Off", "Whole music", "Bass", "Mids", "Treble", "Beat"];
+/// (attribute, label, amount range, has a colour): the plugin's `MusicUI` settings.
+const MUSIC_UI: [(&str, &str, (f32, f32, f32), bool); 3] = [
+    ("iconPulse", "Icons pulse", (-0.3, 0.3, 0.01), false),
+    ("iconTint", "Icons tint", (0.0, 1.0, 0.01), true),
+    ("statusTint", "Status bar tint", (0.0, 1.0, 0.01), true),
+];
+
+/// A `MusicUI` setting as (band, amount, r, g, b) with the plugin's defaults filled in.
+fn music_value(p: &PluginData, key: &str) -> Option<(String, [f32; 4])> {
+    let (band, nums) = ps::music_ui(p, key)?;
+    let mut v = [0.0, 1.0, 1.0, 1.0];
+    for (d, n) in v.iter_mut().zip(nums) {
+        *d = n;
+    }
+    Some((band, v))
+}
 
 /// (label, slider range, step, unit) of each studio wave value (`WAVE_FIELDS` order).
 const WAVE_LABELS: [(&str, f32, f32, f32, &str); 19] = [
@@ -48,6 +65,7 @@ const WAVE_LABELS: [(&str, f32, f32, f32, &str); 19] = [
 
 const PAGE: &str = "THIS PAGE WITH THE PLUGIN";
 const THEME: &str = "THE WHOLE THEME";
+const MUSIC: &str = "HOME SCREEN FOLLOWS THE MUSIC";
 const ICONS: &str = "SYSTEM ICONS (STOCK APPS A THEME CAN'T CHANGE)";
 const PICK: &str = "WAVE ON THIS PAGE";
 const COLOURS: &str = "COLOURS";
@@ -131,6 +149,20 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
         r.choice("th.layout_strength", "Layout strength", THEME, &STRENGTHS, st);
         let fl = ps::setting(p, "IconLayout", "folders").map(|s| pos(&LAYOUT_KEYS, &s.as_str())).unwrap_or(0);
         r.choice("th.folders", "Folder layout", THEME, &LAYOUTS, fl);
+
+        for (key, label, range, color) in MUSIC_UI {
+            let cur = music_value(p, key);
+            let at = cur.as_ref().map(|(b, _)| ps::MUSIC_BANDS.iter().position(|n| n == b).map(|i| i + 1).unwrap_or(1)).unwrap_or(0);
+            r.choice(&format!("mu.{key}.band"), label, MUSIC, &BAND_NAMES, at);
+            let Some((_, v)) = cur else { continue };
+            r.push(format!("mu.{key}.0"), &format!("{label}: how much"), MUSIC, 0, v[0], range, "", &[], Color::default());
+            if color {
+                r.push(format!("mu.{key}.c"), &format!("{label}: colour"), MUSIC, 3, 0.0, (0.0, 1.0, 1.0), "", &[], swatch_of(&v[1..]));
+                for (k, c) in ["red", "green", "blue"].iter().enumerate() {
+                    r.push(format!("mu.{key}.{}", k + 1), &format!("{label} {c}"), MUSIC, 0, v[k + 1], (0.0, 1.0, 0.01), "", &[], Color::default());
+                }
+            }
+        }
 
         for (tag, name) in SYSTEM_ICONS {
             match ps::system_icon(p, tag) {
@@ -264,7 +296,24 @@ pub fn set(app: &AppWindow, page: u32, stock: i32, key: &str, v: f32) -> bool {
             }
         }),
         _ => {
-            if let Some(tag) = key.strip_prefix("sysoff.") {
+            if let Some(rest) = key.strip_prefix("mu.") {
+                let Some((attr, part)) = rest.split_once('.') else { return true };
+                let Some(&(_, _, range, color)) = MUSIC_UI.iter().find(|m| m.0 == attr) else { return true };
+                edit(&|p| {
+                    let cur = music_value(p, attr);
+                    if part == "band" {
+                        let band = i.checked_sub(1).map(|k| ps::MUSIC_BANDS[k.min(ps::MUSIC_BANDS.len() - 1)]);
+                        let nums = cur.as_ref().map(|c| c.1).unwrap_or([if color { 0.5 } else { 0.1 }, 1.0, 1.0, 1.0]);
+                        let n = if color { 4 } else { 1 };
+                        ps::set_music_ui(p, attr, band.map(|b| (b, &nums[..n])));
+                    } else if let (Some((band, mut nums)), Ok(k)) = (cur, part.parse::<usize>()) {
+                        let (lo, hi) = if k == 0 { (range.0, range.1) } else { (0.0, 1.0) };
+                        nums[k.min(3)] = v.clamp(lo, hi);
+                        let n = if color { 4 } else { 1 };
+                        ps::set_music_ui(p, attr, Some((&band, &nums[..n])));
+                    }
+                });
+            } else if let Some(tag) = key.strip_prefix("sysoff.") {
                 edit(&|p| ps::set_system_icon(p, tag, None));
             } else if let Some(tag) = key.strip_prefix("sys.") {
                 system_icon_file(app, tag);
