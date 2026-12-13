@@ -37,7 +37,7 @@ An empty slot keeps the console's own icon and adds nothing to the theme.
 
 ## The simulator
 
-The PS Vita Simulator shows the theme as the Vita draws it. Tap the bubbles, the folder or the top-right circle; on the lock screen, peel the top-right corner to unlock. Home Screen and Lock Screen switch between the two. The buttons above it send a sample notification and mute or unmute the theme's music and sounds. A theme without music plays built-in music (or your own, set in Settings). With the plugin look, whatever the theme sets to follow the music moves with it. Moving the mouse over the simulator tilts the Vita: top is lying flat, bottom upright, the sides rolled.
+The PS Vita Simulator shows the theme as the Vita draws it. Tap the bubbles, the folder or the top-right circle; on the lock screen, peel the top-right corner to unlock. Home Screen and Lock Screen switch between the two. The buttons above it send a sample notification and mute or unmute the theme's music and sounds. A theme without music plays built-in music (or your own, set in Settings). With the plugin look, whatever the theme sets to follow the music moves with it. Moving the mouse over the simulator tilts the Vita, for a theme whose icons follow the tilt (Tilt motion in the Plugin Studio).
 
 When the theme uses the vtatheme plugin, With vtatheme plugin and Without plugin (stock) show it both ways, so you can check it on a Vita without the plugin.
 

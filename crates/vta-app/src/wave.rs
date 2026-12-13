@@ -150,7 +150,8 @@ pub fn frame_values(sim: Sim, values: WaveValues, secs: f32) -> Image {
         let mut sims = s.borrow_mut();
         let st = sims.entry(sim).or_insert_with(|| State { wave: VitaWave::new(values), last: None });
         st.wave.set_values(with_music(sim, values));
-        st.wave.set_tilt(TILT.with(|t| t.borrow().get(&sim).copied()));
+        // (the wave itself never follows the tilt: SceShell gives Paf's motion sensor no data, so
+        // the Vita draws it at rest; only the plugin's Motion Depth reads the gyroscope)
         let dt = st.last.map(|l| (secs - l).clamp(0.0, 0.25)).unwrap_or(0.0);
         st.last = Some(secs);
         st.wave.advance(dt);
