@@ -362,6 +362,16 @@ fn dev_preselect(app: &App) {
         };
         app.window.global::<Shell>().invoke_navigate(page);
     }
+    // (VTA_DEV_CLOSE=<seconds>: the title bar's close button is pressed then, the same call)
+    if let Some(secs) = std::env::var("VTA_DEV_CLOSE").ok().and_then(|v| v.parse::<u64>().ok()) {
+        let w = app.window.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_secs(secs), move || {
+            if let Some(app) = w.upgrade() {
+                eprintln!("dev: close pressed");
+                app.global::<Shell>().invoke_close();
+            }
+        });
+    }
     // (VTA_DEV_DIRTY=1: the creator holds unsaved work, to try the close warning)
     if std::env::var("VTA_DEV_DIRTY").is_ok() {
         app.window.global::<Creator>().invoke_edited();
