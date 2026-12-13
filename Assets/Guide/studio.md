@@ -24,7 +24,7 @@ Each page has a stock wave, chosen on the creator's Home Pages tab. Vitas withou
 
 With the plugin a page can show one of these instead:
 
-- A custom wave: a stock wave with your own colours and motion, drawn by the Vita itself. Pick the wave layer, then New custom wave. Based on picks the stock wave it starts from. Only the values you change are saved; the rest follow the stock wave.
+- A custom wave: one of the Vita's waves with your own colours and motion, drawn by the Vita itself. Pick the wave layer, then New custom wave. Preset loads all the values of a stock wave to start from, replacing what you changed. The wave keeps every value itself, so it looks the same on every Vita. Show every value lists all the numbers the Vita's wave uses, section by section, to change anything.
 - A drawn wave: drawn by the plugin in the stock wave's place, from the Waves examples. While a page has one, its stock or custom wave isn't shown; remove the drawn wave to get it back.
 
 Speed sets how fast the water moves. The Vita's stock waves are slow on purpose; turn Speed up for water you can see moving.

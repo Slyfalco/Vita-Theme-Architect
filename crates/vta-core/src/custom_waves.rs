@@ -232,6 +232,77 @@ pub fn page_values(p: &PluginData, page: u32) -> Option<WaveValues> {
     page_wave(p, page).and_then(|id| find(p, id)).map(values)
 }
 
+/// One value of a custom wave as the app edits it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Field {
+    /// The section element's name (`Fog` for both fog blocks; see `second_fog`).
+    pub section: &'static str,
+    /// The second fog block (`<Fog index="1">`).
+    pub second_fog: bool,
+    pub name: &'static str,
+    /// Where it is in the value block (`WaveValues`), in bytes.
+    pub offset: usize,
+    /// How many numbers it has (1..=4).
+    pub count: usize,
+}
+
+/// Every value of a wave, section by section (both fog blocks). A field has as many numbers as
+/// fit before the next field (up to 4); a section's last field has one.
+pub fn fields() -> Vec<Field> {
+    let mut out = Vec::new();
+    for &(name, base) in SECTIONS {
+        let blocks: &[(usize, bool)] = if base == FOG { &[(FOG, false), (FOG_SECOND, true)] } else { &[(base, false)] };
+        for &(at, second_fog) in blocks {
+            let list: Vec<_> = FIELDS.iter().filter(|f| f.0 == base).collect();
+            for (i, f) in list.iter().enumerate() {
+                let count = list.get(i + 1).map(|n| ((n.2 - f.2) / 4).min(4)).unwrap_or(1);
+                out.push(Field { section: name, second_fog, name: f.1, offset: at + f.2, count });
+            }
+        }
+    }
+    out
+}
+
+/// A number as the shortest text that reads back as the same value.
+fn num_text(v: f32) -> String {
+    if v == 0.0 {
+        "0".into()
+    } else {
+        format!("{v}")
+    }
+}
+
+/// Writes every value of `v` into a CustomWave element (each section in full), so the wave no
+/// longer depends on the stock wave it was started from. Its attributes and `Music` children stay.
+pub fn write(node: &mut XmlNode, v: &WaveValues) {
+    let XmlNode::Element { children, .. } = node else { return };
+    children.retain(|c| !matches!(c, XmlNode::Element { name, .. } if SECTIONS.iter().any(|(n, _)| n == name)));
+    let mut sections: Vec<XmlNode> = Vec::new();
+    for f in fields() {
+        let starts = match sections.last() {
+            Some(XmlNode::Element { name, attrs, .. }) => *name != f.section || attrs.is_empty() == f.second_fog,
+            _ => true,
+        };
+        if starts {
+            let attrs = if f.second_fog { vec![("index".to_string(), "1".to_string())] } else { Vec::new() };
+            sections.push(XmlNode::Element { name: f.section.into(), attrs, text: String::new(), children: Vec::new() });
+        }
+        let nums: Vec<String> = (0..f.count).map(|k| num_text(v.0[f.offset / 4 + k])).collect();
+        let el = if f.count == 1 {
+            XmlNode::Element { name: f.name.into(), attrs: Vec::new(), text: nums[0].clone(), children: Vec::new() }
+        } else {
+            XmlNode::Element { name: f.name.into(), attrs: vec![("values".into(), nums.join(" "))], text: String::new(), children: Vec::new() }
+        };
+        if let Some(XmlNode::Element { children, .. }) = sections.last_mut() {
+            children.push(el);
+        }
+    }
+    // (sections first, then the Music elements, as the plugin's own example has them)
+    let rest = std::mem::take(children);
+    children.extend(sections);
+    children.extend(rest);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +338,21 @@ mod tests {
         assert_eq!((v.f(0x88), v.f(0x80)), (0.25, stock.f(0x80)));
         let changed = (0..168).filter(|&i| v.0[i] != stock.0[i]).count();
         assert!(changed <= 6, "{changed}");
+    }
+
+    #[test]
+    fn a_written_wave_reads_back_exactly() {
+        let mut v = WaveValues::stock(7);
+        v.0[0x34 / 4] = 0.123_456_7;
+        v.0[0x130 / 4] = -2.5;
+        let mut node = el("CustomWave", &[("id", "1"), ("basedOn", "stock:3")], "", vec![el("Music", &[("band", "bass")], "", vec![])]);
+        write(&mut node, &v);
+        let back = values(&node);
+        // (the plugin's header words before 0x10 aren't wave values)
+        assert_eq!(&back.0[4..], &v.0[4..]);
+        let XmlNode::Element { children, .. } = &node else { panic!() };
+        assert!(matches!(children.last(), Some(XmlNode::Element { name, .. }) if name == "Music"));
+        assert_eq!(fields().len(), FIELDS.len() + FIELDS.iter().filter(|f| f.0 == FOG).count());
     }
 
     #[test]

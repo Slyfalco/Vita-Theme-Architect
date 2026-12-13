@@ -134,15 +134,17 @@ pub fn set_page_wave(p: &mut PluginData, page: u32, id: Option<i32>) {
 
 // ------------------------------------------------------------------ custom waves
 
-/// A new CustomWave based on stock wave `stock` (no values changed yet); its id.
+/// A new CustomWave holding every value of stock wave `stock` (the preset it starts from); its id.
 pub fn new_custom_wave(p: &mut PluginData, stock: usize) -> i32 {
     let id = custom_waves::all(p).iter().map(|w| w.0).max().unwrap_or(0) + 1;
     let waves = child_mut(ext_kids_mut(p), "m_customWaves");
-    let node = element(
+    let stock = stock.min(30);
+    let mut node = element(
         "CustomWave",
-        vec![("id".into(), id.to_string()), ("name".into(), format!("Wave {id}")), ("basedOn".into(), format!("stock:{}", stock.min(30)))],
+        vec![("id".into(), id.to_string()), ("name".into(), format!("Wave {id}")), ("basedOn".into(), format!("stock:{stock}"))],
         "",
     );
+    custom_waves::write(&mut node, &WaveValues::stock(stock));
     kids_mut(waves).expect("an element").push(node);
     id
 }
@@ -152,11 +154,24 @@ fn custom_wave_mut(p: &mut PluginData, id: i32) -> Option<&mut XmlNode> {
     waves.iter_mut().find(|n| is(n, "CustomWave") && attr_of(n, "id").and_then(|v| v.trim().parse().ok()) == Some(id))
 }
 
-/// Starts the wave from another stock wave; the values changed so far stay changed.
-pub fn set_based_on(p: &mut PluginData, id: i32, stock: usize) {
+/// Loads a preset (stock wave `stock`) into the wave: every value is replaced by the preset's.
+/// `basedOn` names it too, but only as a fallback: the wave holds all its values itself.
+pub fn load_preset(p: &mut PluginData, id: i32, stock: usize) {
     if let Some(w) = custom_wave_mut(p, id) {
         set_attr(w, "basedOn", Some(&format!("stock:{}", stock.min(30))));
+        custom_waves::write(w, &WaveValues::stock(stock.min(30)));
     }
+}
+
+/// Sets one number of the wave's values (`word` = index into `WaveValues`); the wave is written
+/// in full, so it doesn't depend on the Vita's stock wave.
+pub fn set_wave_word(p: &mut PluginData, id: i32, word: usize, v: f32) {
+    let Some(node) = custom_wave_mut(p, id) else { return };
+    let mut full = custom_waves::values(node);
+    if let Some(slot) = full.0.get_mut(word) {
+        *slot = v;
+    }
+    custom_waves::write(node, &full);
 }
 
 /// A wave value as section + field name (the plugin's names) and its offset in the value block.
@@ -198,40 +213,9 @@ fn num_text(v: f32) -> String {
     if v == 0.0 { "0".into() } else { format!("{v}") }
 }
 
-/// Sets component `i` of a wave value. Only values that differ from the stock wave are kept in
-/// the theme: a value set back to its stock value is removed again.
+/// Sets component `i` of a studio wave value.
 pub fn set_wave_value(p: &mut PluginData, id: i32, f: &WaveField, i: usize, v: f32) {
-    let Some(node) = custom_wave_mut(p, id) else { return };
-    let mut full = custom_waves::values(node);
-    let stock = WaveValues::stock(custom_waves::based_on(node));
-    full.0[(f.offset / 4) + i.min(f.count - 1)] = v;
-    let comps: Vec<f32> = (0..f.count).map(|k| full.0[f.offset / 4 + k]).collect();
-    let same = (0..f.count).all(|k| (comps[k] - stock.0[f.offset / 4 + k]).abs() < 1e-6);
-    let kids = kids_mut(node).expect("an element");
-    // the section (the first Fog block: a Fog element without index="1")
-    let sec_i = kids.iter().position(|c| is(c, f.section) && attr_of(c, "index").map(str::trim) != Some("1"));
-    let sec_i = match (sec_i, same) {
-        (Some(i), _) => i,
-        (None, true) => return,
-        (None, false) => {
-            kids.push(element(f.section, Vec::new(), ""));
-            kids.len() - 1
-        }
-    };
-    let sec = kids_mut(&mut kids[sec_i]).expect("an element");
-    sec.retain(|c| !is(c, f.field));
-    if !same {
-        let names = if f.color { ["r", "g", "b", "a"] } else { ["x", "y", "z", "w"] };
-        let node = if f.count == 1 {
-            element(f.field, Vec::new(), &num_text(comps[0]))
-        } else {
-            element(f.field, (0..f.count).map(|k| (names[k].to_string(), num_text(comps[k]))).collect(), "")
-        };
-        sec.push(node);
-    }
-    if sec.is_empty() {
-        kids.remove(sec_i);
-    }
+    set_wave_word(p, id, f.offset / 4 + i.min(f.count - 1), v);
 }
 
 // ------------------------------------------------------------------ animations
@@ -404,18 +388,19 @@ mod tests {
     }
 
     #[test]
-    fn wave_values_only_kept_when_changed() {
+    fn custom_waves_hold_all_their_values() {
         let mut p = PluginData::default();
         let id = new_custom_wave(&mut p, 12);
         set_page_wave(&mut p, 1, Some(id));
-        let f = &WAVE_FIELDS[0];
-        set_wave_value(&mut p, id, f, 1, 0.25);
-        let v = custom_waves::page_values(&p, 1).unwrap();
-        assert_eq!(v.f(0x34), 0.25);
-        let stock = WaveValues::stock(12).f(0x34);
-        set_wave_value(&mut p, id, f, 1, stock);
+        assert_eq!(custom_waves::page_values(&p, 1).unwrap().0[4..], WaveValues::stock(12).0[4..]);
+        set_wave_value(&mut p, id, &WAVE_FIELDS[0], 1, 0.25);
+        assert_eq!(custom_waves::page_values(&p, 1).unwrap().f(0x34), 0.25);
+        // (the wave no longer needs its stock slot: another basedOn changes nothing)
+        load_preset(&mut p, id, 3);
+        assert_eq!(custom_waves::page_values(&p, 1).unwrap().0[4..], WaveValues::stock(3).0[4..]);
         let node = custom_waves::find(&p, id).unwrap();
-        assert!(matches!(node, XmlNode::Element { children, .. } if children.is_empty()));
+        let XmlNode::Element { attrs, .. } = node else { panic!() };
+        assert!(attrs.iter().any(|(k, v)| k == "basedOn" && v == "stock:3"));
     }
 
     #[test]

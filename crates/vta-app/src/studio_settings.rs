@@ -3,6 +3,8 @@
 //! motion depth, icon layout) and the system icons. Rows are built here; changes come back
 //! through `set` with the row's key.
 
+use std::cell::Cell;
+
 use slint::{Color, ModelRc, SharedString, VecModel};
 use vta_core::custom_waves;
 use vta_core::plugin_settings::{self as ps, WaveField, APP_PAGE_EFFECTS, SCROLL_EFFECTS, SYSTEM_ICONS, WAVE_FIELDS};
@@ -207,9 +209,10 @@ pub fn wave_rows(page: u32, stock: i32) -> Vec<StudioField> {
         r.choice("pg.wave", "Wave", PICK, &opts, at);
         r.button("cw.new", "New custom wave", PICK);
         let Some((id, _, node)) = current.and_then(|id| waves.iter().find(|w| w.0 == id)) else { return r.out };
-        let numbers: Vec<String> = (0..=30).map(|n| n.to_string()).collect();
-        let nums: Vec<&str> = numbers.iter().map(String::as_str).collect();
-        r.choice("cw.base", "Based on", PICK, &nums, custom_waves::based_on(node));
+        let presets: Vec<String> = (0..=30).map(|n| format!("Stock wave {n}")).collect();
+        let names: Vec<&str> = presets.iter().map(String::as_str).collect();
+        // (loading one replaces every value)
+        r.choice("cw.base", "Preset", PICK, &names, custom_waves::based_on(node));
         let v = custom_waves::values(node);
         for (i, f) in WAVE_FIELDS.iter().enumerate() {
             let (label, lo, hi, step, unit) = WAVE_LABELS[i];
@@ -227,8 +230,57 @@ pub fn wave_rows(page: u32, stock: i32) -> Vec<StudioField> {
             }
         }
         let _ = id;
+        let all = SHOW_ALL.with(Cell::get);
+        r.switch("cw.all", "Show every value", MOTION, all);
+        if all {
+            all_value_rows(&mut r, &v);
+        }
         r.out
     })
+}
+
+thread_local! {
+    /// "Show every value" in the wave editor (the studio's own view setting, not the theme's).
+    static SHOW_ALL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A slider range for value `word`: what the stock waves use, with room either side.
+fn stock_range(word: usize, colour: bool) -> (f32, f32, f32) {
+    let vals: Vec<f32> = (0..=30).map(|n| WaveValues::stock(n).0[word]).collect();
+    let lo = vals.iter().cloned().fold(f32::INFINITY, f32::min);
+    let hi = vals.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    if colour {
+        return (0.0, hi.max(1.0), 0.01);
+    }
+    let pad = ((hi - lo) * 0.5).max(lo.abs().max(hi.abs()) * 0.5).max(0.1);
+    let (lo, hi) = (lo - pad, hi + pad);
+    // (a step that gives a few hundred positions, rounded to 1/2/5 x 10^n)
+    let raw = (hi - lo) / 400.0;
+    let mag = 10f32.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(raw);
+    (lo, hi, step)
+}
+
+/// Every number of the wave, section by section (keys `cwa.<word>`).
+fn all_value_rows(r: &mut Rows, v: &WaveValues) {
+    for f in custom_waves::fields() {
+        let group = if f.second_fog { "ALL VALUES · FOG 2".to_string() } else { format!("ALL VALUES · {}", f.section.to_uppercase()) };
+        let colour = f.name.contains("color");
+        let comps: &[&str] = if f.count == 1 {
+            &[""]
+        } else if f.name == "attn" || f.name == "density" {
+            &[" a", " b", " c", " d"]
+        } else if colour {
+            &[" r", " g", " b", " a"]
+        } else {
+            &[" x", " y", " z", " w"]
+        };
+        for (k, c) in comps.iter().take(f.count).enumerate() {
+            let word = f.offset / 4 + k;
+            let label = format!("{}{c}", f.name);
+            r.push(format!("cwa.{word}"), &label, &group, 0, v.0[word], stock_range(word, colour), "", &[], Color::default());
+        }
+    }
 }
 
 /// The custom wave page `page` shows (its id).
@@ -293,9 +345,10 @@ pub fn set(app: &AppWindow, page: u32, stock: i32, key: &str, v: f32) -> bool {
         }),
         "cw.base" => edit(&|p| {
             if let Some(id) = page_custom(p, page) {
-                ps::set_based_on(p, id, i.min(30));
+                ps::load_preset(p, id, i.min(30));
             }
         }),
+        "cw.all" => SHOW_ALL.with(|c| c.set(v > 0.5)),
         _ => {
             if let Some(rest) = key.strip_prefix("mu.") {
                 let Some((attr, part)) = rest.split_once('.') else { return true };
@@ -318,6 +371,12 @@ pub fn set(app: &AppWindow, page: u32, stock: i32, key: &str, v: f32) -> bool {
                 edit(&|p| ps::set_system_icon(p, tag, None));
             } else if let Some(tag) = key.strip_prefix("sys.") {
                 system_icon_file(app, tag);
+            } else if let Some(word) = key.strip_prefix("cwa.").and_then(|w| w.parse::<usize>().ok()) {
+                edit(&|p| {
+                    if let Some(id) = page_custom(p, page) {
+                        ps::set_wave_word(p, id, word, v);
+                    }
+                });
             } else if let Some(rest) = key.strip_prefix("cw.") {
                 let mut parts = rest.split('.').map(|s| s.parse::<usize>().ok());
                 let (Some(Some(fi)), Some(Some(k))) = (parts.next(), parts.next()) else { return true };
