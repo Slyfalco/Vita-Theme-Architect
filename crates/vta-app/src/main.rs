@@ -389,9 +389,17 @@ fn dev_preselect(app: &App) {
     if let Some(p) = std::env::var("VTA_DEV_STUDIO").ok().and_then(|v| v.parse::<i32>().ok()) {
         app.window.global::<Studio>().invoke_open();
         app.window.global::<Studio>().invoke_select_page(p.max(1) - 1);
-        // (VTA_DEV_STUDIO_WAVE=<preset>: that drawn wave on the page)
-        if let Ok(w) = std::env::var("VTA_DEV_STUDIO_WAVE") {
-            app.window.global::<Studio>().invoke_add_wave(w.into());
+        // (VTA_DEV_STUDIO_ADD="<kind>[:<option>]": the Add picker on that kind, or that option added,
+        // e.g. "render:ps3", "custom:stock:12", "particles"; "open" for the first step)
+        if let Ok(w) = std::env::var("VTA_DEV_STUDIO_ADD") {
+            let st = app.window.global::<Studio>();
+            st.invoke_open_add();
+            if let Some((kind, opt)) = w.split_once(':') {
+                st.invoke_pick_kind(kind.into());
+                st.invoke_add_option(opt.into());
+            } else if w != "open" {
+                st.invoke_pick_kind(w.into());
+            }
         }
         // (VTA_DEV_STUDIO_HIDE=<layer rows>: hide those preview layers, e.g. "0,3")
         if let Ok(rows) = std::env::var("VTA_DEV_STUDIO_HIDE") {
@@ -406,12 +414,7 @@ fn dev_preselect(app: &App) {
                 let Some((k, v)) = step.split_once('=') else { continue };
                 match (k.trim(), v.trim().parse::<f32>()) {
                     ("layer", Ok(v)) => st.invoke_select_layer(v as i32),
-                    ("remove", Ok(v)) => {
-                        // (a layer row: its effect id)
-                        if let Some(l) = slint::Model::row_data(&st.get_layers(), v as usize) {
-                            st.invoke_remove_layer(l.id);
-                        }
-                    }
+                    ("remove", Ok(v)) => st.invoke_remove_layer(v as i32),
                     ("move", _) => {
                         if let Some((x, y)) = v.split_once(',') {
                             st.invoke_move_area(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
@@ -422,9 +425,6 @@ fn dev_preselect(app: &App) {
                     _ => {}
                 }
             }
-        }
-        if std::env::var("VTA_DEV_STUDIO_TAB").is_ok() {
-            app.window.global::<Studio>().set_example_tab(1);
         }
     }
     if std::env::var("VTA_DEV_ICONGEN").is_ok() {

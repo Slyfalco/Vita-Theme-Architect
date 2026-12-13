@@ -540,6 +540,38 @@ pub fn add_effect(p: &mut PluginData, page: u32, mut node: XmlNode) -> Result<i3
     Ok(id)
 }
 
+/// An effect that takes the stock wave's place (a `<WaveRender>`, or one with `hideWave` drawn on
+/// the background): the plugin never shows a custom wave on the same page.
+pub fn replaces_wave(node: &XmlNode) -> bool {
+    if child_element(node, "WaveRender").is_some() {
+        return true;
+    }
+    let XmlNode::Element { attrs, .. } = node else { return false };
+    let hide = word(attrs, "hideWave", "1");
+    let background = if attr(attrs, "attach").is_some() { word(attrs, "attach", "background") } else { hide };
+    hide && background
+}
+
+/// The effect on `page` that takes the wave's place, if any.
+pub fn page_wave_replacement(p: &PluginData, page: u32) -> Option<i32> {
+    page_effects(p, page).into_iter().find(|id| effect(p, *id).is_some_and(replaces_wave))
+}
+
+/// The page's `<WaveRender>` effect, if it has one.
+pub fn page_wave_render(p: &PluginData, page: u32) -> Option<i32> {
+    page_effects(p, page).into_iter().find(|id| effect(p, *id).and_then(|n| child_element(n, "WaveRender")).is_some())
+}
+
+/// A wave render with one layer and the plugin's defaults, to build up from nothing.
+pub fn blank_wave_render() -> XmlNode {
+    let wr = element("WaveRender", vec![("area".into(), "0 150 960 320".into())], "");
+    let mut wr = wr;
+    children_mut(&mut wr).push(element("Layer", Vec::new(), ""));
+    let mut n = element("Effect", vec![("id".into(), "1".into())], "");
+    children_mut(&mut n).push(wr);
+    n
+}
+
 /// Takes an effect off `page`; its definition goes too once no page shows it.
 pub fn remove_effect(p: &mut PluginData, page: u32, id: i32) {
     let ids: Vec<i32> = page_effects(p, page).into_iter().filter(|i| *i != id).collect();
@@ -586,6 +618,16 @@ enum Sprite32 {
     Glow,
     Star,
 }
+
+/// Particles with the plugin's defaults and a plain soft dot, to build up from nothing.
+pub const BLANK: Example = Example {
+    key: "blank",
+    name: "Blank",
+    about: "Plain dots drifting up, with the plugin's defaults.",
+    image: "fx_dot.png",
+    sprite: Sprite32::SoftDot,
+    emitter: Emitter::default,
+};
 
 pub const EXAMPLES: &[Example] = &[
     Example {

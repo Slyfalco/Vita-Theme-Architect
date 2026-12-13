@@ -16,7 +16,7 @@ export struct StudioPageItem {
 }
 
 export struct StudioLayer {
-    // "icons", "effect", "picture" or "wave"
+    // "icons", "effect", "picture", "wave" (stock) or "custom" (the page's custom wave)
     kind: string,
     shown: bool,
     id: int,
@@ -44,6 +44,15 @@ export struct StudioField {
     swatch: color,
 }
 
+// Something the Add picker offers; `reason` says why it can't be added now.
+export struct StudioAddKind {
+    key: string,
+    title: string,
+    about: string,
+    enabled: bool,
+    reason: string,
+}
+
 export struct StudioExample {
     key: string,
     name: string,
@@ -63,9 +72,11 @@ export global Studio {
     in property <[StudioField]> fields;
     in property <string> inspector-title;
     in property <string> inspector-note;
-    in property <[StudioExample]> examples;
-    in property <[StudioExample]> wave-presets;
-    in-out property <int> example-tab;
+    // the Add picker: what can be added, then (once one is picked) where to start from
+    in-out property <bool> adding;
+    in property <[StudioAddKind]> add-kinds;
+    in property <string> add-kind;
+    in property <[StudioExample]> add-options;
     // the canvas
     in property <image> wave;
     in property <image> picture;
@@ -89,9 +100,11 @@ export global Studio {
     callback select-page(int);
     callback select-layer(int);
     callback set-field(string, float);
-    callback add-example(string);
-    callback add-wave(string);
+    callback open-add();
+    callback pick-kind(string);
+    callback add-option(string);
     callback toggle-layer(int);
+    // (by row)
     callback remove-layer(int);
     callback change-picture();
     callback restart();
@@ -339,10 +352,10 @@ component LayerRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Icon {
-                source: root.item.kind == "wave" ? Icons.view-agenda : root.item.kind == "picture" ? Icons.wallpaper
+                source: root.item.kind == "wave" || root.item.kind == "custom" ? Icons.view-agenda : root.item.kind == "picture" ? Icons.wallpaper
                 : root.item.kind == "icons" ? Icons.apps : Icons.auto-awesome;
                 size: 18px;
-                tint: root.item.kind == "effect" ? Palette.accent : Palette.text-mid;
+                tint: root.item.kind == "effect" || root.item.kind == "custom" ? Palette.accent : Palette.text-mid;
             }
         }
         VerticalLayout {
@@ -350,7 +363,7 @@ component LayerRow inherits Rectangle {
             horizontal-stretch: 1;
             Text {
                 text: root.item.title;
-                color: root.item.kind == "effect" ? Palette.text-hi : Palette.text-mid;
+                color: root.item.kind == "effect" || root.item.kind == "custom" ? Palette.text-hi : Palette.text-mid;
                 font-size: Type.body-sm;
                 font-weight: 600;
                 overflow: elide;
@@ -368,7 +381,7 @@ component LayerRow inherits Rectangle {
                 icon: Icons.delete;
                 tooltip: "Remove from this page";
                 icon-size: 16px;
-                clicked => { Studio.remove-layer(root.item.id); }
+                clicked => { Studio.remove-layer(root.index); }
             }
         }
     }
@@ -426,6 +439,57 @@ component ExampleCard inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
             if root.enabled { root.picked(root.item.key); }
+        }
+    }
+}
+
+// One thing the Add picker offers (greyed, with the reason, when the page can't take it).
+component AddKindCard inherits Rectangle {
+    in property <StudioAddKind> item;
+    callback picked(string);
+    height: 76px;
+    border-radius: 10px;
+    background: touch.has-hover && root.item.enabled ? Palette.surface3 : Palette.surface2;
+    border-width: 1px;
+    border-color: touch.has-hover && root.item.enabled ? Palette.accent.transparentize(30%) : Palette.outline.transparentize(50%);
+    opacity: root.item.enabled ? 1 : 0.6;
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.item.key == "particles" ? Icons.auto-awesome : Icons.view-agenda;
+                size: 26px;
+                tint: root.item.enabled ? Palette.accent : Palette.text-lo;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.title;
+                color: Palette.text-hi;
+                font-size: Type.body-md;
+                font-weight: 600;
+            }
+            Text {
+                text: root.item.enabled ? root.item.about : root.item.reason;
+                color: root.item.enabled ? Palette.text-mid : Palette.warning;
+                font-size: Type.body-sm;
+                wrap: word-wrap;
+            }
+        }
+        if root.item.enabled: VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.chevron-right; size: 20px; tint: Palette.text-mid; }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: root.item.enabled ? pointer : default;
+        clicked => {
+            if root.item.enabled { root.picked(root.item.key); }
         }
     }
 }
@@ -518,6 +582,13 @@ export component StudioPage inherits Rectangle {
                             selected: i == Studio.layer;
                             clicked => { Studio.select-layer(i); }
                         }
+                    }
+                    Btn {
+                        text: "Add to page " + (Studio.page + 1);
+                        icon: Icons.add;
+                        has-icon: true;
+                        kind: ButtonKind.primary;
+                        clicked => { Studio.open-add(); }
                     }
                 }
             }
@@ -636,43 +707,6 @@ export component StudioPage inherits Rectangle {
                     font-size: Type.label-md;
                     overflow: elide;
                 }
-                // Examples to start from
-                Panel {
-                    height: 140px;
-                    VerticalLayout {
-                        padding: 14px;
-                        spacing: 8px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Caption { text: "ADD TO PAGE " + (Studio.page + 1) + " · START FROM AN EXAMPLE"; horizontal-stretch: 1; vertical-alignment: center; }
-                            Segment { text: "Particles"; selected: Studio.example-tab == 0; clicked => { Studio.example-tab = 0; } }
-                            Segment { text: "Waves"; selected: Studio.example-tab == 1; clicked => { Studio.example-tab = 1; } }
-                        }
-                        ScrollView {
-                            HorizontalLayout {
-                                spacing: 10px;
-                                alignment: start;
-                                if Studio.example-tab == 0: HorizontalLayout {
-                                    spacing: 10px;
-                                    for ex in Studio.examples: ExampleCard {
-                                        item: ex;
-                                        enabled: Studio.effect-count < Studio.effect-limit;
-                                        picked(k) => { Studio.add-example(k); }
-                                    }
-                                }
-                                if Studio.example-tab == 1: HorizontalLayout {
-                                    spacing: 10px;
-                                    for ex in Studio.wave-presets: ExampleCard {
-                                        item: ex;
-                                        wide: true;
-                                        enabled: true;
-                                        picked(k) => { Studio.add-wave(k); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
             // Inspector
             Panel {
@@ -704,6 +738,85 @@ export component StudioPage inherits Rectangle {
                             spacing: 0px;
                             alignment: start;
                             for f in Studio.fields: FieldRow { f: f; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The Add picker: what to add, then Blank or an example to start from
+    if Studio.adding: Rectangle {
+        background: #000000a8;
+        TouchArea {
+            clicked => { Studio.adding = false; }
+        }
+        Panel {
+            raised: true;
+            width: min(parent.width - 96px, 900px);
+            height: min(parent.height - 96px, Studio.add-kind == "" ? 380px : 640px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            // (clicks inside don't close it)
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    if Studio.add-kind != "": IconBtn {
+                        icon: Icons.arrow-back;
+                        tooltip: "Back";
+                        clicked => { Studio.add-kind = ""; }
+                    }
+                    Text {
+                        text: Studio.add-kind == "" ? "Add to page " + (Studio.page + 1)
+                            : Studio.add-kind == "particles" ? "Particles: start from"
+                            : Studio.add-kind == "render" ? "Wave render: start from" : "Custom wave: start from";
+                        color: Palette.text-hi;
+                        font-size: Type.headline-md;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    IconBtn {
+                        icon: Icons.close;
+                        tooltip: "Close";
+                        clicked => { Studio.adding = false; }
+                    }
+                }
+                if Studio.add-kind == "": VerticalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    for k in Studio.add-kinds: AddKindCard {
+                        item: k;
+                        picked(key) => { Studio.pick-kind(key); }
+                    }
+                    Text {
+                        text: "A page shows either a custom wave or a wave render, not both.";
+                        color: Palette.text-lo;
+                        font-size: Type.label-md;
+                    }
+                }
+                if Studio.add-kind != "": options := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        alignment: start;
+                        grid := Rectangle {
+                            property <bool> wide: Studio.add-kind != "particles";
+                            property <length> cw: self.wide ? 270px : 250px;
+                            property <length> ch: 84px;
+                            property <int> cols: max(1, floor((options.visible-width - 12px + 12px) / (self.cw + 12px)));
+                            height: ceil(Studio.add-options.length / self.cols) * (self.ch + 12px);
+                            for o[i] in Studio.add-options: ExampleCard {
+                                x: mod(i, grid.cols) * (grid.cw + 12px);
+                                y: floor(i / grid.cols) * (grid.ch + 12px);
+                                width: grid.cw;
+                                item: o;
+                                wide: grid.wide;
+                                enabled: true;
+                                picked(k) => { Studio.add-option(k); }
+                            }
                         }
                     }
                 }

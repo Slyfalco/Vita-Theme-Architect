@@ -134,6 +134,21 @@ pub fn set_page_wave(p: &mut PluginData, page: u32, id: Option<i32>) {
 
 // ------------------------------------------------------------------ custom waves
 
+/// Takes the custom wave off `page` (it shows its stock wave again); the wave's definition goes
+/// too once no page uses it.
+pub fn remove_page_wave(p: &mut PluginData, page: u32) {
+    let Some(id) = custom_waves::page_wave(p, page) else { return };
+    set_page_wave(p, page, None);
+    let used = p.backgrounds.keys().any(|pg| custom_waves::page_wave(p, *pg) == Some(id));
+    if !used {
+        if let Some(list) = kids_mut(child_mut(ext_kids_mut(p), "m_customWaves")) {
+            list.retain(|n| !(is(n, "CustomWave") && attr_of(n, "id").and_then(|v| v.trim().parse().ok()) == Some(id)));
+        }
+    }
+    tidy(p);
+    crate::effects::prune(p);
+}
+
 /// A new CustomWave holding every value of stock wave `stock` (the preset it starts from); its id.
 pub fn new_custom_wave(p: &mut PluginData, stock: usize) -> i32 {
     let id = custom_waves::all(p).iter().map(|w| w.0).max().unwrap_or(0) + 1;
@@ -385,6 +400,19 @@ mod tests {
         set_hides_image(&mut p, 2, false);
         set_page_scroll(&mut p, 2, None);
         assert!(p.backgrounds.is_empty());
+    }
+
+    #[test]
+    fn removing_a_custom_wave() {
+        let mut p = PluginData::default();
+        let id = new_custom_wave(&mut p, 4);
+        set_page_wave(&mut p, 1, Some(id));
+        set_page_wave(&mut p, 2, Some(id));
+        remove_page_wave(&mut p, 1);
+        assert!(custom_waves::find(&p, id).is_some(), "page 2 still uses it");
+        remove_page_wave(&mut p, 2);
+        assert!(custom_waves::find(&p, id).is_none());
+        assert!(p.is_empty());
     }
 
     #[test]

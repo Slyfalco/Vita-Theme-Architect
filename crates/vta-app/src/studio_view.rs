@@ -10,14 +10,17 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
-use vta_core::effects::{self, Attach, Emitter, EXAMPLES};
+use vta_core::effects::{self, Attach, Emitter, Example, BLANK, EXAMPLES};
 use vta_core::theme::XmlNode;
 use vta_core::waverender::{self, PRESETS, SHAPES, STYLES};
 
 use crate::creator_view as creator;
 use crate::fx_render::FxStage;
 use crate::studio_settings;
-use crate::{AppWindow, Creator, Shell, Studio, StudioExample, StudioField, StudioLayer, StudioPageItem};
+use crate::{AppWindow, Creator, Shell, Studio, StudioAddKind, StudioExample, StudioField, StudioLayer, StudioPageItem};
+use vta_core::custom_waves;
+use vta_core::plugin_settings as ps;
+use vta_core::vita_wave::{VitaWave, WaveValues};
 
 struct State {
     page: usize,
@@ -362,12 +365,12 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
         detail: "The bubbles and page dots".into(),
         removable: false,
     }];
-    let mut drawn_wave = false;
-    let custom_wave = creator::plugin(|p| {
+    let mut replaced = false;
+    let custom = creator::plugin(|p| {
         for id in effects::page_effects(p, n) {
             let Some(node) = effects::effect(p, id) else { continue };
             let (title, detail) = describe(node);
-            drawn_wave |= effects::child_element(node, "WaveRender").is_some();
+            replaced |= effects::replaces_wave(node);
             out.push(StudioLayer {
                 kind: "effect".into(),
                 shown: !hidden.contains(&id),
@@ -377,14 +380,9 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
                 removable: true,
             });
         }
-        vta_core::custom_waves::page_wave(p, n).map(|id| {
-            let found = vta_core::custom_waves::find(p, id);
-            let name = found.and_then(|w| match w {
-                XmlNode::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == "name").map(|(_, v)| v.trim().to_string()),
-                _ => None,
-            });
-            (id, found.map(vta_core::custom_waves::based_on), name.filter(|n| !n.is_empty()))
-        })
+        let id = custom_waves::page_wave(p, n)?;
+        let node = custom_waves::find(p, id)?;
+        Some((id, wave_name(node, id)))
     });
     let file = std::path::Path::new(&src).file_name().map(|f| f.to_string_lossy().into_owned());
     out.push(StudioLayer {
@@ -393,35 +391,46 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
         id: 0,
         title: "Page picture".into(),
         detail: match file {
-            Some(f) if creator::plugin(|p| vta_core::plugin_settings::hides_image(p, n)) => format!("{f} · hidden with the plugin"),
+            Some(f) if creator::plugin(|p| ps::hides_image(p, n)) => format!("{f} · hidden with the plugin"),
             Some(f) => f,
             None => "None (the wave shows)".into(),
         }
         .into(),
         removable: false,
     });
-    out.push(StudioLayer {
-        kind: "wave".into(),
-        shown: s.get_show_wave(),
-        id: 0,
-        title: match custom_wave {
-            Some((_, Some(_), _)) if !drawn_wave => "Custom wave",
-            _ => "Stock wave",
-        }
-        .into(),
-        detail: match custom_wave {
-            _ if drawn_wave => format!("Off: the drawn wave takes its place (stock {wave} without the plugin)"),
-            Some((id, Some(base), name)) => format!(
-                "{} · based on stock {base} · stock {wave} without the plugin",
-                name.unwrap_or_else(|| format!("Wave {id}"))
-            ),
-            Some((id, None, _)) => format!("Custom wave {id} is missing: stock wave {wave} shows"),
-            None => format!("Stock wave {wave}"),
-        }
-        .into(),
-        removable: false,
+    out.push(match custom {
+        Some((id, name)) if !replaced => StudioLayer {
+            kind: "custom".into(),
+            shown: s.get_show_wave(),
+            id,
+            title: "Custom wave".into(),
+            detail: format!("{name} · stock {wave} without the plugin").into(),
+            removable: true,
+        },
+        _ => StudioLayer {
+            kind: "wave".into(),
+            shown: s.get_show_wave(),
+            id: 0,
+            title: "Stock wave".into(),
+            detail: if replaced {
+                format!("Off: the wave render takes its place (stock {wave} without the plugin)")
+            } else {
+                format!("Stock wave {wave}")
+            }
+            .into(),
+            removable: false,
+        },
     });
     out
+}
+
+/// A custom wave's name (its `name`, else "Wave <id>").
+fn wave_name(node: &XmlNode, id: i32) -> String {
+    let name = match node {
+        XmlNode::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == "name").map(|(_, v)| v.trim().to_string()),
+        _ => None,
+    };
+    name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Wave {id}"))
 }
 
 fn describe(node: &XmlNode) -> (String, String) {
@@ -430,7 +439,7 @@ fn describe(node: &XmlNode) -> (String, String) {
     let has = |n: &str| children.iter().any(|c| matches!(c, XmlNode::Element { name, .. } if name == n));
     if let Some(g) = effects::child_element(node, "WaveRender").and_then(waverender::read) {
         let n = g.layers;
-        return ("Drawn wave".into(), format!("The plugin's own wave · {n} layer{}", if n == 1 { "" } else { "s" }));
+        return ("Wave render".into(), format!("Drawn by the plugin · {n} layer{}", if n == 1 { "" } else { "s" }));
     }
     let title = if has("Emitter") {
         "Particles"
@@ -594,7 +603,7 @@ fn refresh_inspector(app: &AppWindow) {
             })
             .collect();
         show_rows(format!("wave:{id}:{}:{}", w.sky.is_some(), w.fx.layers), rows);
-        s.set_inspector_title("Drawn wave".into());
+        s.set_inspector_title("Wave render".into());
         let music: Vec<String> = [
             (l.amp_band, "swing"),
             (l.glow_band, "glow"),
@@ -616,9 +625,8 @@ fn refresh_inspector(app: &AppWindow) {
     let page = ST.with(|st| st.borrow().page) + 1;
     let stock = creator::home_pages().get(page - 1).map(|p| p.2).unwrap_or(0);
     let layer = usize::try_from(s.get_layer()).ok().and_then(|i| s.get_layers().row_data(i));
-    let drawn = layer.as_ref().is_some_and(|l| l.kind == "wave" && l.detail.starts_with("Off:"));
     let rows = match &layer {
-        Some(l) if l.kind == "wave" && !drawn => studio_settings::wave_rows(page as u32, stock),
+        Some(l) if l.kind == "custom" => studio_settings::wave_rows(page as u32),
         Some(l) if l.kind == "picture" => studio_settings::picture_rows(page as u32),
         None => studio_settings::page_rows(page as u32),
         _ => Vec::new(),
@@ -626,13 +634,17 @@ fn refresh_inspector(app: &AppWindow) {
     let kind = layer.as_ref().map(|l| l.kind.to_string()).unwrap_or_default();
     show_rows(format!("settings:{page}:{kind}"), rows);
     let (title, note) = match layer {
-        Some(l) if l.kind == "wave" && drawn => (
+        Some(l) if l.kind == "wave" && l.detail.starts_with("Off:") => (
             "Stock wave".to_string(),
-            "Replaced by this page's drawn wave.".to_string(),
+            "The wave render takes its place on this page.".to_string(),
         ),
         Some(l) if l.kind == "wave" => (
-            l.title.to_string(),
-            format!("Without the plugin: stock wave {stock}."),
+            "Stock wave".to_string(),
+            format!("Stock wave {stock}, set on the creator's Home Pages tab. To change it, add a custom wave or a wave render."),
+        ),
+        Some(l) if l.kind == "custom" => (
+            "Custom wave".to_string(),
+            format!("The Vita's own wave with your values. Without the plugin: stock wave {stock}."),
         ),
         Some(l) if l.kind == "picture" => (
             "Page picture".to_string(),
@@ -648,7 +660,7 @@ fn refresh_inspector(app: &AppWindow) {
         ),
         None => (
             format!("Page {page}"),
-            "Pick a layer, or add an example below.".to_string(),
+            "Pick a layer, or Add to put something on the page.".to_string(),
         ),
     };
     s.set_inspector_title(title.into());
@@ -685,21 +697,7 @@ pub fn open(app: &AppWindow) {
     s.set_show_icons(true);
     s.set_show_picture(true);
     s.set_show_wave(true);
-    let examples: Vec<StudioExample> = EXAMPLES
-        .iter()
-        .map(|ex| StudioExample {
-            key: ex.key.into(),
-            name: ex.name.into(),
-            about: ex.about.into(),
-            thumb: png_image(&ex.picture_png(), (ex.emitter)().color),
-        })
-        .collect();
-    s.set_examples(ModelRc::new(VecModel::from(examples)));
-    let presets: Vec<StudioExample> = PRESETS
-        .iter()
-        .map(|p| StudioExample { key: p.key.into(), name: p.name.into(), about: p.about.into(), thumb: preset_thumb(p) })
-        .collect();
-    s.set_wave_presets(ModelRc::new(VecModel::from(presets)));
+    s.set_adding(false);
     let page = ST.with(|st| st.borrow().page);
     s.set_page(page as i32);
     s.set_layer(first_effect(app, page));
@@ -727,7 +725,12 @@ fn png_image(bytes: &[u8], tint: [f32; 3]) -> Image {
 
 /// A wave preset's card picture: two seconds in, on its sky, drawn by the plugin's code.
 fn preset_thumb(p: &waverender::Preset) -> Image {
-    let XmlNode::Element { children, .. } = p.effect() else { return Image::default() };
+    effect_thumb(&p.effect())
+}
+
+/// A wave render effect's card picture.
+fn effect_thumb(effect: &XmlNode) -> Image {
+    let XmlNode::Element { children, .. } = effect else { return Image::default() };
     let Some(g) = waverender::read(&children[0]) else { return Image::default() };
     let sky = waverender::read_sky(&children[0]).map(|s| s.0);
     let Some(mut sim) = waverender::WaveSim::new(&g) else { return Image::default() };
@@ -783,8 +786,7 @@ fn set_field(app: &AppWindow, key: &str, v: f32) {
         return;
     }
     let page = ST.with(|st| st.borrow().page);
-    let stock = creator::home_pages().get(page).map(|p| p.2).unwrap_or(0);
-    if studio_settings::set(app, page_no(page), stock, key, v) {
+    if studio_settings::set(app, page_no(page), key, v) {
         refresh_all(app);
         return;
     }
@@ -906,8 +908,7 @@ fn example_picture(ex: &effects::Example) -> Result<String, String> {
     unreachable!()
 }
 
-fn add_example(app: &AppWindow, key: &str) {
-    let Some(ex) = EXAMPLES.iter().find(|e| e.key == key) else { return };
+fn add_particles(app: &AppWindow, ex: &Example) {
     let page = page_no(ST.with(|s| s.borrow().page));
     let name = match example_picture(ex) {
         Ok(n) => n,
@@ -925,32 +926,200 @@ fn add_example(app: &AppWindow, key: &str) {
     after_add(app, added);
 }
 
-/// A wave preset on the page: it replaces the page's drawn wave if it has one.
-fn add_wave(app: &AppWindow, key: &str) {
-    let Some(preset) = PRESETS.iter().find(|p| p.key == key) else { return };
+fn add_wave_render(app: &AppWindow, node: XmlNode) {
     let page = page_no(ST.with(|s| s.borrow().page));
-    let node = preset.effect();
-    let existing = creator::plugin(|p| {
-        effects::page_effects(p, page)
-            .into_iter()
-            .find(|id| effects::effect(p, *id).and_then(|n| effects::child_element(n, "WaveRender")).is_some())
-    });
     ST.with(|st| st.borrow_mut().wave_layer = 0);
-    let added = match existing {
-        Some(id) => {
-            creator::edit_plugin(app, |p, _| {
-                if let (Some(n), XmlNode::Element { children, .. }) = (effects::effect_mut(p, id), node) {
-                    if let XmlNode::Element { children: kids, .. } = n {
-                        kids.retain(|c| !matches!(c, XmlNode::Element { name, .. } if name == "WaveRender"));
-                        kids.extend(children);
-                    }
-                }
-            });
-            Ok(id)
-        }
-        None => creator::edit_plugin(app, |p, _| effects::add_effect(p, page, node)),
-    };
+    let added = creator::edit_plugin(app, |p, _| effects::add_effect(p, page, node));
     after_add(app, added);
+}
+
+/// Gives the page a custom wave: a new one from stock wave `stock`, or the theme's wave `share`.
+fn add_custom_wave(app: &AppWindow, stock: Option<usize>, share: Option<i32>) {
+    let page = page_no(ST.with(|s| s.borrow().page));
+    creator::edit_plugin(app, |p, _| {
+        let id = match (stock, share) {
+            (_, Some(id)) => id,
+            (Some(n), None) => ps::new_custom_wave(p, n),
+            _ => return,
+        };
+        ps::set_page_wave(p, page, Some(id));
+    });
+    refresh_pages(app);
+    let i = layers(app, page as usize - 1).iter().position(|l| l.kind == "custom").map(|i| i as i32).unwrap_or(-1);
+    app.global::<Studio>().set_layer(i);
+    refresh_layers(app);
+}
+
+// ------------------------------------------------------------------ the Add picker
+
+/// What can go on the page now: (key, title, about, why not).
+fn add_kinds(page: u32) -> Vec<StudioAddKind> {
+    creator::plugin(|p| {
+        let count = effects::page_effects(p, page).len();
+        let full = if count >= effects::PER_PAGE {
+            Some(format!("This page already shows {} effects, the most it can.", effects::PER_PAGE))
+        } else if effects::all_effects(p).len() >= effects::MAX_EFFECTS {
+            Some(format!("The theme already has {} effects, the most it can.", effects::MAX_EFFECTS))
+        } else {
+            None
+        };
+        let custom = custom_waves::page_wave(p, page).filter(|id| custom_waves::find(p, *id).is_some());
+        let render = effects::page_wave_render(p, page);
+        let replaced = effects::page_wave_replacement(p, page);
+        let kind = |key: &str, title: &str, about: &str, why: Option<String>| StudioAddKind {
+            key: key.into(),
+            title: title.into(),
+            about: about.into(),
+            enabled: why.is_none(),
+            reason: why.unwrap_or_default().into(),
+        };
+        vec![
+            kind("particles", "Particles", "Petals, snow, sparkles and more, over the page.", full.clone()),
+            kind(
+                "render",
+                "Wave render",
+                "The plugin draws its own wave in place of the stock one: sheets, lines, bars, music.",
+                if render.is_some() {
+                    Some("This page already has a wave render. Remove it to add another.".into())
+                } else if custom.is_some() {
+                    Some("This page has a custom wave. A page shows one or the other: remove the custom wave first.".into())
+                } else {
+                    full
+                },
+            ),
+            kind(
+                "custom",
+                "Custom wave",
+                "The Vita's own wave with your colours, light and motion.",
+                if custom.is_some() {
+                    Some("This page already has a custom wave. Remove it to add another.".into())
+                } else if replaced.is_some() {
+                    Some("This page has a wave render. A page shows one or the other: remove the wave render first.".into())
+                } else {
+                    None
+                },
+            ),
+        ]
+    })
+}
+
+thread_local! {
+    /// The stock waves' preview pictures (made once).
+    static STOCK_THUMBS: RefCell<Vec<Image>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Stock wave `n`'s picture: a moment of it moving, drawn by the Vita's wave code.
+fn stock_thumb(n: usize) -> Image {
+    STOCK_THUMBS.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.is_empty() {
+            t.extend((0..=30).map(|k| values_thumb(WaveValues::stock(k))));
+        }
+        t.get(n.min(30)).cloned().unwrap_or_default()
+    })
+}
+
+fn option(key: String, name: String, about: String, thumb: Image) -> StudioExample {
+    StudioExample { key: key.into(), name: name.into(), about: about.into(), thumb }
+}
+
+/// The starting points for `kind`: Blank first, then the examples.
+fn add_options(page: usize, kind: &str) -> Vec<StudioExample> {
+    match kind {
+        "particles" => std::iter::once(&BLANK)
+            .chain(EXAMPLES.iter())
+            .map(|ex| option(ex.key.into(), ex.name.into(), ex.about.into(), png_image(&ex.picture_png(), (ex.emitter)().color)))
+            .collect(),
+        "render" => {
+            let blank = effects::blank_wave_render();
+            let mut out = vec![option("blank".into(), "Blank".into(), "One plain wave layer to build up.".into(), effect_thumb(&blank))];
+            out.extend(PRESETS.iter().map(|p| option(p.key.into(), p.name.into(), p.about.into(), preset_thumb(p))));
+            out
+        }
+        "custom" => {
+            let own = creator::home_pages().get(page).map(|p| p.2).unwrap_or(0).clamp(0, 30) as usize;
+            let mut out = vec![option(
+                format!("stock:{own}"),
+                "This page's wave".into(),
+                format!("Stock wave {own}, to change from there."),
+                stock_thumb(own),
+            )];
+            let shared: Vec<(i32, String, Vec<u32>)> = creator::plugin(|p| {
+                custom_waves::all(p)
+                    .into_iter()
+                    .map(|(id, _, node)| {
+                        let pages = p.backgrounds.keys().copied().filter(|pg| custom_waves::page_wave(p, *pg) == Some(id)).collect();
+                        (id, wave_name(node, id), pages)
+                    })
+                    .collect()
+            });
+            let this = page_no(page);
+            for (id, name, pages) in shared.into_iter().filter(|w| !w.2.contains(&this)) {
+                let on = pages.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+                let about = if on.is_empty() { "A wave of this theme.".to_string() } else { format!("Shared with page {on}: changes show on both.") };
+                let values = creator::plugin(|p| custom_waves::find(p, id).map(custom_waves::values)).unwrap_or(WaveValues::stock(0));
+                out.push(option(format!("use:{id}"), name, about, values_thumb(values)));
+            }
+            out.extend((0..=30).filter(|k| *k != own).map(|k| option(format!("stock:{k}"), format!("Stock wave {k}"), "A preset to start from.".into(), stock_thumb(k))));
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn values_thumb(v: WaveValues) -> Image {
+    let mut w = VitaWave::new(v);
+    w.advance(0.13);
+    let (iw, ih) = (192u32, 108u32);
+    let px = w.render(iw as usize, ih as usize);
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(iw, ih);
+    for (d, s) in buf.make_mut_slice().iter_mut().zip(&px) {
+        *d = slint::Rgba8Pixel { r: s[0], g: s[1], b: s[2], a: 255 };
+    }
+    Image::from_rgba8(buf)
+}
+
+fn open_add(app: &AppWindow) {
+    let s = app.global::<Studio>();
+    let page = ST.with(|st| st.borrow().page);
+    s.set_add_kinds(ModelRc::new(VecModel::from(add_kinds(page_no(page)))));
+    s.set_add_kind("".into());
+    s.set_add_options(ModelRc::new(VecModel::from(Vec::<StudioExample>::new())));
+    s.set_adding(true);
+}
+
+fn pick_kind(app: &AppWindow, kind: &str) {
+    let s = app.global::<Studio>();
+    let page = ST.with(|st| st.borrow().page);
+    s.set_add_options(ModelRc::new(VecModel::from(add_options(page, kind))));
+    s.set_add_kind(kind.into());
+}
+
+fn add_option(app: &AppWindow, key: &str) {
+    let s = app.global::<Studio>();
+    let kind = s.get_add_kind().to_string();
+    s.set_adding(false);
+    match kind.as_str() {
+        "particles" => {
+            if let Some(ex) = std::iter::once(&BLANK).chain(EXAMPLES.iter()).find(|e| e.key == key) {
+                add_particles(app, ex);
+            }
+        }
+        "render" if key == "blank" => add_wave_render(app, effects::blank_wave_render()),
+        "render" => {
+            if let Some(p) = PRESETS.iter().find(|p| p.key == key) {
+                add_wave_render(app, p.effect());
+            }
+        }
+        "custom" => {
+            if let Some(n) = key.strip_prefix("stock:").and_then(|n| n.parse().ok()) {
+                add_custom_wave(app, Some(n), None);
+            } else if let Some(id) = key.strip_prefix("use:").and_then(|n| n.parse().ok()) {
+                add_custom_wave(app, None, Some(id));
+            }
+        }
+        _ => {}
+    }
 }
 
 fn after_add(app: &AppWindow, added: Result<i32, String>) {
@@ -966,11 +1135,20 @@ fn after_add(app: &AppWindow, added: Result<i32, String>) {
     }
 }
 
-fn remove_layer(app: &AppWindow, id: i32) {
+/// Takes layer row `i` off the page (an effect, or the page's custom wave).
+fn remove_layer(app: &AppWindow, i: i32) {
+    let s = app.global::<Studio>();
+    let Some(l) = usize::try_from(i).ok().and_then(|i| s.get_layers().row_data(i)) else { return };
     let page = page_no(ST.with(|s| s.borrow().page));
-    creator::edit_plugin(app, |p, _| effects::remove_effect(p, page, id));
-    ST.with(|st| st.borrow_mut().hidden.remove(&id));
-    app.global::<Studio>().set_layer(-1);
+    match l.kind.as_str() {
+        "effect" => {
+            creator::edit_plugin(app, |p, _| effects::remove_effect(p, page, l.id));
+            ST.with(|st| st.borrow_mut().hidden.remove(&l.id));
+        }
+        "custom" => creator::edit_plugin(app, |p, _| ps::remove_page_wave(p, page)),
+        _ => return,
+    }
+    s.set_layer(-1);
     refresh_all(app);
 }
 
@@ -981,7 +1159,7 @@ fn toggle_layer(app: &AppWindow, i: i32) {
     match l.kind.as_str() {
         "icons" => s.set_show_icons(!s.get_show_icons()),
         "picture" => s.set_show_picture(!s.get_show_picture()),
-        "wave" => s.set_show_wave(!s.get_show_wave()),
+        "wave" | "custom" => s.set_show_wave(!s.get_show_wave()),
         _ => ST.with(|st| {
             let mut st = st.borrow_mut();
             if !st.hidden.remove(&l.id) {
@@ -1109,15 +1287,21 @@ pub fn wire(app: &AppWindow) {
         }
     });
     let a = app.as_weak();
-    s.on_add_example(move |key| {
+    s.on_open_add(move || {
         if let Some(app) = a.upgrade() {
-            add_example(&app, &key);
+            open_add(&app);
         }
     });
     let a = app.as_weak();
-    s.on_add_wave(move |key| {
+    s.on_pick_kind(move |k| {
         if let Some(app) = a.upgrade() {
-            add_wave(&app, &key);
+            pick_kind(&app, &k);
+        }
+    });
+    let a = app.as_weak();
+    s.on_add_option(move |k| {
+        if let Some(app) = a.upgrade() {
+            add_option(&app, &k);
         }
     });
     let a = app.as_weak();
@@ -1127,9 +1311,9 @@ pub fn wire(app: &AppWindow) {
         }
     });
     let a = app.as_weak();
-    s.on_remove_layer(move |id| {
+    s.on_remove_layer(move |i| {
         if let Some(app) = a.upgrade() {
-            remove_layer(&app, id);
+            remove_layer(&app, i);
         }
     });
     let a = app.as_weak();

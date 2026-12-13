@@ -8,7 +8,7 @@ use std::cell::Cell;
 use slint::{Color, ModelRc, SharedString, VecModel};
 use vta_core::custom_waves;
 use vta_core::plugin_settings::{self as ps, WaveField, APP_PAGE_EFFECTS, SCROLL_EFFECTS, SYSTEM_ICONS, WAVE_FIELDS};
-use vta_core::theme::{PluginData, XmlNode};
+use vta_core::theme::PluginData;
 use vta_core::vita_wave::WaveValues;
 
 use crate::creator_view as creator;
@@ -187,27 +187,12 @@ pub fn picture_rows(page: u32) -> Vec<StudioField> {
     r.out
 }
 
-fn wave_name(node: &XmlNode, id: i32) -> String {
-    let name = match node {
-        XmlNode::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == "name").map(|(_, v)| v.trim().to_string()),
-        XmlNode::Comment(_) => None,
-    };
-    name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Wave {id}"))
-}
-
-/// The wave layer's inspector: stock or one of the theme's custom waves, and the custom wave's values.
-pub fn wave_rows(page: u32, stock: i32) -> Vec<StudioField> {
+/// The page's custom wave's inspector: its preset and values.
+pub fn wave_rows(page: u32) -> Vec<StudioField> {
     creator::plugin(|p| {
         let mut r = Rows::default();
         let waves = custom_waves::all(p);
-        let stock_label = format!("Stock wave {stock}");
-        let mut options: Vec<String> = vec![stock_label];
-        options.extend(waves.iter().map(|(id, _, n)| wave_name(n, *id)));
         let current = custom_waves::page_wave(p, page);
-        let at = current.and_then(|id| waves.iter().position(|w| w.0 == id)).map(|i| i + 1).unwrap_or(0);
-        let opts: Vec<&str> = options.iter().map(String::as_str).collect();
-        r.choice("pg.wave", "Wave", PICK, &opts, at);
-        r.button("cw.new", "New custom wave", PICK);
         let Some((id, _, node)) = current.and_then(|id| waves.iter().find(|w| w.0 == id)) else { return r.out };
         let presets: Vec<String> = (0..=30).map(|n| format!("Stock wave {n}")).collect();
         let names: Vec<&str> = presets.iter().map(String::as_str).collect();
@@ -312,7 +297,7 @@ fn system_icon_file(app: &AppWindow, tag: &str) -> Option<String> {
 }
 
 /// Handles a settings row's change; false when the key isn't one of these.
-pub fn set(app: &AppWindow, page: u32, stock: i32, key: &str, v: f32) -> bool {
+pub fn set(app: &AppWindow, page: u32, key: &str, v: f32) -> bool {
     let i = v.round().max(0.0) as usize;
     let edit = |f: &dyn Fn(&mut PluginData)| creator::edit_plugin(app, |p, _| f(p));
     match key {
@@ -335,14 +320,6 @@ pub fn set(app: &AppWindow, page: u32, stock: i32, key: &str, v: f32) -> bool {
         "th.layout" => edit(&|p| ps::set_setting(p, "IconLayout", "layout", (i > 0).then(|| LAYOUT_KEYS[i.min(3)]))),
         "th.layout_strength" => edit(&|p| ps::set_setting(p, "IconLayout", "strength", (i != 1).then(|| STRENGTH_KEYS[i.min(3)]))),
         "th.folders" => edit(&|p| ps::set_setting(p, "IconLayout", "folders", (i > 0).then(|| LAYOUT_KEYS[i.min(3)]))),
-        "pg.wave" => edit(&|p| {
-            let id = i.checked_sub(1).and_then(|k| custom_waves::all(p).get(k).map(|w| w.0));
-            ps::set_page_wave(p, page, id);
-        }),
-        "cw.new" => edit(&|p| {
-            let id = ps::new_custom_wave(p, stock.clamp(0, 30) as usize);
-            ps::set_page_wave(p, page, Some(id));
-        }),
         "cw.base" => edit(&|p| {
             if let Some(id) = page_custom(p, page) {
                 ps::load_preset(p, id, i.min(30));
