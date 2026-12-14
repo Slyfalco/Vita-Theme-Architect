@@ -20,7 +20,7 @@ pub struct Bands {
     pub mid: f32,
     pub treble: f32,
     pub beat: f32,
-    /// 1 on any loud hit in the music, then falls away quickly.
+    /// On any loud hit in the music: as loud as the music is then, then falls away quickly.
     pub peak: f32,
     pub bars: [f32; BARS],
 }
@@ -192,8 +192,9 @@ pub fn bands() -> Bands {
                 lo = hi;
                 f = f2;
             }
-            // the gain from the song's own peak: rises at once, falls 4 dB/s
-            a.peak_db -= 4.0 * dt;
+            // the gain from the song's own peak: rises at once, falls only 0.15 dB/s, so a light
+            // part of the song stays lighter than a heavy one instead of being turned up to match it
+            a.peak_db -= 0.15 * dt;
             a.peak_db = if top > a.peak_db { top } else { a.peak_db.max(-50.0) };
             let (rise, fall) = (clamp01(dt * 30.0), 1.8 * dt);
             for k in 0..BARS {
@@ -201,11 +202,15 @@ pub fn bands() -> Bands {
                 let c = b.bars[k];
                 b.bars[k] = if v > c { c + (v - c) * rise } else { (c - fall).max(v) };
             }
+            // how loud the music is now (0..1, against the song's peak): beats and peaks hit that hard
+            let n_bass = centre.iter().filter(|&&c| c < 250.0).count().max(1);
+            let loud_bass = clamp01(2.0 * (0..BARS).filter(|&k| centre[k] < 250.0).map(|k| b.bars[k]).sum::<f32>() / n_bass as f32);
+            let loud_all = clamp01(2.0 * b.bars.iter().sum::<f32>() / BARS as f32);
             // beat: the bass power jumping well over its recent average
             a.bass_avg += (bass_p - a.bass_avg) * clamp01(dt * 1.5);
             let gap = a.last_beat.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(9.0);
             if bass_p > a.bass_avg * 1.6 && bass_p > a.bass_prev && gap > 0.28 && bass_p > 1e-3 {
-                b.beat = 1.0;
+                b.beat = b.beat.max(loud_bass);
                 a.last_beat = Some(now);
             } else {
                 b.beat -= b.beat * clamp01(dt * 8.0);
@@ -215,7 +220,7 @@ pub fn bands() -> Bands {
             a.all_avg += (all_p - a.all_avg) * clamp01(dt * 2.0);
             let gap = a.last_peak.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(9.0);
             if all_p > a.all_avg * 1.5 && all_p > a.all_prev && gap > 0.15 && all_p > 1e-3 {
-                b.peak = 1.0;
+                b.peak = b.peak.max(loud_all);
                 a.last_peak = Some(now);
             } else {
                 b.peak -= b.peak * clamp01(dt * 10.0);

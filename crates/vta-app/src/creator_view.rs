@@ -1065,13 +1065,13 @@ fn music_ui(p: &PluginData, bands: &crate::music::Bands) -> (f32, [f32; 3], [f32
 }
 
 /// The theme's MusicUI screenShake at `t` seconds, as the plugin moves the pages: (x, y) in Vita
-/// screen pixels. The plugin's rumble: four sines, up to 24 px at full music and sensitivity 1.
+/// screen pixels. The plugin's rumble: four sines, up to 16 px at full music and sensitivity 1.
 fn screen_shake(p: &PluginData, bands: &crate::music::Bands, t: f32) -> (f32, f32) {
     use vta_core::plugin_settings as ps;
     let Some((band, nums)) = ps::music_ui(p, "screenShake") else { return (0.0, 0.0) };
     let Some(b) = crate::music::Bands::index(&band) else { return (0.0, 0.0) };
     let sens = nums.first().copied().unwrap_or(0.5).clamp(0.0, 1.0);
-    let a = 24.0 * sens * bands.band(b);
+    let a = 16.0 * sens * bands.band(b);
     let t = t % 60.0;
     let tau = std::f32::consts::TAU;
     let x = a * (0.6 * (tau * 13.1 * t).sin() + 0.4 * (tau * 21.7 * t + 1.3).sin());
