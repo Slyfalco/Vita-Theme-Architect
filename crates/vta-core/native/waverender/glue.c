@@ -45,6 +45,7 @@ float music_band(const vta_music *m, int band) {
 	case MB_MID: return m->mid;
 	case MB_TREBLE: return m->treble;
 	case MB_BEAT: return m->beat;
+	case MB_PEAK: return m->peak;
 	default: return band >= MB_BAR0 && band < MB_BAR0 + MUSIC_BARS ? m->bars[band - MB_BAR0] : 0.0f;
 	}
 }
@@ -101,9 +102,10 @@ int vta_app_wr_morph(void *p, const vta_wavefx *g, float secs) {
 	return 0;
 }
 
-void vta_app_wr_music(int playing, float level, float bass, float mid, float treble, float beat, const float *bars) {
+void vta_app_wr_music(int playing, float level, float bass, float mid, float treble, float beat, float peak,
+                      const float *bars) {
 	M.playing = playing;
-	M.level = level, M.bass = bass, M.mid = mid, M.treble = treble, M.beat = beat;
+	M.level = level, M.bass = bass, M.mid = mid, M.treble = treble, M.beat = beat, M.peak = peak;
 	for (int i = 0; i < MUSIC_BARS; i++)
 		M.bars[i] = bars ? bars[i] : 0.0f;
 }

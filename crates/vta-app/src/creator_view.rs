@@ -1064,6 +1064,21 @@ fn music_ui(p: &PluginData, bands: &crate::music::Bands) -> (f32, [f32; 3], [f32
     (scale, tint("iconTint"), tint("statusTint"))
 }
 
+/// The theme's MusicUI screenShake at `t` seconds, as the plugin moves the pages: (x, y) in Vita
+/// screen pixels. The plugin's rumble: four sines, up to 24 px at full music and sensitivity 1.
+fn screen_shake(p: &PluginData, bands: &crate::music::Bands, t: f32) -> (f32, f32) {
+    use vta_core::plugin_settings as ps;
+    let Some((band, nums)) = ps::music_ui(p, "screenShake") else { return (0.0, 0.0) };
+    let Some(b) = crate::music::Bands::index(&band) else { return (0.0, 0.0) };
+    let sens = nums.first().copied().unwrap_or(0.5).clamp(0.0, 1.0);
+    let a = 24.0 * sens * bands.band(b);
+    let t = t % 60.0;
+    let tau = std::f32::consts::TAU;
+    let x = a * (0.6 * (tau * 13.1 * t).sin() + 0.4 * (tau * 21.7 * t + 1.3).sin());
+    let y = a * (0.6 * (tau * 15.3 * t + 0.7).sin() + 0.4 * (tau * 19.9 * t + 2.1).sin());
+    (x, y)
+}
+
 fn rgb(c: [f32; 3]) -> slint::Color {
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     slint::Color::from_rgb_u8(u(c[0]), u(c[1]), u(c[2]))
@@ -1632,6 +1647,9 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         c.set_sim_mu_scale(scale);
         c.set_sim_mu_icon(rgb(icon));
         c.set_sim_mu_status(rgb(status));
+        let (sx, sy) = STATE.with(|s| screen_shake(&s.borrow().plugin, &bands, started.elapsed().as_secs_f32()));
+        c.set_sim_shake_x(sx);
+        c.set_sim_shake_y(sy);
         let look = (plugin_gen(), sim_plugin_look(&c));
         if SIM_LOOK_KEY.with(|k| k.get()) != Some(look) {
             STATE.with(|s| apply_sim_look(&c, &s.borrow()));

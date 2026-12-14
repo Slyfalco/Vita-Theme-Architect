@@ -64,11 +64,11 @@ pub struct Emitter {
 }
 
 /// A music setting `"band n..."` as the plugin reads it: the band (`MB_*`: level bass mid treble
-/// beat, then bar0..bar15) and `n` numbers (missing ones 0), clamped to -1..10. None: off.
+/// beat peak, then bar0..bar15) and `n` numbers (missing ones 0), clamped to -1..10. None: off.
 pub fn band_attr(attrs: &[(String, String)], name: &str, n: usize) -> Option<(usize, Vec<f32>)> {
     let v = attr(attrs, name)?.trim();
     let (w, rest) = v.split_once(char::is_whitespace).unwrap_or((v, ""));
-    let band = match ["level", "bass", "mid", "treble", "beat"].iter().position(|b| *b == w) {
+    let band = match crate::plugin_settings::MUSIC_BANDS.iter().position(|b| *b == w) {
         Some(i) => i,
         None => {
             let k = w.strip_prefix("bar").filter(|k| (1..=2).contains(&k.len()) && k.bytes().all(|c| c.is_ascii_digit()))?;
@@ -76,7 +76,7 @@ pub fn band_attr(attrs: &[(String, String)], name: &str, n: usize) -> Option<(us
             if k >= 16 {
                 return None;
             }
-            5 + k
+            crate::plugin_settings::MUSIC_BANDS.len() + k
         }
     };
     let mut nums = floats(rest);

@@ -336,7 +336,7 @@ pub fn set_setting(p: &mut PluginData, elem: &str, key: &str, value: Option<&str
 // ------------------------------------------------------------------ music UI
 
 /// The music bands the plugin follows (`bar0`..`bar15` work too).
-pub const MUSIC_BANDS: [&str; 5] = ["level", "bass", "mid", "treble", "beat"];
+pub const MUSIC_BANDS: [&str; 6] = ["level", "bass", "mid", "treble", "beat", "peak"];
 
 /// `<MusicUI iconPulse="band amount" iconTint="band amount r g b" statusTint="band amount r g b"/>`:
 /// one of its attributes as (band, numbers).

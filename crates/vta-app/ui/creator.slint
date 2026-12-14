@@ -209,6 +209,9 @@ export global Creator {
     in property <float> sim-mu-scale: 1;
     in property <color> sim-mu-icon: white;
     in property <color> sim-mu-status: white;
+    // MusicUI screenShake this frame: how far the pages are moved (Vita screen pixels, y down)
+    in property <float> sim-shake-x;
+    in property <float> sim-shake-y;
     // the home icons drawn as the Vita draws them (in 3D through its camera, moved by the
     // plugin's animations): one frame of them, and which one is at a point
     // (the last image: the page picture, which the bubbles reflect)
@@ -1176,6 +1179,11 @@ export component VitaStage inherits Rectangle {
     in property <float> mu-scale: 1;
     in property <color> mu-icon: white;
     in property <color> mu-status: white;
+    // the pages' shake (Vita screen pixels): picture, page effects and icons move, the wave stays
+    in property <float> shake-x;
+    in property <float> shake-y;
+    property <length> sx: root.shake-x * root.width / 960;
+    property <length> sy: root.shake-y * root.height / 544;
     pure function mul(a: color, t: color) -> color {
         rgba(a.red * t.red / 255, a.green * t.green / 255, a.blue * t.blue / 255, a.alpha / 255)
     }
@@ -1496,7 +1504,8 @@ export component VitaStage inherits Rectangle {
     property <bool> strip-turns: root.app-anim && root.la-index >= 0 && root.la-index < root.bubbles.length
         && root.card-in >= 1 && root.la-close-at < 0 && root.la-strip > -0.999 && root.la-strip < -0.001;
     Image {
-        x: root.home-x;
+        x: root.home-x + root.sx;
+        y: root.sy;
         width: root.width;
         height: root.height;
         source: root.wall-from < root.pages.length ? root.pages[root.wall-from] : @image-url("");
@@ -1505,7 +1514,8 @@ export component VitaStage inherits Rectangle {
         opacity: 1 - clamp((root.t - root.wall-at) / 200, 0, 1);
     }
     Image {
-        x: root.home-x;
+        x: root.home-x + root.sx;
+        y: root.sy;
         width: root.width;
         height: root.height;
         source: root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url("");
@@ -1515,7 +1525,8 @@ export component VitaStage inherits Rectangle {
     }
     // Effects in front of the page picture, behind the icons.
     if root.fx-on: Image {
-        x: root.home-x;
+        x: root.home-x + root.sx;
+        y: root.sy;
         width: root.width;
         height: root.height;
         source: root.fx-behind-icons;
@@ -1539,6 +1550,8 @@ export component VitaStage inherits Rectangle {
         height: 0;
     }
     Image {
+        x: root.sx;
+        y: root.sy;
         width: root.width;
         height: root.height;
         // (its own size never sizes the stage)
@@ -1572,7 +1585,8 @@ export component VitaStage inherits Rectangle {
     }
     // Effects in front of the icons.
     if root.fx-on: Image {
-        x: root.home-x;
+        x: root.home-x + root.sx;
+        y: root.sy;
         width: root.width;
         height: root.height;
         source: root.fx-front;
@@ -2703,6 +2717,8 @@ component SimPanel inherits Panel {
                 mu-scale: Creator.sim-plugin-look ? Creator.sim-mu-scale : 1;
                 mu-icon: Creator.sim-plugin-look ? Creator.sim-mu-icon : white;
                 mu-status: Creator.sim-plugin-look ? Creator.sim-mu-status : white;
+                shake-x: Creator.sim-plugin-look ? Creator.sim-shake-x : 0;
+                shake-y: Creator.sim-plugin-look ? Creator.sim-shake-y : 0;
                 depth-strength: Creator.sim-depth-strength;
                 motion-x: Creator.sim-motion-x;
                 motion-y: Creator.sim-motion-y;

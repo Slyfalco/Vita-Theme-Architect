@@ -57,7 +57,7 @@ Pick no layer to see these.
 
 ## Music
 
-The home screen can follow the theme's background music. For each of Icons pulse, Icons tint and Status bar tint, pick what it follows (the whole music, bass, mids, treble or the beat), then how much (the sensitivity) and, for the tints, the colour. Off turns it off. Tilt motion and Tilt strength do the same for the Vita's tilt: Off, or the icons float, turn, or both.
+The home screen can follow the theme's background music. For each of Icons pulse, Icons tint and Status bar tint, pick what it follows (the whole music, bass, mids, treble, the beat, or peaks: any loud hit such as a drum or a drop), then how much (the sensitivity) and, for the tints, the colour. Off turns it off. Screen shake shakes the page (its picture, its effects and the icons; the wave and status bar stay still): switch it on, pick what it follows, and set the sensitivity. Tilt motion and Tilt strength do the same for the Vita's tilt: Off, or the icons float, turn, or both.
 
 ## System icons
 

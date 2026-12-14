@@ -12,8 +12,8 @@ const MUSIC_BARS: usize = 16;
 pub const STYLES: [&str; 7] = ["ribbon", "line", "fill", "fillUp", "dots", "bars", "sheet"];
 /// Curve shapes (`WS_*`).
 pub const SHAPES: [&str; 8] = ["sine", "saw", "square", "triangle", "noise", "flat", "spectrum", "spectrumMid"];
-/// Music bands (`MB_*`): level bass mid treble beat, then bar0..bar15.
-pub const BANDS: [&str; 5] = ["level", "bass", "mid", "treble", "beat"];
+/// Music bands (`MB_*`): level bass mid treble beat peak, then bar0..bar15.
+pub const BANDS: [&str; 6] = crate::plugin_settings::MUSIC_BANDS;
 
 /// The plugin's `vta_wlayer`.
 #[repr(C)]
@@ -91,7 +91,7 @@ extern "C" {
     fn vta_app_wr_new(g: *const WaveFx, fps: f32) -> *mut std::ffi::c_void;
     fn vta_app_wr_set(v: *mut std::ffi::c_void, g: *const WaveFx);
     fn vta_app_wr_morph(v: *mut std::ffi::c_void, g: *const WaveFx, secs: f32) -> i32;
-    fn vta_app_wr_music(playing: i32, level: f32, bass: f32, mid: f32, treble: f32, beat: f32, bars: *const f32);
+    fn vta_app_wr_music(playing: i32, level: f32, bass: f32, mid: f32, treble: f32, beat: f32, peak: f32, bars: *const f32);
     fn vta_app_wr_frame(v: *mut std::ffi::c_void, f: i32, rgba: *mut u8);
     fn vta_app_wr_free(v: *mut std::ffi::c_void);
 }
@@ -152,7 +152,7 @@ fn band_attr(a: &[(String, String)], name: &str) -> Option<(i32, f32)> {
             if k >= MUSIC_BARS {
                 return None;
             }
-            5 + k as i32
+            (BANDS.len() + k) as i32
         }
     };
     let m = floats(rest).first().copied().unwrap_or(0.0).clamp(-1.0, 10.0);
@@ -626,7 +626,7 @@ impl Drop for WaveSim {
 /// harness), so music settings can be seen without a song.
 pub fn set_music(t: Option<f32>) {
     match t {
-        None => unsafe { vta_app_wr_music(0, 0.0, 0.0, 0.0, 0.0, 0.0, std::ptr::null()) },
+        None => unsafe { vta_app_wr_music(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::ptr::null()) },
         Some(t) => {
             let mut bars = [0f32; MUSIC_BARS];
             for (i, b) in bars.iter_mut().enumerate() {
@@ -636,14 +636,15 @@ pub fn set_music(t: Option<f32>) {
             let beat = (1.0 - (t * 2.0).fract() * 4.0).max(0.0);
             let mid = 0.45 + 0.3 * (t * 2.3 + 1.0).sin();
             let treble = 0.4 + 0.3 * (t * 5.1).sin();
-            unsafe { vta_app_wr_music(1, 0.5, bass, mid, treble, beat, bars.as_ptr()) };
+            let peak = (1.0 - (t * 2.0 + 0.5).fract() * 6.0).max(0.0);
+            unsafe { vta_app_wr_music(1, 0.5, bass, mid, treble, beat, peak, bars.as_ptr()) };
         }
     }
 }
 
-/// The music the previews play along to, as measured: (level, bass, mid, treble, beat), the bars.
-pub fn set_music_bands(level: f32, bass: f32, mid: f32, treble: f32, beat: f32, bars: &[f32; MUSIC_BARS]) {
-    unsafe { vta_app_wr_music(1, level, bass, mid, treble, beat, bars.as_ptr()) };
+/// The music the previews play along to, as measured: (level, bass, mid, treble, beat, peak), the bars.
+pub fn set_music_bands(level: f32, bass: f32, mid: f32, treble: f32, beat: f32, peak: f32, bars: &[f32; MUSIC_BARS]) {
+    unsafe { vta_app_wr_music(1, level, bass, mid, treble, beat, peak, bars.as_ptr()) };
 }
 
 #[cfg(test)]

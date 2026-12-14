@@ -24,7 +24,7 @@ const DEPTH: [&str; 4] = ["Off", "Float", "Turn", "Both"];
 const DEPTH_KEYS: [&str; 4] = ["off", "float", "turn", "both"];
 const LAYOUTS: [&str; 4] = ["Grid (stock)", "Book", "Sphere", "Inside a sphere"];
 const LAYOUT_KEYS: [&str; 4] = ["grid", "book", "sphere", "sphereInside"];
-const BAND_NAMES: [&str; 6] = ["Off", "Whole music", "Bass", "Mids", "Treble", "Beat"];
+const BAND_NAMES: [&str; 7] = ["Off", "Whole music", "Bass", "Mids", "Treble", "Beat", "Peaks"];
 /// (attribute, label, amount range, has a colour): the plugin's `MusicUI` settings.
 const MUSIC_UI: [(&str, &str, (f32, f32, f32), bool); 3] = [
     ("iconPulse", "Icons pulse", (-0.3, 0.3, 0.01), false),
@@ -68,6 +68,9 @@ const WAVE_LABELS: [(&str, f32, f32, f32, &str); 19] = [
 const PAGE: &str = "THIS PAGE";
 const THEME: &str = "WHOLE THEME";
 const MUSIC: &str = "MUSIC";
+const SHAKE: &str = "SCREEN SHAKE";
+/// A new screen shake: on the music's peaks, half sensitivity (the plugin's default amount).
+const SHAKE_DEFAULT: f32 = 0.5;
 const ICONS: &str = "SYSTEM ICONS";
 const RESET: &str = "START AGAIN";
 const PICK: &str = "WAVE";
@@ -204,6 +207,16 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
                     r.push(format!("mu.{key}.{}", k + 1), &format!("{label} {c}"), MUSIC, 0, v[k + 1], (0.0, 1.0, 0.01), "", &[], Color::default());
                 }
             }
+        }
+
+        // Screen shake: its own switch, then what it follows and how hard
+        let shake = ps::music_ui(p, "screenShake");
+        r.switch("sh.on", "Screen shake", SHAKE, shake.is_some());
+        if let Some((band, nums)) = &shake {
+            let at = ps::MUSIC_BANDS.iter().position(|n| n == band).unwrap_or(0);
+            r.choice("sh.band", "Follows", SHAKE, &BAND_NAMES[1..], at);
+            let sens = nums.first().copied().unwrap_or(SHAKE_DEFAULT).clamp(0.0, 1.0);
+            r.push("sh.sens".into(), "Sensitivity", SHAKE, 0, sens, (0.0, 1.0, 0.01), "", &[], Color::default());
         }
 
         system_icon_cards(&mut r, p);
@@ -372,6 +385,16 @@ pub fn set(app: &AppWindow, page: u32, key: &str, v: f32) -> bool {
             }
         }),
         "cw.all" => SHOW_ALL.with(|c| c.set(v > 0.5)),
+        "sh.on" => edit(&|p| ps::set_music_ui(p, "screenShake", (v > 0.5).then_some(("peak", &[SHAKE_DEFAULT][..])))),
+        "sh.band" => edit(&|p| {
+            let sens = ps::music_ui(p, "screenShake").and_then(|(_, n)| n.first().copied()).unwrap_or(SHAKE_DEFAULT);
+            let band = ps::MUSIC_BANDS[i.min(ps::MUSIC_BANDS.len() - 1)];
+            ps::set_music_ui(p, "screenShake", Some((band, &[sens][..])));
+        }),
+        "sh.sens" => edit(&|p| {
+            let band = ps::music_ui(p, "screenShake").map(|(b, _)| b).unwrap_or_else(|| "peak".into());
+            ps::set_music_ui(p, "screenShake", Some((&band, &[v.clamp(0.0, 1.0)][..])));
+        }),
 
         _ => {
             if let Some(rest) = key.strip_prefix("mu.") {

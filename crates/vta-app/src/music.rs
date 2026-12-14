@@ -20,11 +20,13 @@ pub struct Bands {
     pub mid: f32,
     pub treble: f32,
     pub beat: f32,
+    /// 1 on any loud hit in the music, then falls away quickly.
+    pub peak: f32,
     pub bars: [f32; BARS],
 }
 
 impl Bands {
-    /// A band by the plugin's number (`MB_*`: level bass mid treble beat, then bar0..bar15).
+    /// A band by the plugin's number (`MB_*`: level bass mid treble beat peak, then bar0..bar15).
     pub fn band(&self, b: usize) -> f32 {
         match b {
             0 => self.level,
@@ -32,17 +34,18 @@ impl Bands {
             2 => self.mid,
             3 => self.treble,
             4 => self.beat,
-            _ => self.bars.get(b - 5).copied().unwrap_or(0.0),
+            5 => self.peak,
+            _ => self.bars.get(b - 6).copied().unwrap_or(0.0),
         }
     }
 
     /// A band by name (`bass`, `bar3`, `bar03`...); None if unknown (the setting is off).
     pub fn index(name: &str) -> Option<usize> {
         let n = name.trim();
-        if let Some(i) = ["level", "bass", "mid", "treble", "beat"].iter().position(|b| *b == n) {
+        if let Some(i) = ["level", "bass", "mid", "treble", "beat", "peak"].iter().position(|b| *b == n) {
             return Some(i);
         }
-        n.strip_prefix("bar").and_then(|k| k.parse::<usize>().ok()).filter(|&k| k < BARS).map(|k| k + 5)
+        n.strip_prefix("bar").and_then(|k| k.parse::<usize>().ok()).filter(|&k| k < BARS).map(|k| k + 6)
     }
 }
 
@@ -81,17 +84,23 @@ struct Analyser {
     bass_avg: f32,
     bass_prev: f32,
     last_beat: Option<Instant>,
+    all_avg: f32,
+    all_prev: f32,
+    last_peak: Option<Instant>,
     last: Option<Instant>,
 }
 
 thread_local! {
     static AN: std::cell::RefCell<Analyser> = const {
         std::cell::RefCell::new(Analyser {
-            bands: Bands { playing: false, level: 0.0, bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, bars: [0.0; BARS] },
+            bands: Bands { playing: false, level: 0.0, bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, peak: 0.0, bars: [0.0; BARS] },
             peak_db: -60.0,
             bass_avg: 0.0,
             bass_prev: 0.0,
             last_beat: None,
+            all_avg: 0.0,
+            all_prev: 0.0,
+            last_peak: None,
             last: None,
         })
     };
@@ -167,7 +176,7 @@ pub fn bands() -> Bands {
             let hz = rate / N as f32;
             let mut f = 40.0f32;
             let mut lo = ((f / hz + 0.5) as usize).max(1);
-            let (mut db, mut top, mut bass_p, mut centre) = ([0f32; BARS], -120f32, 0f32, [0f32; BARS]);
+            let (mut db, mut top, mut bass_p, mut all_p, mut centre) = ([0f32; BARS], -120f32, 0f32, 0f32, [0f32; BARS]);
             for k in 0..BARS {
                 let f2 = f * 1.454_215_4;
                 let hi = ((f2 / hz + 0.5) as usize).max(lo + 1).min(N / 2);
@@ -176,6 +185,7 @@ pub fn bands() -> Bands {
                 if centre[k] < 160.0 {
                     bass_p += p;
                 }
+                all_p += p;
                 // a full-scale sine is about 0 dB
                 db[k] = 10.0 * (p * (16.0 / (N * N) as f32) + 1e-12).log10();
                 top = top.max(db[k]);
@@ -201,6 +211,16 @@ pub fn bands() -> Bands {
                 b.beat -= b.beat * clamp01(dt * 8.0);
             }
             a.bass_prev = bass_p;
+            // peak: the whole music's power jumping well over its recent average (any loud hit)
+            a.all_avg += (all_p - a.all_avg) * clamp01(dt * 2.0);
+            let gap = a.last_peak.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(9.0);
+            if all_p > a.all_avg * 1.5 && all_p > a.all_prev && gap > 0.15 && all_p > 1e-3 {
+                b.peak = 1.0;
+                a.last_peak = Some(now);
+            } else {
+                b.peak -= b.peak * clamp01(dt * 10.0);
+            }
+            a.all_prev = all_p;
             let (mut sum, mut cnt) = ([0f32; 3], [0f32; 3]);
             for k in 0..BARS {
                 let g = if centre[k] < 250.0 {
@@ -222,6 +242,7 @@ pub fn bands() -> Bands {
                 *v = (*v - 1.8 * dt).max(0.0);
             }
             b.beat -= b.beat * clamp01(dt * 8.0);
+            b.peak -= b.peak * clamp01(dt * 10.0);
             for v in [&mut b.level, &mut b.bass, &mut b.mid, &mut b.treble] {
                 *v = (*v - 1.8 * dt).max(0.0);
             }
@@ -246,7 +267,8 @@ mod tests {
         assert!(b.playing);
         assert!(b.bass > 0.2, "{b:?}");
         assert!(b.bass > b.treble * 4.0, "{b:?}");
-        assert_eq!(Bands::index("bar03"), Some(8));
+        assert_eq!(Bands::index("bar03"), Some(9));
+        assert_eq!(Bands::index("peak"), Some(5));
         assert_eq!(Bands::index("bass"), Some(1));
         assert_eq!(Bands::index("bar16"), None);
     }

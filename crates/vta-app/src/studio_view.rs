@@ -676,7 +676,7 @@ fn band_name(band: i32) -> String {
     let i = band - 1;
     match waverender::BANDS.get(i.max(0) as usize) {
         Some(n) if i >= 0 => n.to_string(),
-        _ => format!("bar {}", i - 5),
+        _ => format!("bar {}", i - waverender::BANDS.len() as i32),
     }
 }
 

@@ -514,7 +514,7 @@ impl FxStage {
                         let frame = sim.frame();
                         if cache.as_ref().map(|c| c.0) != Some(frame) {
                             match bands {
-                                Some(b) => waverender::set_music_bands(b.level, b.bass, b.mid, b.treble, b.beat, &b.bars),
+                                Some(b) => waverender::set_music_bands(b.level, b.bass, b.mid, b.treble, b.beat, b.peak, &b.bars),
                                 None => waverender::set_music(None),
                             }
                             let mut px = vec![Px::default(); (W * H) as usize];
