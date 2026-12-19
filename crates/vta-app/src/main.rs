@@ -457,6 +457,7 @@ fn dev_preselect(app: &App) {
                         }
                     }
                     ("music", _) => st.set_music(true),
+                    ("pause", _) => st.set_playing(false),
                     (k, Ok(v)) => st.invoke_set_field(k.into(), v),
                     _ => {}
                 }

@@ -719,6 +719,8 @@ struct Stage {
     strip: AppStrip,
     last_t: f32,
     last_folder_t: f32,
+    /// the idle clock (ms): stands still while the preview is paused
+    idle_t: f32,
     drawn: Vec<Drawn>,
     folder_drawn: Vec<Drawn>,
     out: (usize, usize),
@@ -782,6 +784,7 @@ fn stage(st: &mut HashMap<i32, Stage>, sim: i32, t: f32) -> &mut Stage {
         strip: AppStrip::default(),
         last_t: t,
         last_folder_t: t,
+        idle_t: t,
         drawn: Vec::new(),
         folder_drawn: Vec::new(),
         out: (1, 1),
@@ -810,8 +813,14 @@ fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint:
     STAGES.with(|st| {
         let mut st = st.borrow_mut();
         let stage = stage(&mut st, f.sim, f.t);
-        let dt = ((f.t - stage.last_t) / 1000.0).clamp(0.0, 0.1);
+        let mut dt = ((f.t - stage.last_t) / 1000.0).clamp(0.0, 0.1);
         stage.last_t = f.t;
+        // (paused: what moves by itself stands still; swipes and the Vita's turn still work)
+        if f.paused {
+            dt = 0.0;
+        }
+        stage.idle_t += dt * 1000.0;
+        let idle = stage.idle_t;
         let (page_out, icon_out) = stage.home.frame(&anims, f.plane * PAGE_H, pages, &icons, (f.motion_x, f.motion_y), dt);
         stage.drawn.clear();
         stage.out = (w, h);
@@ -824,7 +833,7 @@ fn draw_home(f: &HomeFrame, bubbles: &[SimBubble], fonts: &slint::ModelRc<slint:
         }
 
         // the stock idle sway: the whole home plane tilting slowly in 3D (a 12.55 s cycle)
-        let sway = f.t / 12550.0 * std::f32::consts::TAU;
+        let sway = idle / 12550.0 * std::f32::consts::TAU;
         let tilt_x = 0.129 * (sway + std::f32::consts::PI).cos();
         let tilt_y = 0.148 * (sway + 78f32.to_radians()).cos();
         let shift_x = 0.0034 * (sway + 6f32.to_radians()).cos();
@@ -1287,6 +1296,7 @@ mod tests {
                     home_shown: true,
                     pressed: -1,
                     mu_scale: 1.0,
+                    paused: false,
                     mu_icon: slint::Color::from_rgb_u8(255, 255, 255),
                     motion_x: motion.0,
                     motion_y: motion.1,
@@ -1372,6 +1382,7 @@ mod tests {
                     home_shown: true,
                     pressed: -1,
                     mu_scale: 1.0,
+                    paused: false,
                     mu_icon: slint::Color::from_rgb_u8(255, 255, 255),
                     motion_x: 0.0,
                     motion_y: 0.0,

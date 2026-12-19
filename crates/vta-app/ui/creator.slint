@@ -87,6 +87,8 @@ export struct HomeFrame {
     depth-strength: int,
     show: bool,
     plugin: bool,
+    // (the preview is paused: idle movement stands still)
+    paused: bool,
 }
 
 // One frame of an open folder's apps (home3d.rs): open = how far it has opened (0..1),
@@ -1262,6 +1264,8 @@ export component VitaStage inherits Rectangle {
     callback app-closed(int);
     in-out property <int> page;
     in-out property <bool> locked;
+    // (the preview is paused: the icons' idle movement stands still)
+    in property <bool> paused;
     // UI sound to play: tap, open, swipe, peel, back.
     callback sound(string);
 
@@ -1581,6 +1585,7 @@ export component VitaStage inherits Rectangle {
             depth-strength: root.depth-strength,
             show: root.show-icons,
             plugin: root.plugin-anims,
+            paused: root.paused,
         }, root.bubbles, root.font-colors, root.show-picture && root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url(""));
     }
     // Effects in front of the icons.
@@ -1621,6 +1626,7 @@ export component VitaStage inherits Rectangle {
             depth-strength: root.depth-strength,
             show: root.show-icons,
             plugin: root.plugin-anims,
+            paused: root.paused,
         }, root.bubbles, root.font-colors, [
             root.fx-on ? root.fx-behind-picture : @image-url(""),
             root.show-picture && root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url(""),

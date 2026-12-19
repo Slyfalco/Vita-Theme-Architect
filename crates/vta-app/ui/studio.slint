@@ -838,11 +838,12 @@ export component StudioPage inherits Rectangle {
                                 tilt(h, x, y) => { Studio.tilt(h, x, y); }
                                 depth-style: Creator.sim-depth-style;
                                 depth-strength: Creator.sim-depth-strength;
-                                mu-scale: Creator.sim-mu-scale;
-                                mu-icon: Creator.sim-mu-icon;
-                                mu-status: Creator.sim-mu-status;
-                                shake-x: Creator.sim-shake-x;
-                                shake-y: Creator.sim-shake-y;
+                                mu-scale: Studio.playing ? Creator.sim-mu-scale : 1;
+                                mu-icon: Studio.playing ? Creator.sim-mu-icon : white;
+                                mu-status: Studio.playing ? Creator.sim-mu-status : white;
+                                shake-x: Studio.playing ? Creator.sim-shake-x : 0;
+                                shake-y: Studio.playing ? Creator.sim-shake-y : 0;
+                                paused: !Studio.playing;
                                 motion-x: Studio.motion-x;
                                 motion-y: Studio.motion-y;
                             }
