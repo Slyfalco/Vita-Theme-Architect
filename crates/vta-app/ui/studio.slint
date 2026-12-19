@@ -81,6 +81,9 @@ export global Studio {
     // the memory meter: the page's share of the plugin's own memory and of the small-picture
     // pool (1 = full), as text, and what it means (level 0 fine, 1 stutters, 2 won't all show)
     in property <float> mem-used;
+    // (the plugin's own share at the start of the bar, and where its cap is)
+    in property <float> mem-base;
+    in property <float> mem-cap: 1;
     in property <float> mem-pool;
     in property <string> mem-text;
     in property <string> mem-pool-text;
@@ -466,6 +469,9 @@ component LayerRow inherits Rectangle {
 // A thin bar filled to `value` (1 = full), coloured by how full it is.
 component MeterBar inherits Rectangle {
     in property <float> value;
+    // (optional: a first part drawn dimmer, and a mark where the limit is)
+    in property <float> base;
+    in property <float> mark: 0;
     height: 6px;
     border-radius: 3px;
     background: Palette.inset;
@@ -473,8 +479,21 @@ component MeterBar inherits Rectangle {
         x: 0;
         width: parent.width * clamp(root.value, 0, 1);
         border-radius: 3px;
-        background: root.value > 1 ? Palette.danger : root.value > 0.85 ? Palette.warning : Palette.accent;
+        background: (root.mark > 0 && root.value > root.mark) || root.value > 1 ? Palette.danger : root.value > 0.85 ? Palette.warning : Palette.accent;
         animate width { duration: 200ms; }
+    }
+    if root.base > 0: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.base, 0, 1);
+        border-radius: 3px;
+        background: Palette.text-lo;
+    }
+    if root.mark > 0: Rectangle {
+        x: parent.width * clamp(root.mark, 0, 1) - 1px;
+        y: -3px;
+        width: 2px;
+        height: parent.height + 6px;
+        background: Palette.text-mid;
     }
 }
 
@@ -493,7 +512,7 @@ component MemoryMeter inherits VerticalLayout {
             vertical-alignment: center;
         }
     }
-    MeterBar { value: Studio.mem-used; }
+    MeterBar { value: Studio.mem-used; base: Studio.mem-base; mark: Studio.mem-cap; }
     HorizontalLayout {
         spacing: 6px;
         VerticalLayout {

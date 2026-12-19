@@ -7,8 +7,8 @@
 //! - **Picture pool** (`POOL_BUDGET`): small PNGs (96x96 or less) are decoded into the home
 //!   screen's own picture pool, which has ~90 KB free; the plugin leaves 64 KB of it alone.
 //!
-//! Measured on hardware: SceShell refused a memory block with ~2.2 MB in use (its real budget
-//! with a theme showing; the plugin caps itself at 1.75 MB under that). A page's pictures load
+//! Measured on hardware (see `SHELL_SPARE`): the home screen has ~2 MB spare whatever the theme;
+//! the plugin takes ~112 KB of it, and caps its pictures and video at 1.75 MB. A page's pictures load
 //! while it shows and are freed after it fades out. Over the budget, what doesn't fit waits and
 //! shows only once memory is freed; two neighbouring pages that don't fit together make every
 //! swipe between them free one page then load the other: a visible hitch, and the new page's
@@ -21,6 +21,18 @@ use crate::theme::{PluginData, XmlNode};
 
 /// The plugin's own memory for pictures and video (`OWN_MAX_TOTAL`).
 pub const OWN_BUDGET: u64 = 1792 * 1024;
+/// What the home screen has spare with any theme showing (measured on a Vita, 2026-12-19: 2048
+/// KB with Sony's default theme and with a custom theme, on every page: the stock page's
+/// picture, wave and icons live in memory the home screen keeps for them, the same for every
+/// theme, so swiping costs nothing here).
+pub const SHELL_SPARE: u64 = 2048 * 1024;
+/// What the plugin itself takes of that whenever a theme uses it (measured: 1920-1936 KB left
+/// on pages without effects).
+pub const PLUGIN_BASE: u64 = 112 * 1024;
+/// The biggest single block the home screen could give once memory was broken up by effects
+/// coming and going (measured: 1008 KB with 1616 KB free). A picture needs one block, so one
+/// bigger than this may not load even when the total fits.
+pub const SAFE_BLOCK: u64 = 1008 * 1024;
 /// What effects may use of the home screen's picture pool: ~90 KB free, 64 KB kept spare.
 pub const POOL_BUDGET: u64 = (90 - 64) * 1024;
 /// A big picture file is read whole: larger ones don't load (`OWN_FILE_MAX`).
@@ -56,6 +68,16 @@ pub struct PageUse {
 impl PageUse {
     pub fn over(&self) -> bool {
         self.own > OWN_BUDGET || self.pool > POOL_BUDGET
+    }
+
+    /// What the page takes of the home screen's spare memory with the plugin running.
+    pub fn shell_use(&self) -> u64 {
+        PLUGIN_BASE + self.own
+    }
+
+    /// The effects whose picture needs one block bigger than `SAFE_BLOCK` (id, bytes).
+    pub fn big_blocks(&self) -> Vec<(i32, u64)> {
+        self.effects.iter().filter(|(_, c)| c.own > SAFE_BLOCK).map(|(id, c)| (*id, c.own)).collect()
     }
 }
 

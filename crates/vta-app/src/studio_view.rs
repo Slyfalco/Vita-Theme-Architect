@@ -553,13 +553,20 @@ fn memory_note(id: i32) -> String {
 /// The memory meter: what page `page` (0-based) takes of the Vita's memory for the plugin's
 /// pictures, and what that means on the console.
 fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
-    use plugin_memory::{human, OWN_BUDGET, POOL_BUDGET};
+    use plugin_memory::{human, OWN_BUDGET, PLUGIN_BASE, POOL_BUDGET, SHELL_SPARE};
     let s = app.global::<Studio>();
-    s.set_mem_used(mem.own as f32 / OWN_BUDGET as f32);
+    // the home screen's spare memory: the plugin's own share (while the theme uses it), then
+    // this page's effects; the stock page itself has memory of its own (the same for every theme)
+    let uses_plugin = !creator::plugin(|p| p.is_empty());
+    let used = if uses_plugin { mem.shell_use() } else { 0 };
+    s.set_mem_used(used as f32 / SHELL_SPARE as f32);
+    s.set_mem_base(if uses_plugin { PLUGIN_BASE as f32 / SHELL_SPARE as f32 } else { 0.0 });
+    s.set_mem_cap((PLUGIN_BASE + OWN_BUDGET) as f32 / SHELL_SPARE as f32);
     s.set_mem_pool(mem.pool as f32 / POOL_BUDGET as f32);
-    s.set_mem_text(format!("{} of {}", human(mem.own), human(OWN_BUDGET)).into());
+    s.set_mem_text(format!("{} of {}", human(used), human(SHELL_SPARE)).into());
     s.set_mem_pool_text(format!("Small pictures: {} of {}", human(mem.pool), human(POOL_BUDGET)).into());
-    // what it means: over (some won't show), else a swipe that hitches, else fine
+    // what it means: over (some won't show), else a picture that may not load, else a swipe
+    // that hitches, else fine
     let n = page_no(page);
     let pages = creator::home_pages().len() as u32;
     let hitch: Vec<String> = [n.wrapping_sub(1), n + 1]
@@ -567,16 +574,21 @@ fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
         .filter(|&k| k >= 1 && k <= pages && creator::swipe_short(n, k))
         .map(|k| k.to_string())
         .collect();
+    let big = mem.big_blocks();
     let (level, note) = if mem.over() {
         let over = mem.own.saturating_sub(OWN_BUDGET).max(mem.pool.saturating_sub(POOL_BUDGET));
         (2, format!("Over by {}: what doesn't fit won't show on the Vita.", human(over)))
     } else if mem.effects.iter().any(|(_, c)| c.problem.is_some()) {
         (2, "An effect's picture can't be loaded on the Vita (see its layer).".to_string())
+    } else if let Some((_, bytes)) = big.first() {
+        (1, format!("An effect needs {} in one piece: once memory is broken up the Vita may not have a piece that big, so keep big pictures under 1 MB.", human(*bytes)))
     } else if !hitch.is_empty() {
         let pl = if hitch.len() == 1 { "page" } else { "pages" };
         (1, format!("Swiping to {pl} {} stutters: the two pages don't fit in memory together.", hitch.join(" and ")))
+    } else if !uses_plugin {
+        (0, "Without the plugin the theme uses none of this: the page's picture, wave and icons have memory of their own.".to_string())
     } else if mem.own + mem.pool == 0 {
-        (0, "Nothing on this page needs extra memory.".to_string())
+        (0, format!("Only the plugin itself ({}). The page's picture, wave and icons have memory of their own.", human(PLUGIN_BASE)))
     } else {
         (0, "Fits, and swipes to the pages either side run smoothly.".to_string())
     };
