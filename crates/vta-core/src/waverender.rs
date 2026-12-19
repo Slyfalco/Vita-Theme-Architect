@@ -488,14 +488,14 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         key: "ps3",
         name: "PS3 style",
-        about: "Soft white see-through sheets on a deep red sky.",
-        xml: r#"<WaveRender area="0 120 960 330" blend="add" style="sheet" color="0.75 0.85 1" edge="1 1 1" alpha="0.35" glow="0.5" speedMusic="level 0.5"><Sky top="0.30 0.02 0.08" horizon="0.62 0.12 0.22" bottom="0.25 0.02 0.07" at="0.5"/><Layer thickness="0.22" height="0.16" twist="1.2" speed="0.5" waves="0.7"/><Layer thickness="0.16" height="0.16" twist="1.6" speed="0.6" waves="0.9" phase="2.1" y="0.52"/><Layer thickness="0.07" height="0.16" twist="0.8" speed="0.7" waves="1.1" phase="4" alpha="0.2" glow="0.7" strands="6"/></WaveRender>"#,
+        about: "Faint see-through sheets that fold slowly, on a deep red sky.",
+        xml: r#"<WaveRender area="0 90 960 380" blend="add" style="sheet" color="1 1 1" edge="1 1 1" alpha="0.13" glow="0.25" speedMusic="level 0.4"><Sky top="0.33 0.03 0.10" horizon="0.72 0.16 0.26" bottom="0.28 0.03 0.08" at="0.45"/><Layer thickness="0.4" height="0.22" twist="0.45" speed="0.22" waves="0.45"/><Layer thickness="0.32" height="0.2" twist="0.6" speed="0.28" waves="0.55" phase="2.4" y="0.56"/><Layer thickness="0.28" height="0.18" twist="0.35" speed="0.33" waves="0.5" phase="4.2" y="0.46" alpha="0.1"/><Layer thickness="0.2" height="0.14" twist="0.8" speed="0.4" waves="0.6" phase="1.1" y="0.5" alpha="0.08" glow="0.4"/></WaveRender>"#,
     },
     Preset {
         key: "psp",
         name: "PSP style",
-        about: "A broad sheet with fine light strands, on blue.",
-        xml: r#"<WaveRender area="0 120 960 330" blend="add" style="sheet" color="0.8 0.9 1" edge="1 1 1" glow="0.6"><Sky top="0.05 0.10 0.30" horizon="0.18 0.32 0.65" bottom="0.05 0.10 0.28" at="0.5"/><Layer thickness="0.25" height="0.12" twist="1" speed="0.4" waves="0.6" alpha="0.3" strands="10"/><Layer thickness="0.18" height="0.12" twist="1.4" speed="0.55" waves="0.8" phase="2.5" alpha="0.25"/></WaveRender>"#,
+        about: "A smooth bundle of soft glossy bands, on blue.",
+        xml: r#"<WaveRender area="0 110 960 360" blend="add" style="sheet" color="1 1 1" edge="1 1 1" alpha="0.1" glow="0.4"><Sky top="0.12 0.28 0.58" horizon="0.36 0.60 0.90" bottom="0.08 0.22 0.48" at="0.38"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" y="0.5"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" phase="0.35" y="0.52"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" phase="0.7" y="0.54"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" phase="1.05" y="0.56"/></WaveRender>"#,
     },
     Preset {
         key: "vita",
@@ -708,5 +708,53 @@ mod designer_tests {
         assert_eq!(l.style, 4);
         assert_eq!(l.color, [0.2, 1.0, 0.0]);
         println!("edge {:?} alpha {} glow {}", l.edge, l.alpha, l.glow);
+    }
+}
+
+#[cfg(test)]
+mod looks {
+    use super::*;
+
+    /// (VTA_LOOKS=<out dir> [VTA_LOOKS_XML=<file of WaveRender lines>]: each preset, or each line
+    /// of the file, drawn by the plugin's code over its sky at two moments, as <n>.png)
+    #[test]
+    #[ignore]
+    fn render_looks() {
+        let Some(out) = std::env::var_os("VTA_LOOKS") else { return };
+        let xmls: Vec<String> = match std::env::var_os("VTA_LOOKS_XML") {
+            Some(f) => std::fs::read_to_string(f).unwrap().lines().filter(|l| l.trim_start().starts_with('<')).map(String::from).collect(),
+            None => PRESETS.iter().map(|p| p.xml.to_string()).collect(),
+        };
+        for (n, xml) in xmls.iter().enumerate() {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let node = crate::theme::node_from_xml(doc.root_element());
+            let g = read(&node).unwrap();
+            let sky = read_sky(&node);
+            let mut sheet = image::RgbImage::new(960 * 2, 544);
+            let mut sim = WaveSim::new(&g).unwrap();
+            for k in 0..2 {
+                sim.step(if k == 0 { 2.0 } else { 3.3 });
+                let (w, h, px) = sim.draw();
+                for y in 0..544u32 {
+                    let f = y as f32 / 543.0;
+                    let bg = sky.as_ref().map(|(s, _)| sky_at(s, f)).unwrap_or([0.0, 0.0, 0.0]);
+                    for x in 0..960u32 {
+                        let mut c = [bg[0] * 255.0, bg[1] * 255.0, bg[2] * 255.0];
+                        let (ax, ay, aw, ah) = (g.area[0], g.area[1], g.area[2], g.area[3]);
+                        let (fx, fy) = ((x as f32 - ax) / aw, (y as f32 - ay) / ah);
+                        if (0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy) {
+                            let (sx, sy) = ((fx * w as f32) as u32, (fy * h as f32) as u32);
+                            let i = ((sy * w + sx) * 4) as usize;
+                            let a = px[i + 3] as f32 / 255.0;
+                            for ch in 0..3 {
+                                c[ch] = if g.add != 0 { c[ch] + px[i + ch] as f32 * a } else { c[ch] * (1.0 - a) + px[i + ch] as f32 * a };
+                            }
+                        }
+                        sheet.put_pixel(x + 960 * k, y, image::Rgb([c[0].min(255.0) as u8, c[1].min(255.0) as u8, c[2].min(255.0) as u8]));
+                    }
+                }
+            }
+            sheet.save(std::path::Path::new(&out).join(format!("{n}.png"))).unwrap();
+        }
     }
 }
