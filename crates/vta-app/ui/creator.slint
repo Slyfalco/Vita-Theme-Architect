@@ -3155,6 +3155,8 @@ export component CreatorPage inherits Rectangle {
 export global ColorPicker {
     in-out property <bool> open: false;
     in property <string> title;
+    // (off: an opaque colour, the alpha slider hidden)
+    in property <bool> has-alpha: true;
     in-out property <float> a: 255;
     in-out property <float> r: 255;
     in-out property <float> g: 255;
@@ -3241,7 +3243,7 @@ export component ColorPickerLayer inherits Rectangle {
                         spacing: 6px;
                         alignment: center;
                         horizontal-stretch: 1;
-                        Caption { text: "AARRGGBB"; }
+                        Caption { text: ColorPicker.has-alpha ? "AARRGGBB" : "HEX (AARRGGBB)"; }
                         Field {
                             mono: true;
                             text: ColorPicker.hex;
@@ -3249,7 +3251,7 @@ export component ColorPickerLayer inherits Rectangle {
                         }
                     }
                 }
-                ChannelSlider { label: "A"; value <=> ColorPicker.a; tint: Palette.text-hi; }
+                if ColorPicker.has-alpha: ChannelSlider { label: "A"; value <=> ColorPicker.a; tint: Palette.text-hi; }
                 ChannelSlider { label: "R"; value <=> ColorPicker.r; tint: #ef4444; }
                 ChannelSlider { label: "G"; value <=> ColorPicker.g; tint: #10b981; }
                 ChannelSlider { label: "B"; value <=> ColorPicker.b; tint: #38bdf8; }

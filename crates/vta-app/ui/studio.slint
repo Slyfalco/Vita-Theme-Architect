@@ -18,11 +18,16 @@ export struct StudioPageItem {
 export struct StudioLayer {
     // "icons", "effect", "picture", "wave" (stock) or "custom" (the page's custom wave)
     kind: string,
+    // what it is, for its icon: "icons", "particles", "render" (a wave render), "effect" (other
+    // effects), "picture", "stock" or "custom"
+    look: string,
     shown: bool,
     id: int,
     title: string,
     detail: string,
     removable: bool,
+    // it won't show on the Vita (out of memory, or its picture can't be loaded): detail says why
+    over: bool,
 }
 
 // One setting in the inspector. kind: 0 number (slider), 1 switch, 2 choice, 3 colour swatch,
@@ -73,6 +78,14 @@ export global Studio {
     in property <int> layer: -1;
     in property <int> effect-count;
     in property <int> effect-limit: 4;
+    // the memory meter: the page's share of the plugin's own memory and of the small-picture
+    // pool (1 = full), as text, and what it means (level 0 fine, 1 stutters, 2 won't all show)
+    in property <float> mem-used;
+    in property <float> mem-pool;
+    in property <string> mem-text;
+    in property <string> mem-pool-text;
+    in property <int> mem-level;
+    in property <string> mem-note;
     in property <[StudioField]> fields;
     in property <string> inspector-title;
     in property <string> inspector-note;
@@ -104,6 +117,11 @@ export global Studio {
     callback select-page(int);
     callback select-layer(int);
     callback set-field(string, float);
+    // a colour row clicked: (key, label, colour now)
+    callback pick-color(string, string, color);
+    // the inspector shows this page (0) or the whole theme (1)
+    in-out property <int> scope: 0;
+    callback set-scope(int);
     callback open-add();
     callback pick-kind(string);
     callback add-option(string);
@@ -272,17 +290,30 @@ component FieldRow inherits VerticalLayout {
                     selected(i) => { Studio.set-field(root.f.key, i); }
                 }
             }
+            // (click the colour to change it in the colour picker)
             if root.f.kind == 3: Labeled {
                 label: root.f.label;
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
                         width: Row.control;
-                        height: Row.height - 10px;
+                        height: Row.height - 8px;
                         border-radius: 6px;
                         background: root.f.swatch;
-                        border-width: 1px;
-                        border-color: Palette.outline;
+                        border-width: swatch-touch.has-hover ? 2px : 1px;
+                        border-color: swatch-touch.has-hover ? Palette.accent : Palette.outline;
+                        Rectangle {
+                            x: parent.width - self.width - 4px;
+                            width: parent.height - 8px;
+                            height: self.width;
+                            border-radius: 4px;
+                            background: #000000a0;
+                            Icon { source: Icons.edit; size: 14px; tint: #ffffff; }
+                        }
+                        swatch-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Studio.pick-color(root.f.key, root.f.label, root.f.swatch); }
+                        }
                     }
                 }
             }
@@ -391,8 +422,10 @@ component LayerRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Icon {
-                source: root.item.kind == "wave" || root.item.kind == "custom" ? Icons.view-agenda : root.item.kind == "picture" ? Icons.wallpaper
-                : root.item.kind == "icons" ? Icons.apps : Icons.auto-awesome;
+                source: root.item.look == "stock" || root.item.look == "custom" ? Icons.waves
+                    : root.item.look == "render" ? Icons.wave-render
+                    : root.item.look == "picture" ? Icons.wallpaper
+                    : root.item.look == "icons" ? Icons.apps : Icons.auto-awesome;
                 size: 18px;
                 tint: root.item.kind == "effect" || root.item.kind == "custom" ? Palette.accent : Palette.text-mid;
             }
@@ -409,10 +442,14 @@ component LayerRow inherits Rectangle {
             }
             Text {
                 text: root.item.detail;
-                color: Palette.text-lo;
+                color: root.item.over ? Palette.danger : Palette.text-lo;
                 font-size: Type.label-sm;
                 overflow: elide;
             }
+        }
+        if root.item.over: VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.warning; size: 16px; tint: Palette.danger; }
         }
         if root.item.removable: VerticalLayout {
             alignment: center;
@@ -426,18 +463,73 @@ component LayerRow inherits Rectangle {
     }
 }
 
+// A thin bar filled to `value` (1 = full), coloured by how full it is.
+component MeterBar inherits Rectangle {
+    in property <float> value;
+    height: 6px;
+    border-radius: 3px;
+    background: Palette.inset;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        border-radius: 3px;
+        background: root.value > 1 ? Palette.danger : root.value > 0.85 ? Palette.warning : Palette.accent;
+        animate width { duration: 200ms; }
+    }
+}
+
+// What the page takes of the Vita's memory (the home screen's: the plugin's pictures and video,
+// and the small-picture pool), and what that means on the console.
+component MemoryMeter inherits VerticalLayout {
+    spacing: 6px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 14px;
+        Caption { text: "VITA MEMORY"; horizontal-stretch: 1; }
+        Text {
+            text: Studio.mem-text;
+            color: Studio.mem-used > 1 ? Palette.danger : Palette.text-mid;
+            font-size: Type.label-md;
+            vertical-alignment: center;
+        }
+    }
+    MeterBar { value: Studio.mem-used; }
+    HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout {
+            alignment: start;
+            Icon {
+                source: Studio.mem-level == 0 ? Icons.check-circle : Icons.warning;
+                size: 14px;
+                tint: Studio.mem-level == 0 ? Palette.text-lo : Studio.mem-level == 1 ? Palette.warning : Palette.danger;
+            }
+        }
+        Text {
+            text: Studio.mem-note;
+            color: Studio.mem-level == 0 ? Palette.text-lo : Studio.mem-level == 1 ? Palette.warning : Palette.danger;
+            font-size: Type.label-sm;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    // (the home screen's small-picture pool)
+    Text {
+        text: Studio.mem-pool-text;
+        color: Studio.mem-pool > 1 ? Palette.danger : Palette.text-lo;
+        font-size: Type.label-sm;
+        overflow: elide;
+    }
+}
+
 component ExampleCard inherits Rectangle {
     in property <StudioExample> item;
-    in property <bool> enabled;
     in property <bool> wide;
     callback picked(string);
-    width: root.wide ? 230px : 188px;
     height: 84px;
     border-radius: 10px;
-    background: touch.has-hover && root.enabled ? Palette.surface3 : Palette.surface2;
+    background: touch.has-hover ? Palette.surface3 : Palette.surface2;
     border-width: 1px;
-    border-color: touch.has-hover && root.enabled ? Palette.accent.transparentize(30%) : Palette.outline.transparentize(50%);
-    opacity: root.enabled ? 1 : 0.5;
+    border-color: touch.has-hover ? Palette.accent.transparentize(30%) : Palette.outline.transparentize(50%);
     HorizontalLayout {
         padding: 10px;
         spacing: 10px;
@@ -466,7 +558,7 @@ component ExampleCard inherits Rectangle {
                 font-size: Type.body-sm;
                 font-weight: 600;
             }
-            Text {
+            if root.item.about != "": Text {
                 text: root.item.about;
                 color: Palette.text-lo;
                 font-size: Type.label-sm;
@@ -475,10 +567,8 @@ component ExampleCard inherits Rectangle {
         }
     }
     touch := TouchArea {
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            if root.enabled { root.picked(root.item.key); }
-        }
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.item.key); }
     }
 }
 
@@ -498,7 +588,7 @@ component AddKindCard inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Icon {
-                source: root.item.key == "particles" ? Icons.auto-awesome : Icons.view-agenda;
+                source: root.item.key == "particles" ? Icons.auto-awesome : root.item.key == "render" ? Icons.wave-render : Icons.waves;
                 size: 26px;
                 tint: root.item.enabled ? Palette.accent : Palette.text-lo;
             }
@@ -616,7 +706,7 @@ export component StudioPage inherits Rectangle {
                         padding-top: 6px;
                         Caption { text: "LAYERS ON PAGE " + (Studio.page + 1); horizontal-stretch: 1; }
                         Text {
-                            text: Studio.effect-count + "/" + Studio.effect-limit + " effects";
+                            text: Studio.effect-count + " of " + Studio.effect-limit + " effects";
                             color: Palette.text-lo;
                             font-size: Type.label-md;
                         }
@@ -655,22 +745,23 @@ export component StudioPage inherits Rectangle {
                     }
                 }
             }
-            // The canvas
-            VerticalLayout {
+            // The canvas, with its controls (and the hint while there's a box to drag) just
+            // under it, the lot centred in the panel
+            Panel {
                 horizontal-stretch: 1;
-                spacing: 12px;
-                Panel {
-                    vertical-stretch: 1;
                     fit := Rectangle {
                         x: 14px;
                         y: 14px;
                         width: parent.width - 28px;
                         height: parent.height - 28px;
-                        property <length> cw: min(self.width, self.height * 960 / 544);
+                        // (room kept under the canvas: the controls' row, and the hint's line)
+                        property <length> below: 12px + 32px + (Studio.show-area ? 26px : 0px) + 16px + 92px; // (the meter: a fixed height, its note wraps to two lines at most)
+                        property <length> cw: min(self.width, (self.height - self.below) * 960 / 544);
                         property <float> k: self.cw / 960px;
+                        property <length> top: max(0px, (self.height - self.cw * 544 / 960 - self.below) / 2);
                         canvas := Rectangle {
                             x: (parent.width - parent.cw) / 2;
-                            y: (parent.height - self.height) / 2;
+                            y: parent.top;
                             width: parent.cw;
                             height: parent.cw * 544 / 960;
                             clip: true;
@@ -753,15 +844,12 @@ export component StudioPage inherits Rectangle {
                                 }
                             }
                         }
-                    }
-                }
                 // The preview's controls, resized to fit: a hidden full-size copy gives the
-                // width they need and the row scales down by the shortfall. (Sized from
-                // `controls` by name: a `parent.width` child would hand its minimum width up
-                // and stop the column shrinking.)
+                // width they need and the row scales down by the shortfall.
                 controls := Rectangle {
-                    // (its own minimum is none: the row scales instead)
-                    min-width: 0px;
+                    x: canvas.x;
+                    y: canvas.y + canvas.height + 12px;
+                    width: canvas.width;
                     property <float> k: max(0.5, min(1.0, 0.97 * self.width / max(1px, full-row.preferred-width)));
                     height: 32px * self.k;
                     Rectangle {
@@ -780,11 +868,21 @@ export component StudioPage inherits Rectangle {
                     }
                 }
                 if Studio.show-area: Text {
-                    text: "Drag the box on the preview to move where the particles start.";
+                    x: canvas.x;
+                    y: controls.y + 32px + 8px;
+                    width: canvas.width;
+                    text: "Drag the box to move where the particles start.";
                     color: Palette.text-lo;
                     font-size: Type.label-md;
                     overflow: elide;
                 }
+                meter := MemoryMeter {
+                    x: canvas.x;
+                    y: controls.y + 32px + (Studio.show-area ? 26px : 0px) + 16px;
+                    width: canvas.width;
+                    height: 92px;
+                }
+                    }
             }
             // Inspector
             Panel {
@@ -792,6 +890,31 @@ export component StudioPage inherits Rectangle {
                 VerticalLayout {
                     padding: 16px;
                     spacing: 6px;
+                    // what the inspector is about: the page (and its layers) or the whole theme
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 8px;
+                        background: Palette.inset;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            Segment {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                text: "Page " + (Studio.page + 1);
+                                selected: Studio.scope == 0;
+                                clicked => { Studio.set-scope(0); }
+                            }
+                            Segment {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                text: "Whole theme";
+                                selected: Studio.scope == 1;
+                                clicked => { Studio.set-scope(1); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 4px; }
                     Text {
                         text: Studio.inspector-title;
                         color: Palette.text-hi;
@@ -892,7 +1015,6 @@ export component StudioPage inherits Rectangle {
                                 width: grid.cw;
                                 item: o;
                                 wide: grid.wide;
-                                enabled: true;
                                 picked(k) => { Studio.add-option(k); }
                             }
                         }

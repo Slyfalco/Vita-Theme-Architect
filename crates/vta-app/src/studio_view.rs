@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use vta_core::plugin_memory;
 use vta_core::effects::{self, Attach, Emitter, Example, BLANK, EXAMPLES};
 use vta_core::theme::XmlNode;
 use vta_core::waverender::{self, PRESETS, SHAPES, STYLES};
@@ -65,7 +66,8 @@ thread_local! {
 
 // ------------------------------------------------------------------ the inspector's settings
 
-/// kind: 0 number, 1 switch, 2 choice, 3 colour swatch, 4 button.
+/// kind: 0 number, 1 switch, 2 choice, 3 colour (clicked: the colour picker; set through its
+/// `<key>.0..2` parts), 4 button.
 struct Def {
     key: &'static str,
     label: &'static str,
@@ -127,9 +129,6 @@ const EMITTER_DEFS: &[Def] = &[
     num("alpha.0", "Opacity at birth", LOOK, 0.0, 1.0, 0.01, ""),
     num("alpha.1", "Opacity at the end", LOOK, 0.0, 1.0, 0.01, ""),
     swatch("color", "Tint", LOOK),
-    num("color.0", "Red", LOOK, 0.0, 1.0, 0.01, ""),
-    num("color.1", "Green", LOOK, 0.0, 1.0, 0.01, ""),
-    num("color.2", "Blue", LOOK, 0.0, 1.0, 0.01, ""),
 ];
 
 const PLACE: &str = "WHERE IT'S DRAWN";
@@ -147,17 +146,8 @@ const WAVE_DEFS: &[Def] = &[
     switch("wr.add", "Light adds up where layers cross", PLACE),
     switch("sky.on", "A sky behind the wave", SKY),
     swatch("sky.top", "Top", SKY),
-    num("sky.top.0", "Top red", SKY, 0.0, 1.0, 0.01, ""),
-    num("sky.top.1", "Top green", SKY, 0.0, 1.0, 0.01, ""),
-    num("sky.top.2", "Top blue", SKY, 0.0, 1.0, 0.01, ""),
     swatch("sky.horizon", "Horizon", SKY),
-    num("sky.horizon.0", "Horizon red", SKY, 0.0, 1.0, 0.01, ""),
-    num("sky.horizon.1", "Horizon green", SKY, 0.0, 1.0, 0.01, ""),
-    num("sky.horizon.2", "Horizon blue", SKY, 0.0, 1.0, 0.01, ""),
     swatch("sky.bottom", "Bottom", SKY),
-    num("sky.bottom.0", "Bottom red", SKY, 0.0, 1.0, 0.01, ""),
-    num("sky.bottom.1", "Bottom green", SKY, 0.0, 1.0, 0.01, ""),
-    num("sky.bottom.2", "Bottom blue", SKY, 0.0, 1.0, 0.01, ""),
     num("sky.at", "Horizon height", SKY, 0.01, 0.99, 0.01, ""),
     // (the layer picker's options are the wave's own layers: filled in when shown)
     choice("wave.layer", "Edit layer", LAYERS, &[]),
@@ -170,13 +160,7 @@ const WAVE_DEFS: &[Def] = &[
     num("l.twist", "Folds (sheet)", LAYER, 0.0, 8.0, 0.05, ""),
     num("l.strands", "Light strands (sheet)", LAYER, 0.0, 32.0, 1.0, ""),
     swatch("l.color", "Body", LCOL),
-    num("l.color.0", "Body red", LCOL, 0.0, 1.0, 0.01, ""),
-    num("l.color.1", "Body green", LCOL, 0.0, 1.0, 0.01, ""),
-    num("l.color.2", "Body blue", LCOL, 0.0, 1.0, 0.01, ""),
     swatch("l.edge", "Edge glow", LCOL),
-    num("l.edge.0", "Edge red", LCOL, 0.0, 1.0, 0.01, ""),
-    num("l.edge.1", "Edge green", LCOL, 0.0, 1.0, 0.01, ""),
-    num("l.edge.2", "Edge blue", LCOL, 0.0, 1.0, 0.01, ""),
     num("l.alpha", "Body opacity", LCOL, 0.0, 1.0, 0.01, ""),
     num("l.glow", "Glow opacity", LCOL, 0.0, 1.0, 0.01, ""),
     num("l.y", "Height on the area", LMOVE, 0.0, 1.0, 0.01, ""),
@@ -363,25 +347,29 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
     let hidden = ST.with(|st| st.borrow().hidden.clone());
     let mut out = vec![StudioLayer {
         kind: "icons".into(),
+        look: "icons".into(),
         shown: s.get_show_icons(),
         id: 0,
         title: "Icons".into(),
-        detail: "The bubbles and page dots".into(),
+        detail: "Bubbles and page dots".into(),
         removable: false,
+        over: false,
     }];
     let mut replaced = false;
     let custom = creator::plugin(|p| {
         for id in effects::page_effects(p, n) {
             let Some(node) = effects::effect(p, id) else { continue };
-            let (title, detail) = describe(node);
+            let (title, detail, look) = describe(node);
             replaced |= effects::replaces_wave(node);
             out.push(StudioLayer {
                 kind: "effect".into(),
+                look: look.into(),
                 shown: !hidden.contains(&id),
                 id,
                 title: title.into(),
                 detail: detail.into(),
                 removable: true,
+                over: false,
             });
         }
         let id = custom_waves::page_wave(p, n)?;
@@ -391,38 +379,39 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
     let file = std::path::Path::new(&src).file_name().map(|f| f.to_string_lossy().into_owned());
     out.push(StudioLayer {
         kind: "picture".into(),
+        look: "picture".into(),
         shown: s.get_show_picture(),
         id: 0,
         title: "Page picture".into(),
         detail: match file {
-            Some(f) if creator::plugin(|p| ps::hides_image(p, n)) => format!("{f} · hidden with the plugin"),
+            Some(f) if creator::plugin(|p| ps::hides_image(p, n)) => format!("{f} · hidden"),
             Some(f) => f,
             None => "None (the wave shows)".into(),
         }
         .into(),
         removable: false,
+        over: false,
     });
     out.push(match custom {
         Some((id, name)) if !replaced => StudioLayer {
             kind: "custom".into(),
+            look: "custom".into(),
             shown: s.get_show_wave(),
             id,
             title: "Custom wave".into(),
-            detail: format!("{name} · stock {wave} without the plugin").into(),
+            detail: name.into(),
             removable: true,
+            over: false,
         },
         _ => StudioLayer {
             kind: "wave".into(),
+            look: "stock".into(),
             shown: s.get_show_wave(),
             id: 0,
-            title: "Stock wave".into(),
-            detail: if replaced {
-                format!("Off: the wave render takes its place (stock {wave} without the plugin)")
-            } else {
-                format!("Stock wave {wave}")
-            }
-            .into(),
+            title: if replaced { "Stock wave (off)".into() } else { "Stock wave".into() },
+            detail: format!("Wave {wave}").into(),
             removable: false,
+            over: false,
         },
     });
     out
@@ -437,24 +426,25 @@ fn wave_name(node: &XmlNode, id: i32) -> String {
     name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Wave {id}"))
 }
 
-fn describe(node: &XmlNode) -> (String, String) {
-    let XmlNode::Element { attrs, children, .. } = node else { return ("Effect".into(), String::new()) };
+/// An effect's (title, detail, look) for the layer list.
+fn describe(node: &XmlNode) -> (String, String, &'static str) {
+    let XmlNode::Element { attrs, children, .. } = node else { return ("Effect".into(), String::new(), "effect") };
     let image = attrs.iter().find(|(k, _)| k == "image").map(|(_, v)| v.clone()).unwrap_or_default();
     let has = |n: &str| children.iter().any(|c| matches!(c, XmlNode::Element { name, .. } if name == n));
     if let Some(g) = effects::child_element(node, "WaveRender").and_then(waverender::read) {
         let n = g.layers;
-        return ("Wave render".into(), format!("Drawn by the plugin · {n} layer{}", if n == 1 { "" } else { "s" }));
+        return ("Wave render".into(), format!("{n} layer{}", if n == 1 { "" } else { "s" }), "render");
     }
-    let title = if has("Emitter") {
-        "Particles"
+    let (title, look) = if has("Emitter") {
+        ("Particles", "particles")
     } else if has("Bars") {
-        "Music bars"
+        ("Music bars", "effect")
     } else if has("Track") {
-        "Animation"
+        ("Animation", "effect")
     } else {
-        "Effect"
+        ("Effect", "effect")
     };
-    (title.into(), image)
+    (title.into(), image, look)
 }
 
 // ------------------------------------------------------------------ refreshing the screen
@@ -466,11 +456,14 @@ fn refresh_pages(app: &AppWindow) {
         .map(|(n, src, wave)| {
             let count = creator::plugin(|p| effects::page_effects(p, *n).len());
             let thumb = picture(src);
-            let detail = match count {
+            let mut detail = match count {
                 0 => format!("Wave {wave}"),
                 1 => format!("Wave {wave} · 1 effect"),
                 k => format!("Wave {wave} · {k} effects"),
             };
+            if count > 0 && creator::page_memory(*n).over() {
+                detail += " · over memory";
+            }
             StudioPageItem { page: *n as i32, has_thumb: thumb.size().width > 0, thumb, detail: detail.into() }
         })
         .collect();
@@ -514,8 +507,22 @@ fn selected_wave(app: &AppWindow) -> Option<(i32, WaveView)> {
 fn refresh_layers(app: &AppWindow) {
     let page = ST.with(|s| s.borrow().page);
     let s = app.global::<Studio>();
-    let ls = layers(app, page);
+    let mut ls = layers(app, page);
     let effects = ls.iter().filter(|l| l.kind == "effect").count();
+    // what each effect takes of the Vita's memory, and the ones that won't show there
+    let mem = creator::page_memory(page_no(page));
+    let fit = plugin_memory::fits(&mem);
+    for l in ls.iter_mut().filter(|l| l.kind == "effect") {
+        let Some((_, c)) = mem.effects.iter().find(|(id, _)| *id == l.id) else { continue };
+        if let Some(why) = &c.problem {
+            l.over = true;
+            l.detail = why.into();
+        } else if !fit.contains(&l.id) {
+            l.over = true;
+            l.detail = format!("Won't fit in memory ({})", plugin_memory::human(c.own + c.pool)).into();
+        }
+    }
+    refresh_memory(app, page, &mem);
     if s.get_layer() >= ls.len() as i32 {
         s.set_layer(-1);
     }
@@ -524,6 +531,57 @@ fn refresh_layers(app: &AppWindow) {
     s.set_hide_picture(creator::plugin(|p| vta_core::plugin_settings::hides_image(p, page_no(page))));
     s.set_effect_limit(effects::PER_PAGE as i32);
     refresh_inspector(app);
+}
+
+/// " Takes 344 KB of the Vita's memory." for effect `id` on the page shown (or why it won't show).
+fn memory_note(id: i32) -> String {
+    let page = ST.with(|st| st.borrow().page);
+    let mem = creator::page_memory(page_no(page));
+    let Some((_, c)) = mem.effects.iter().find(|(i, _)| *i == id) else { return String::new() };
+    if let Some(why) = &c.problem {
+        return format!(" Won't show on the Vita: {why}.");
+    }
+    if !plugin_memory::fits(&mem).contains(&id) {
+        return format!(" Won't show on the Vita: it needs {} and the page is out of memory.", plugin_memory::human(c.own + c.pool));
+    }
+    match c.own + c.pool {
+        0 => String::new(),
+        n => format!(" Takes {} of the Vita's memory.", plugin_memory::human(n)),
+    }
+}
+
+/// The memory meter: what page `page` (0-based) takes of the Vita's memory for the plugin's
+/// pictures, and what that means on the console.
+fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
+    use plugin_memory::{human, OWN_BUDGET, POOL_BUDGET};
+    let s = app.global::<Studio>();
+    s.set_mem_used(mem.own as f32 / OWN_BUDGET as f32);
+    s.set_mem_pool(mem.pool as f32 / POOL_BUDGET as f32);
+    s.set_mem_text(format!("{} of {}", human(mem.own), human(OWN_BUDGET)).into());
+    s.set_mem_pool_text(format!("Small pictures: {} of {}", human(mem.pool), human(POOL_BUDGET)).into());
+    // what it means: over (some won't show), else a swipe that hitches, else fine
+    let n = page_no(page);
+    let pages = creator::home_pages().len() as u32;
+    let hitch: Vec<String> = [n.wrapping_sub(1), n + 1]
+        .into_iter()
+        .filter(|&k| k >= 1 && k <= pages && creator::swipe_short(n, k))
+        .map(|k| k.to_string())
+        .collect();
+    let (level, note) = if mem.over() {
+        let over = mem.own.saturating_sub(OWN_BUDGET).max(mem.pool.saturating_sub(POOL_BUDGET));
+        (2, format!("Over by {}: what doesn't fit won't show on the Vita.", human(over)))
+    } else if mem.effects.iter().any(|(_, c)| c.problem.is_some()) {
+        (2, "An effect's picture can't be loaded on the Vita (see its layer).".to_string())
+    } else if !hitch.is_empty() {
+        let pl = if hitch.len() == 1 { "page" } else { "pages" };
+        (1, format!("Swiping to {pl} {} stutters: the two pages don't fit in memory together.", hitch.join(" and ")))
+    } else if mem.own + mem.pool == 0 {
+        (0, "Nothing on this page needs extra memory.".to_string())
+    } else {
+        (0, "Fits, and swipes to the pages either side run smoothly.".to_string())
+    };
+    s.set_mem_level(level);
+    s.set_mem_note(note.into());
 }
 
 /// Puts rows in the inspector: rebuilt when what it shows changed, else only the values (so a
@@ -553,6 +611,10 @@ fn show_rows(key: String, mut rows: Vec<StudioField>) {
 
 fn refresh_inspector(app: &AppWindow) {
     let s = app.global::<Studio>();
+    // (a picked layer is the page's: the inspector is back on the page)
+    if s.get_layer() >= 0 {
+        s.set_scope(0);
+    }
     s.set_fields(ModelRc::from(ST.with(|st| st.borrow().fields.clone())));
     s.set_show_area(false);
     if let Some(e) = selected_emitter(app) {
@@ -568,7 +630,7 @@ fn refresh_inspector(app: &AppWindow) {
             .collect();
         show_rows(format!("emitter:{}", e.id), rows);
         s.set_inspector_title("Particles".into());
-        s.set_inspector_note(format!("Picture: {}", e.image).into());
+        s.set_inspector_note(format!("Picture: {}.{}", e.image, memory_note(e.id)).into());
         s.set_show_area(true);
         s.set_area_x(e.area[0]);
         s.set_area_y(e.area[1]);
@@ -623,10 +685,17 @@ fn refresh_inspector(app: &AppWindow) {
         if !music.is_empty() {
             note += &format!(" Layer {} follows the music: {}.", layer + 1, music.join(", "));
         }
+        note += &memory_note(id);
         s.set_inspector_note(note.into());
         return;
     }
     let page = ST.with(|st| st.borrow().page) + 1;
+    if s.get_scope() == 1 {
+        show_rows("settings:theme".into(), studio_settings::theme_rows());
+        s.set_inspector_title("Whole theme".into());
+        s.set_inspector_note("These apply to every page of the theme.".into());
+        return;
+    }
     let stock = creator::home_pages().get(page - 1).map(|p| p.2).unwrap_or(0);
     let layer = usize::try_from(s.get_layer()).ok().and_then(|i| s.get_layers().row_data(i));
     let rows = match &layer {
@@ -639,7 +708,7 @@ fn refresh_inspector(app: &AppWindow) {
     let kind = layer.as_ref().map(|l| l.kind.to_string()).unwrap_or_default();
     show_rows(format!("settings:{page}:{kind}"), rows);
     let (title, note) = match layer {
-        Some(l) if l.kind == "wave" && l.detail.starts_with("Off:") => (
+        Some(l) if l.kind == "wave" && l.title.ends_with("(off)") => (
             "Stock wave".to_string(),
             "The wave render takes its place on this page.".to_string(),
         ),
@@ -665,7 +734,7 @@ fn refresh_inspector(app: &AppWindow) {
         ),
         None => (
             format!("Page {page}"),
-            "Pick a layer, or Add to put something on the page. Click the page again to come back here.".to_string(),
+            "This page's own settings. Pick a layer on the left to change it, or Add to put something new on the page.".to_string(),
         ),
     };
     s.set_inspector_title(title.into());
@@ -682,6 +751,13 @@ fn band_name(band: i32) -> String {
 
 /// After a reset: nothing is selected any more (its layer may be gone), and everything shows
 /// the new state.
+/// The colour picker's Apply on a studio colour row: its red, green and blue (0..1).
+pub(crate) fn colour_picked(app: &AppWindow, key: &str, rgb: [f32; 3]) {
+    for (part, v) in studio_settings::colour_parts(key).iter().zip(rgb) {
+        set_field(app, part, v);
+    }
+}
+
 pub(crate) fn reset_done(app: &AppWindow) {
     app.global::<Studio>().set_layer(-1);
     refresh_all(app);
@@ -1074,7 +1150,7 @@ fn add_options(page: usize, kind: &str) -> Vec<StudioExample> {
                 let values = creator::plugin(|p| custom_waves::find(p, id).map(custom_waves::values)).unwrap_or(WaveValues::stock(0));
                 out.push(option(format!("use:{id}"), name, about, values_thumb(values)));
             }
-            out.extend((0..=30).filter(|k| *k != own).map(|k| option(format!("stock:{k}"), format!("Stock wave {k}"), "A preset to start from.".into(), stock_thumb(k))));
+            out.extend((0..=30).filter(|k| *k != own).map(|k| option(format!("stock:{k}"), format!("Stock wave {k}"), String::new(), stock_thumb(k))));
             out
         }
         _ => Vec::new(),
@@ -1246,7 +1322,8 @@ fn tick_frame(app: &AppWindow) {
                 st.stage.replay();
             }
             let fx = creator::page_effects_preview(page_no(key.0), &st.hidden);
-            st.stage.set(key.0 as i32, fx, restart);
+            let short = restart && st.stage_key.0 != usize::MAX && creator::swipe_short(page_no(st.stage_key.0), page_no(key.0));
+            st.stage.set(key.0 as i32, fx, restart, short);
             st.stage_key = key;
         }
 
@@ -1327,6 +1404,23 @@ pub fn wire(app: &AppWindow) {
     s.on_set_field(move |key, v| {
         if let Some(app) = a.upgrade() {
             set_field(&app, &key, v);
+        }
+    });
+    let a = app.as_weak();
+    s.on_set_scope(move |scope| {
+        if let Some(app) = a.upgrade() {
+            let s = app.global::<Studio>();
+            s.set_scope(scope);
+            if scope == 1 {
+                s.set_layer(-1);
+            }
+            refresh_inspector(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_pick_color(move |key, label, c| {
+        if let Some(app) = a.upgrade() {
+            creator::pick_studio_colour(&app, &key, &label, c);
         }
     });
     let a = app.as_weak();

@@ -146,12 +146,14 @@ struct Group {
     wait: f32,
     /// effects shown at full strength through the switch (a drawn wave handed over to it)
     full: Vec<i32>,
+    /// still waiting for memory: the page it left didn't fit with it (see `MEM_WAIT`)
+    mem_wait: f32,
 }
 
 impl Group {
     fn new(page: i32, faded_in: bool) -> Group {
         let f = if faded_in { 1.0 } else { 0.0 };
-        Group { page, layers: Vec::new(), page_fade: f, wave_fade: f, held: false, wait: 0.0, full: Vec::new() }
+        Group { page, layers: Vec::new(), page_fade: f, wave_fade: f, held: false, wait: 0.0, full: Vec::new(), mem_wait: 0.0 }
     }
 
     fn alpha(&self, l: &Layer) -> f32 {
@@ -167,6 +169,11 @@ impl Group {
 
 /// A page coming in waits this long at most for its pictures (the plugin's 0.6 s).
 const LOAD_WAIT: f32 = 0.6;
+
+/// A page that doesn't fit in memory with the one it replaces: the plugin's loads are refused,
+/// the old page's pictures are freed (0.1 s after, its effects gone at once, not faded) and the
+/// load is tried again every 0.2 s, so the new page's effects come in about this much later.
+const MEM_WAIT: f32 = 0.3;
 
 /// A picture loading in the background, or loaded (None: it couldn't be read).
 enum TexSlot {
@@ -208,12 +215,22 @@ fn sky_mix(a: &Sky, b: &Sky, u: f32) -> Sky {
 impl FxStage {
     /// Shows page `page`'s effects (each with its picture's file). An effect already running
     /// keeps its particles and just takes the new settings, so edits show live; `switch`: the
-    /// Vita moved to this page, so it comes in as on the console (see the struct).
-    pub fn set(&mut self, page: i32, effects: Vec<StageFx>, switch: bool) {
+    /// Vita moved to this page, so it comes in as on the console (see the struct). `short`: the
+    /// two pages don't fit in the Vita's memory together (see `MEM_WAIT`).
+    pub fn set(&mut self, page: i32, effects: Vec<StageFx>, switch: bool, short: bool) {
         for fx in &effects {
             if let StageFx::Particles(_, path) = fx {
                 self.request(path);
             }
+        }
+        let new_page = !self.groups.is_empty() && self.groups[self.cur].page != page;
+        if switch && short && new_page {
+            // the old page is freed to make room: its effects go at once, nothing is handed over
+            self.groups.clear();
+            let mut g = Group::new(page, false);
+            g.mem_wait = MEM_WAIT;
+            self.groups.push(g);
+            self.cur = 0;
         }
         if self.groups.is_empty() {
             self.groups.push(Group::new(page, !switch));
@@ -402,6 +419,11 @@ impl FxStage {
         for k in order {
             let cur_wave = self.groups[cur].wave_fade;
             let target = if k == cur { 1.0 } else { 0.0 };
+            // coming in short of memory: nothing loads until the old page is freed
+            if k == cur && self.groups[k].mem_wait > 0.0 {
+                self.groups[k].mem_wait -= dt;
+                continue;
+            }
             // coming in: wait (up to 0.6 s) until its pictures are loaded
             let g = &self.groups[k];
             if k == cur && g.wave_fade <= 0.0 && g.page_fade <= 0.0 && g.wait < LOAD_WAIT {
@@ -628,16 +650,16 @@ mod switch_tests {
     #[test]
     fn a_drawn_wave_on_both_pages_morphs_instead_of_fading() {
         let mut st = FxStage::default();
-        st.set(1, vec![wave(0, 1)], false);
+        st.set(1, vec![wave(0, 1)], false, false);
         // presets 0 and 1 share their area: handed over, shown at full, nothing left on page 1
-        st.set(2, vec![wave(1, 2)], true);
+        st.set(2, vec![wave(1, 2)], true, false);
         assert_eq!(st.groups.len(), 2);
         assert!(st.groups[0].layers.is_empty());
         assert_eq!(st.groups[1].full, vec![2]);
         st.step(0.5);
         let _ = st.render(1.0);
         // back to page 1 half-way: handed back
-        st.set(1, vec![wave(0, 1)], true);
+        st.set(1, vec![wave(0, 1)], true, false);
         assert_eq!(st.cur, 0);
         assert_eq!(st.groups[0].full, vec![1]);
         assert!(st.groups[1].layers.is_empty());
@@ -646,8 +668,8 @@ mod switch_tests {
     #[test]
     fn otherwise_the_new_page_fades_in_over_the_old() {
         let mut st = FxStage::default();
-        st.set(1, vec![wave(0, 1)], false);
-        st.set(2, vec![], true);
+        st.set(1, vec![wave(0, 1)], false, false);
+        st.set(2, vec![], true, false);
         assert!(!st.hides_wave());
         st.step(0.55);
         // the old page's wave layer under the new one: 1 - f^2
@@ -661,14 +683,29 @@ mod switch_tests {
     #[test]
     fn back_mid_switch_turns_round_from_where_it_is() {
         let mut st = FxStage::default();
-        st.set(1, vec![wave(0, 1)], false);
-        st.set(2, vec![wave(4, 2)], true);
+        st.set(1, vec![wave(0, 1)], false, false);
+        st.set(2, vec![wave(4, 2)], true, false);
         st.step(0.44);
         let (old, new) = (st.groups[0].wave_fade, st.groups[1].wave_fade);
-        st.set(1, vec![wave(0, 1)], true);
+        st.set(1, vec![wave(0, 1)], true, false);
         st.step(0.11);
         // page 1 comes up from where it was held, page 2 goes down from where it got to
         assert!(st.groups[0].wave_fade > old && st.groups[1].wave_fade < new, "{:?}", (old, new, st.groups[0].wave_fade, st.groups[1].wave_fade));
         assert!(!st.groups[0].held && !st.groups[1].held);
+    }
+
+    #[test]
+    fn short_of_memory_the_old_page_goes_and_the_new_comes_late() {
+        let mut st = FxStage::default();
+        st.set(1, vec![wave(0, 1)], false, false);
+        st.set(2, vec![wave(1, 2)], true, true);
+        // the old page is freed at once (no handover), the new one waits for memory
+        assert_eq!(st.groups.len(), 1);
+        assert!(st.groups[0].full.is_empty());
+        st.step(MEM_WAIT * 0.5);
+        assert_eq!(st.groups[0].wave_fade, 0.0);
+        st.step(MEM_WAIT);
+        st.step(0.1);
+        assert!(st.groups[0].wave_fade > 0.0);
     }
 }

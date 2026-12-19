@@ -1,7 +1,8 @@
 //! The studio inspector's plugin settings other than effects: the page's own (picture hidden,
 //! scroll animation, custom wave), the theme-wide ones (default scroll animation, app pages,
-//! motion depth, icon layout) and the system icons. Rows are built here; changes come back
-//! through `set` with the row's key.
+//! motion depth, icon layout, music, screen shake) and the system icons. Rows are built here;
+//! changes come back through `set` with the row's key (a colour as its parts, see
+//! `colour_parts`).
 
 use std::cell::Cell;
 
@@ -46,7 +47,7 @@ fn music_value(p: &PluginData, key: &str) -> Option<(String, [f32; 4])> {
 const WAVE_LABELS: [(&str, f32, f32, f32, &str); 19] = [
     ("Wave colour", 0.0, 1.0, 0.01, ""),
     ("Glow facing you", 0.0, 1.0, 0.01, ""),
-    ("Glow along the edges", 0.0, 1.0, 0.01, ""),
+    ("Edge glow", 0.0, 1.0, 0.01, ""),
     ("Far away (fog)", 0.0, 1.0, 0.01, ""),
     ("Light in the fog", 0.0, 1.0, 0.01, ""),
     ("Sky top", 0.0, 1.0, 0.01, ""),
@@ -65,8 +66,8 @@ const WAVE_LABELS: [(&str, f32, f32, f32, &str); 19] = [
     ("Fog depth", 0.1, 50.0, 0.1, ""),
 ];
 
-const PAGE: &str = "THIS PAGE";
-const THEME: &str = "WHOLE THEME";
+const PAGE: &str = "PICTURE AND SCROLL";
+const THEME: &str = "ANIMATION AND LAYOUT";
 const MUSIC: &str = "MUSIC";
 const SHAKE: &str = "SCREEN SHAKE";
 /// A new screen shake: on the music's peaks, half sensitivity (the plugin's default amount).
@@ -160,7 +161,7 @@ fn pos<T: PartialEq>(list: &[T], v: &T) -> usize {
     list.iter().position(|x| x == v).unwrap_or(0)
 }
 
-/// The page inspector: this page's settings, the theme's, and the system icons.
+/// The page inspector: this page's own settings.
 pub fn page_rows(page: u32) -> Vec<StudioField> {
     creator::plugin(|p| {
         let mut r = Rows::default();
@@ -173,7 +174,15 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
             Some(id) => ps::scroll_effect(p, id).map(|e| 2 + pos(&SCROLL_EFFECTS, &e.as_str())).unwrap_or(0),
         };
         r.choice("pg.scroll", "Scroll", PAGE, &scroll, at);
+        r.button("reset.page", &format!("Reset page {page} to stock"), RESET);
+        r.out
+    })
+}
 
+/// The whole theme's inspector: the theme-wide settings, music, screen shake, the system icons.
+pub fn theme_rows() -> Vec<StudioField> {
+    creator::plugin(|p| {
+        let mut r = Rows::default();
         let mut def = vec!["Stock"];
         def.extend(SCROLL_NAMES);
         let d = ps::default_scroll(p);
@@ -203,9 +212,6 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
             r.push(format!("mu.{key}.0"), &format!("{label} amount"), MUSIC, 0, v[0], range, "", &[], Color::default());
             if color {
                 r.push(format!("mu.{key}.c"), &format!("{label} colour"), MUSIC, 3, 0.0, (0.0, 1.0, 1.0), "", &[], swatch_of(&v[1..]));
-                for (k, c) in ["red", "green", "blue"].iter().enumerate() {
-                    r.push(format!("mu.{key}.{}", k + 1), &format!("{label} {c}"), MUSIC, 0, v[k + 1], (0.0, 1.0, 0.01), "", &[], Color::default());
-                }
             }
         }
 
@@ -220,16 +226,24 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
         }
 
         system_icon_cards(&mut r, p);
-        r.button("reset.page", &format!("Reset page {page} to stock"), RESET);
         r.button("reset.theme", "Reset the whole theme (no plugin)", RESET);
         r.out
     })
 }
 
+/// The keys a colour row's red, green and blue are set through (`mu.<attr>.c` keeps them at
+/// 1..3, the rest at `<key>.0..2`).
+pub fn colour_parts(key: &str) -> [String; 3] {
+    match key.strip_prefix("mu.").and_then(|k| k.strip_suffix(".c")) {
+        Some(attr) => [1, 2, 3].map(|k| format!("mu.{attr}.{k}")),
+        None => [0, 1, 2].map(|k| format!("{key}.{k}")),
+    }
+}
+
 /// The picture layer's inspector.
 pub fn picture_rows(page: u32) -> Vec<StudioField> {
     let mut r = Rows::default();
-    r.switch("pg.hide", "Hide with the plugin", PAGE, creator::plugin(|p| ps::hides_image(p, page)));
+    r.switch("pg.hide", "Hide with the plugin", "WITH THE PLUGIN", creator::plugin(|p| ps::hides_image(p, page)));
     r.out
 }
 
@@ -252,9 +266,6 @@ pub fn wave_rows(page: u32) -> Vec<StudioField> {
             if f.color {
                 let rgb = [at(0), at(1), at(2)];
                 r.push(format!("cw.{i}"), label, COLOURS, 3, 0.0, (0.0, 1.0, 1.0), "", &[], swatch_of(&rgb));
-                for (k, c) in ["red", "green", "blue"].iter().enumerate() {
-                    r.push(format!("cw.{i}.{k}"), &format!("{label} {c}"), COLOURS, 0, rgb[k], (lo, hi, step), unit, &[], Color::default());
-                }
             } else {
                 // (the position: only its height is offered)
                 let k = if f.field == "translation" { 1 } else { 0 };

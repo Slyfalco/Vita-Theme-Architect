@@ -14,6 +14,7 @@ pub mod settings;
 pub mod theme;
 pub mod txn;
 pub mod updater;
+pub mod plugin_memory;
 pub mod plugin_rules;
 pub mod plugin_settings;
 pub mod validation;

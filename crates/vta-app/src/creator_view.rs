@@ -958,13 +958,26 @@ fn plugin_file_in(st: &State, name: &str) -> Option<PathBuf> {
     st.editing.as_ref().map(|d| d.join(name)).filter(|p| p.is_file())
 }
 
-/// Page `page`'s effects as the previews show them (`hidden`: effect ids left out).
+/// What page `page`'s effects take of the Vita's memory (1-based page).
+pub(crate) fn page_memory(page: u32) -> vta_core::plugin_memory::PageUse {
+    plugin(|p| vta_core::plugin_memory::page_use(p, page, &plugin_file))
+}
+
+/// Whether a swipe from page `from` to `to` (1-based) runs short of the Vita's memory (the two
+/// pages' pictures don't fit together).
+pub(crate) fn swipe_short(from: u32, to: u32) -> bool {
+    from != to && !vta_core::plugin_memory::swipe_fits(&page_memory(from), &page_memory(to))
+}
+
+/// Page `page`'s effects as the previews show them (`hidden`: effect ids left out). As on the
+/// Vita, effects that don't fit in its memory don't show.
 pub(crate) fn page_effects_preview(page: u32, hidden: &BTreeSet<i32>) -> Vec<crate::fx_render::StageFx> {
     use crate::fx_render::StageFx;
+    let fit = vta_core::plugin_memory::fits(&page_memory(page));
     plugin(|p| {
         vta_core::effects::page_effects(p, page)
             .into_iter()
-            .filter(|id| !hidden.contains(id))
+            .filter(|id| !hidden.contains(id) && fit.contains(id))
             .filter_map(|id| {
                 let node = vta_core::effects::effect(p, id)?;
                 if let Some(e) = vta_core::effects::Emitter::read(node) {
@@ -992,7 +1005,8 @@ fn sim_wave_frame(c: &Creator, dt: f32, target: WaveValues, secs: f32) -> Image 
         let (stage, at_page, at_gen) = &mut *s;
         if *at_page != page || *at_gen != gen {
             let fx = if gen == u64::MAX { Vec::new() } else { page_effects_preview(page as u32 + 1, &BTreeSet::new()) };
-            stage.set(page, fx, *at_page != page && !fresh);
+            let short = gen != u64::MAX && *at_page >= 0 && swipe_short(*at_page as u32 + 1, page as u32 + 1);
+            stage.set(page, fx, *at_page != page && !fresh, short);
             *at_page = page;
             *at_gen = gen;
         }
@@ -1540,8 +1554,23 @@ fn open_color_picker(app: &AppWindow, id: &str) {
     let p = app.global::<ColorPicker>();
     set_picker_hex(app, &hex);
     p.set_title(label.into());
+    p.set_has_alpha(true);
     p.set_open(true);
 }
+
+/// Opens the colour picker for a studio colour (no alpha); Apply hands it to
+/// `studio_view::colour_picked` with `key`.
+pub fn pick_studio_colour(app: &AppWindow, key: &str, title: &str, c: slint::Color) {
+    STATE.with(|s| s.borrow_mut().picking = Some(format!("{STUDIO_PICK}{key}")));
+    let p = app.global::<ColorPicker>();
+    set_picker_hex(app, &format!("ff{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue()));
+    p.set_title(title.into());
+    p.set_has_alpha(false);
+    p.set_open(true);
+}
+
+/// What a studio colour's picking id starts with.
+const STUDIO_PICK: &str = "studio:";
 
 fn set_picker_hex(app: &AppWindow, hex: &str) {
     let p = app.global::<ColorPicker>();
@@ -1849,6 +1878,12 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         app.global::<ColorPicker>().set_open(false);
         let Some(id) = STATE.with(|s| s.borrow_mut().picking.take()) else { return };
         if !ok {
+            return;
+        }
+        if let Some(key) = id.strip_prefix(STUDIO_PICK) {
+            let p = app.global::<ColorPicker>();
+            let rgb = [p.get_r(), p.get_g(), p.get_b()].map(|v| v.round().clamp(0.0, 255.0) / 255.0);
+            crate::studio_view::colour_picked(&app, key, rgb);
             return;
         }
         let hex = picker_hex(&app);

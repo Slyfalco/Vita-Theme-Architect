@@ -427,6 +427,8 @@ fn dev_preselect(app: &App) {
                 match (k.trim(), v.trim().parse::<f32>()) {
                     ("layer", Ok(v)) => st.invoke_select_layer(v as i32),
                     ("remove", Ok(v)) => st.invoke_remove_layer(v as i32),
+                    ("scope", Ok(v)) => st.invoke_set_scope(v as i32),
+                    ("colour", _) => st.invoke_pick_color(v.into(), "Colour".into(), slint::Color::from_rgb_u8(200, 40, 40)),
                     ("move", _) => {
                         if let Some((x, y)) = v.split_once(',') {
                             st.invoke_move_area(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
