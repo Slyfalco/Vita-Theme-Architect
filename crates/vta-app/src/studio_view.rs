@@ -553,21 +553,41 @@ fn memory_note(id: i32) -> String {
 /// The memory meter: what page `page` (0-based) takes of the Vita's memory for the plugin's
 /// pictures, and what that means on the console.
 fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
-    use plugin_memory::{human, OWN_BUDGET, PLUGIN_BASE, POOL_BUDGET, SHELL_SPARE};
+    use plugin_memory::{human, page_picture_cost, OWN_BUDGET, PLUGIN_BASE, POOL_BUDGET, SHELL_SPARE, STOCK_WAVE};
+    use std::path::Path;
     let s = app.global::<Studio>();
-    // the home screen's spare memory: the plugin's own share (while the theme uses it), then
-    // this page's effects; the stock page itself has memory of its own (the same for every theme)
+    let n = page_no(page);
+    // the stock parts: the page picture, the theme's icons and the wave. The home screen keeps
+    // room for them (measured: the spare memory was the same on every page and theme), and has
+    // ~2 MB more for anything added; the plugin and its effects come out of that.
+    let picture = creator::home_pages()
+        .into_iter()
+        .find(|(k, _, _)| *k == n)
+        .and_then(|(_, f, _)| page_picture_cost(Path::new(&f)))
+        .unwrap_or(0);
+    let icons: u64 = creator::theme_icon_files().iter().filter_map(|f| page_picture_cost(Path::new(f))).sum();
+    let stock = picture + icons + STOCK_WAVE;
     let uses_plugin = !creator::plugin(|p| p.is_empty());
-    let used = if uses_plugin { mem.shell_use() } else { 0 };
-    s.set_mem_used(used as f32 / SHELL_SPARE as f32);
-    s.set_mem_base(if uses_plugin { PLUGIN_BASE as f32 / SHELL_SPARE as f32 } else { 0.0 });
-    s.set_mem_cap((PLUGIN_BASE + OWN_BUDGET) as f32 / SHELL_SPARE as f32);
+    let added = if uses_plugin { mem.shell_use() } else { 0 };
+    let all = stock + SHELL_SPARE;
+    s.set_mem_used((stock + added) as f32 / all as f32);
+    s.set_mem_base(stock as f32 / all as f32);
+    s.set_mem_cap((stock + PLUGIN_BASE + OWN_BUDGET) as f32 / all as f32);
     s.set_mem_pool(mem.pool as f32 / POOL_BUDGET as f32);
-    s.set_mem_text(format!("{} of {}", human(used), human(SHELL_SPARE)).into());
-    s.set_mem_pool_text(format!("Small pictures: {} of {}", human(mem.pool), human(POOL_BUDGET)).into());
+    s.set_mem_text(format!("This page: {} of {}", human(stock + added + mem.pool), human(all)).into());
+    let mut parts = vec![format!("Picture {}", human(picture))];
+    if icons > 0 {
+        parts.push(format!("icons {}", human(icons)));
+    }
+    parts.push(format!("wave {}", human(STOCK_WAVE)));
+    if uses_plugin {
+        parts.push(format!("plugin {}", human(PLUGIN_BASE)));
+        parts.push(format!("effects {}", human(mem.own)));
+    }
+    parts.push(format!("small pictures {} of {}", human(mem.pool), human(POOL_BUDGET)));
+    s.set_mem_pool_text(parts.join(" · ").into());
     // what it means: over (some won't show), else a picture that may not load, else a swipe
     // that hitches, else fine
-    let n = page_no(page);
     let pages = creator::home_pages().len() as u32;
     let hitch: Vec<String> = [n.wrapping_sub(1), n + 1]
         .into_iter()
@@ -575,6 +595,7 @@ fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
         .map(|k| k.to_string())
         .collect();
     let big = mem.big_blocks();
+    let room = SHELL_SPARE.saturating_sub(added);
     let (level, note) = if mem.over() {
         let over = mem.own.saturating_sub(OWN_BUDGET).max(mem.pool.saturating_sub(POOL_BUDGET));
         (2, format!("Over by {}: what doesn't fit won't show on the Vita.", human(over)))
@@ -585,12 +606,8 @@ fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
     } else if !hitch.is_empty() {
         let pl = if hitch.len() == 1 { "page" } else { "pages" };
         (1, format!("Swiping to {pl} {} stutters: the two pages don't fit in memory together.", hitch.join(" and ")))
-    } else if !uses_plugin {
-        (0, "Without the plugin the theme uses none of this: the page's picture, wave and icons have memory of their own.".to_string())
-    } else if mem.own + mem.pool == 0 {
-        (0, format!("Only the plugin itself ({}). The page's picture, wave and icons have memory of their own.", human(PLUGIN_BASE)))
     } else {
-        (0, "Fits, and swipes to the pages either side run smoothly.".to_string())
+        (0, format!("Runs smoothly. {} left for effects.", human(room.min(OWN_BUDGET.saturating_sub(mem.own)))))
     };
     s.set_mem_level(level);
     s.set_mem_note(note.into());

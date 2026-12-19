@@ -507,7 +507,7 @@ component MemoryMeter inherits VerticalLayout {
         Caption { text: "VITA MEMORY"; horizontal-stretch: 1; }
         Text {
             text: Studio.mem-text;
-            color: Studio.mem-used > 1 ? Palette.danger : Palette.text-mid;
+            color: Studio.mem-used > Studio.mem-cap ? Palette.danger : Palette.text-mid;
             font-size: Type.label-md;
             vertical-alignment: center;
         }
@@ -536,7 +536,7 @@ component MemoryMeter inherits VerticalLayout {
         text: Studio.mem-pool-text;
         color: Studio.mem-pool > 1 ? Palette.danger : Palette.text-lo;
         font-size: Type.label-sm;
-        overflow: elide;
+        wrap: word-wrap;
     }
 }
 
@@ -774,7 +774,7 @@ export component StudioPage inherits Rectangle {
                         width: parent.width - 28px;
                         height: parent.height - 28px;
                         // (room kept under the canvas: the controls' row, and the hint's line)
-                        property <length> below: 12px + 32px + (Studio.show-area ? 26px : 0px) + 16px + 92px; // (the meter: a fixed height, its note wraps to two lines at most)
+                        property <length> below: 12px + 32px + (Studio.show-area ? 26px : 0px) + 16px + 110px; // (the meter: a fixed height, its note wraps to two lines at most)
                         property <length> cw: min(self.width, (self.height - self.below) * 960 / 544);
                         property <float> k: self.cw / 960px;
                         property <length> top: max(0px, (self.height - self.cw * 544 / 960 - self.below) / 2);
@@ -899,7 +899,7 @@ export component StudioPage inherits Rectangle {
                     x: canvas.x;
                     y: controls.y + 32px + (Studio.show-area ? 26px : 0px) + 16px;
                     width: canvas.width;
-                    height: 92px;
+                    height: 110px;
                 }
                     }
             }

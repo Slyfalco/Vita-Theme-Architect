@@ -116,6 +116,18 @@ fn png_header(b: &[u8]) -> Option<(u64, u64, u8, u8)> {
     Some((w, h, b[24], b[25]))
 }
 
+/// What a page picture (the stock wallpaper, or a theme icon) takes once the home screen has loaded it: palette
+/// pictures stay one byte per pixel (measured on a Vita), others four. This is the home
+/// screen's own memory for the page, not the spare memory effects use.
+pub fn page_picture_cost(path: &Path) -> Option<u64> {
+    let (w, h, depth, colour) = png_header(&head(path, 32))?;
+    Some(if colour == 3 { w * h * depth.max(1) as u64 / 8 + 1024 } else { w * h * 4 })
+}
+
+/// The stock wave's own state in the home screen (Paf's wave context, 0x2090 bytes in the
+/// firmware; the wave is drawn from it each frame).
+pub const STOCK_WAVE: u64 = 0x2090;
+
 /// The bytes Paf keeps for a DDS (`dds_need`).
 fn dds_need(b: &[u8]) -> Option<u64> {
     if b.len() < 128 || &b[..4] != b"DDS " {

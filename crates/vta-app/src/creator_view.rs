@@ -926,6 +926,19 @@ pub(crate) fn home_pages() -> Vec<(u32, String, i32)> {
     })
 }
 
+/// The theme's own system icon pictures (icon_*.png the user picked): the home screen loads them
+/// all at once, for every page.
+pub(crate) fn theme_icon_files() -> Vec<String> {
+    STATE.with(|s| {
+        s.borrow()
+            .sources
+            .iter()
+            .filter(|(k, v)| k.starts_with("icon_") && !v.is_empty())
+            .map(|(_, v)| v.clone())
+            .collect()
+    })
+}
+
 pub(crate) fn theme_title(app: &AppWindow) -> String {
     app.global::<Creator>().get_title().to_string()
 }
