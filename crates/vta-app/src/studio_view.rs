@@ -605,7 +605,7 @@ fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
         (1, format!("An effect needs {} in one piece: once memory is broken up the Vita may not have a piece that big, so keep big pictures under 1 MB.", human(*bytes)))
     } else if !hitch.is_empty() {
         let pl = if hitch.len() == 1 { "page" } else { "pages" };
-        (1, format!("Swiping to {pl} {} stutters: the two pages don't fit in memory together.", hitch.join(" and ")))
+        (1, format!("Swiping to {pl} {}: the two pages don't fit in memory together, so the new page's effects come in a moment late (the swipe itself stays smooth).", hitch.join(" and ")))
     } else {
         (0, format!("Runs smoothly. {} left for effects.", human(room.min(OWN_BUDGET.saturating_sub(mem.own)))))
     };
@@ -1305,7 +1305,31 @@ fn tick(app: &AppWindow) {
     }
     let t0 = Instant::now();
     tick_frame(app);
-    dev_frame_log(t0.elapsed().as_secs_f32());
+    let secs = t0.elapsed().as_secs_f32();
+    thread_local!(static LAST: RefCell<Option<Instant>> = const { RefCell::new(None) });
+    LAST.with(|l| {
+        let now = Instant::now();
+        if let Some(prev) = l.borrow_mut().replace(now) {
+            let gap = (now - prev).as_secs_f32();
+            if gap > 0.034 {
+                dev_slow(&format!("gap {:.0} ms between frames (page {})", gap * 1000.0, app.global::<Studio>().get_page() + 1));
+            }
+        }
+    });
+    if secs > 0.016 {
+        dev_slow(&format!("slow frame {:.1} ms", secs * 1000.0));
+    }
+    dev_frame_log(secs);
+}
+
+/// (VTA_DEV_FPS=<file>: one line per slow step)
+fn dev_slow(what: &str) {
+    if let Some(path) = std::env::var_os("VTA_DEV_FPS") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{what}");
+        }
+    }
 }
 
 /// (VTA_DEV_FPS=<file>: the average time a preview frame takes, every 2 seconds)
@@ -1416,7 +1440,9 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_select_page(move |i| {
         if let Some(app) = a.upgrade() {
+            let t0 = Instant::now();
             select_page(&app, i);
+            dev_slow(&format!("select page {} took {:.1} ms", i + 1, t0.elapsed().as_secs_f32() * 1000.0));
         }
     });
     let a = app.as_weak();

@@ -354,6 +354,28 @@ pub(crate) fn center_on_screen(window: &slint::Window) -> bool {
 /// `VTA_DEV_STAGE=0|1|2`).
 #[cfg(debug_assertions)]
 fn dev_preselect(app: &App) {
+    // (VTA_DEV_FPS: also log any slow draw of the window)
+    if let Some(path) = std::env::var_os("VTA_DEV_FPS") {
+        let t = std::cell::Cell::new(None::<std::time::Instant>);
+        let _ = app.window.window().set_rendering_notifier(move |state, _| {
+            use slint::RenderingState::*;
+            match state {
+                BeforeRendering => t.set(Some(std::time::Instant::now())),
+                AfterRendering => {
+                    if let Some(t0) = t.take() {
+                        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                        if ms > 20.0 {
+                            use std::io::Write;
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                                let _ = writeln!(f, "slow draw {ms:.0} ms");
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
     if let Ok(page) = std::env::var("VTA_DEV_PAGE") {
         let page = match page.as_str() {
             "creator" => Page::Creator,
@@ -440,6 +462,49 @@ fn dev_preselect(app: &App) {
                 }
             }
         }
+    }
+    // (VTA_DEV_SIM_CYCLE=ms: the Creator's simulator goes to the next page every ms; with
+    // VTA_DEV_FPS, every gap over 34 ms between 16 ms ticks is logged)
+    if let Some(ms) = std::env::var("VTA_DEV_SIM_CYCLE").ok().and_then(|v| v.parse::<u64>().ok()) {
+        let w = app.window.as_weak();
+        let t = Box::leak(Box::new(Timer::default()));
+        t.start(slint::TimerMode::Repeated, Duration::from_millis(ms), move || {
+            if let Some(app) = w.upgrade() {
+                let c = app.global::<Creator>();
+                let n = slint::Model::row_count(&c.get_sim_pages()).max(1) as i32;
+                c.set_sim_page((c.get_sim_page() + 1) % n);
+            }
+        });
+        if let Some(path) = std::env::var_os("VTA_DEV_FPS") {
+            let last = std::cell::Cell::new(std::time::Instant::now());
+            let g = Box::leak(Box::new(Timer::default()));
+            g.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
+                let now = std::time::Instant::now();
+                let gap = (now - last.replace(now)).as_secs_f32() * 1000.0;
+                if gap > 34.0 {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                        let _ = writeln!(f, "gap {gap:.0} ms");
+                    }
+                }
+            });
+        }
+    }
+    // (VTA_DEV_STUDIO_CYCLE=ms: the Studio picks the next page every ms, to time page switches)
+    if let Some(ms) = std::env::var("VTA_DEV_STUDIO_CYCLE").ok().and_then(|v| v.parse::<u64>().ok()) {
+        let w = app.window.as_weak();
+        let t = Box::leak(Box::new(Timer::default()));
+        t.start(slint::TimerMode::Repeated, Duration::from_millis(ms), move || {
+            if let Some(app) = w.upgrade() {
+                let st = app.global::<Studio>();
+                thread_local!(static AT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) });
+                let next = AT.with(|c| {
+                    c.set((c.get() + 1) % 10);
+                    c.get()
+                });
+                st.invoke_select_page(next);
+            }
+        });
     }
     if std::env::var("VTA_DEV_ICONGEN").is_ok() {
         app.window.global::<Creator>().invoke_open_icon_generator();

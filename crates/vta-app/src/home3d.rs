@@ -258,21 +258,13 @@ fn folder_tex(minis: &[Image], size: usize, pad: usize) -> Tex {
     t
 }
 
-/// A game placeholder: a plain white glass disc.
+/// A game placeholder: as on the Vita, a plain white face over the whole bubble (the lens
+/// shades it). (Any see-through edge would show black on a solid bubble.)
 fn game_tex(size: usize, pad: usize) -> Tex {
     let mut t = Tex::new(size + 2 * pad, size + 2 * pad);
-    let s = size as f32;
-    let d = s * 0.9;
-    let r100 = d * std::f32::consts::FRAC_1_SQRT_2;
-    let g = [(0.0, hex(0xffffffff)), (0.55, hex(0xf2f2f2ff)), (1.0, hex(0xc9c9c9ff))];
-    for y in 0..size {
-        for x in 0..size {
-            let r = ((x as f32 + 0.5 - s / 2.0).powi(2) + (y as f32 + 0.5 - s / 2.0).powi(2)).sqrt();
-            let k = disc(r, d / 2.0);
-            if k > 0.0 {
-                let c = stops(r / r100, &g);
-                over(&mut t.px[(y + pad) * t.w + x + pad], [c[0], c[1], c[2]], c[3] * k);
-            }
+    for y in 0..t.h {
+        for x in 0..t.w {
+            over(&mut t.px[y * t.w + x], [1.0, 1.0, 1.0], 1.0);
         }
     }
     t

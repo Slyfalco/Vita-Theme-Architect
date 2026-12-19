@@ -206,8 +206,47 @@ pub(crate) fn pick_folder(title: &str, start: &str) -> Option<String> {
     d.pick_folder().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// The icon template: 128x128 (a theme icon's size), the bubble's face white with a black ring
+/// on its edge (what shows on the Vita is inside the ring), clear outside.
+fn icon_template() -> image::RgbaImage {
+    const SIZE: u32 = 128;
+    const RING: f32 = 2.5;
+    let r = SIZE as f32 / 2.0;
+    image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
+        let d = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
+        // (soft by one pixel: the outline and the ring's inner edge)
+        let inside = (r - d + 0.5).clamp(0.0, 1.0);
+        let ring = (d - (r - RING) + 0.5).clamp(0.0, 1.0);
+        let v = (255.0 * (1.0 - ring)).round() as u8;
+        image::Rgba([v, v, v, (255.0 * inside).round() as u8])
+    })
+}
+
+fn save_icon_template(app: &AppWindow) {
+    let Some(mut dest) = rfd::FileDialog::new()
+        .set_title("Save Icon Template")
+        .set_file_name("icon_template_128.png")
+        .add_filter("PNG image", &crate::platform::any_case(&["png"]))
+        .save_file()
+    else {
+        return;
+    };
+    if !dest.to_string_lossy().to_lowercase().ends_with(".png") {
+        dest = PathBuf::from(format!("{}.png", dest.display()));
+    }
+    if let Err(e) = icon_template().save(&dest) {
+        crate::dialogs::message(app, crate::DialogIcon::Warning, "Could not save", &format!("The template could not be saved:\n{e}"));
+    }
+}
+
 pub fn wire(app: &AppWindow, ctx: Rc<SettingsCtx>) {
     let st = app.global::<SettingsState>();
+    let a = app.as_weak();
+    st.on_save_icon_template(move || {
+        if let Some(app) = a.upgrade() {
+            save_icon_template(&app);
+        }
+    });
 
     let a = app.as_weak();
     st.on_browse_theme_library(move || {
@@ -336,4 +375,17 @@ pub fn wire(app: &AppWindow, ctx: Rc<SettingsCtx>) {
 
     let a = app.as_weak();
     st.on_check_updates(move || crate::updater_view::check(&a.unwrap(), true));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icon_template_is_a_white_face_in_a_black_ring() {
+        let t = super::icon_template();
+        assert_eq!(t.dimensions(), (128, 128));
+        assert_eq!(t.get_pixel(64, 64).0, [255, 255, 255, 255]); // the face
+        assert_eq!(t.get_pixel(64, 1).0[..3], [0, 0, 0]); // the ring at the edge
+        assert!(t.get_pixel(64, 1).0[3] > 200);
+        assert_eq!(t.get_pixel(0, 0).0[3], 0); // clear outside
+    }
 }

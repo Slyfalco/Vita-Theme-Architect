@@ -71,6 +71,7 @@ export global SettingsState {
     callback browse-sim-music();
     callback check-updates();
     callback open-repo();
+    callback save-icon-template();
     callback app-theme-changed(int);
     callback test-connection();
     callback browse-model-file();
@@ -183,6 +184,24 @@ component GeneralTab inherits VerticalLayout {
         }
         Text {
             text: "Optional: pick an audio file of your own (for example the console's home-screen music) for the simulator to play when a theme has no BGM. It stays on this PC and is never put into a theme. Leave empty for the built-in music.";
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            wrap: word-wrap;
+        }
+        FormRow {
+            label: "Icon Template";
+            note: "A guide for drawing system icons";
+            HorizontalLayout {
+                Btn {
+                    text: "Save template PNG…";
+                    compact: true;
+                    clicked => { SettingsState.save-icon-template(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        Text {
+            text: "A 128x128 PNG, the size theme icons are: a white face with a black ring where the bubble's edge is, so you can see what shows on the Vita. Draw over it in your art program.";
             color: Palette.text-mid;
             font-size: Type.body-sm;
             wrap: word-wrap;

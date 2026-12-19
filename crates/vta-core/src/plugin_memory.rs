@@ -8,7 +8,7 @@
 //!   screen's own picture pool, which has ~90 KB free; the plugin leaves 64 KB of it alone.
 //!
 //! Measured on hardware (see `SHELL_SPARE`): the home screen has ~2 MB spare whatever the theme;
-//! the plugin takes ~112 KB of it, and caps its pictures and video at 1.75 MB. A page's pictures load
+//! the plugin takes up to 128 KB of it, and caps its pictures and video at 1.75 MB. A page's pictures load
 //! while it shows and are freed after it fades out. Over the budget, what doesn't fit waits and
 //! shows only once memory is freed; two neighbouring pages that don't fit together make every
 //! swipe between them free one page then load the other: a visible hitch, and the new page's
@@ -26,9 +26,10 @@ pub const OWN_BUDGET: u64 = 1792 * 1024;
 /// picture, wave and icons live in memory the home screen keeps for them, the same for every
 /// theme, so swiping costs nothing here).
 pub const SHELL_SPARE: u64 = 2048 * 1024;
-/// What the plugin itself takes of that whenever a theme uses it (measured: 1920-1936 KB left
-/// on pages without effects).
-pub const PLUGIN_BASE: u64 = 112 * 1024;
+/// What the plugin itself takes of that whenever a theme uses it: the worst case measured
+/// (1920 KB left on a page without effects; 1920-1936 KB over the runs, and 56-120 KB beside
+/// effects).
+pub const PLUGIN_BASE: u64 = 128 * 1024;
 /// The biggest single block the home screen could give once memory was broken up by effects
 /// coming and going (measured: 1008 KB with 1616 KB free). A picture needs one block, so one
 /// bigger than this may not load even when the total fits.
@@ -375,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn swipes_between_big_pages_stutter() {
+    fn swipes_between_big_pages_wait() {
         let a = page(&[(1, 870 << 10, 0)]);
         let b = page(&[(2, 1044 << 10, 0)]);
         // (the 0.11d hardware case: 870 KB + 1044 KB didn't fit, every swipe hitched)
