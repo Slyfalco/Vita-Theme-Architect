@@ -959,6 +959,19 @@ pub(crate) fn edit_plugin<R>(app: &AppWindow, f: impl FnOnce(&mut PluginData, &m
     r
 }
 
+/// The plugin parts and the pictures they got, as they are now (the Studio's undo keeps these).
+pub(crate) fn plugin_state() -> (PluginData, BTreeMap<String, String>) {
+    STATE.with(|s| {
+        let s = s.borrow();
+        (s.plugin.clone(), s.plugin_files.clone())
+    })
+}
+
+/// The plugin parts and their pictures put back as they were.
+pub(crate) fn set_plugin_state(app: &AppWindow, state: (PluginData, BTreeMap<String, String>)) {
+    edit_plugin(app, |p, files| (*p, *files) = state);
+}
+
 /// Where a picture the plugin parts name is: one added in this session, else the theme's own.
 pub(crate) fn plugin_file(name: &str) -> Option<PathBuf> {
     STATE.with(|s| plugin_file_in(&s.borrow(), name))

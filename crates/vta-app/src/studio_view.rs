@@ -47,6 +47,12 @@ struct State {
     /// Inspector groups opened or folded away against their default (the first open, the rest
     /// folded): (what's shown, e.g. "wavelayer", the group).
     flipped: BTreeSet<(String, String)>,
+    /// Changes that can be taken back (the last at the end) and put back again.
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// The last change's kind and time: more of the same straight after (a slider being dragged,
+    /// a number being typed) joins it as one step.
+    last_step: Option<(String, Instant)>,
     pictures: HashMap<String, Image>,
     last: Instant,
     /// The preview's clock (it stops while paused), and what a paused frame last showed.
@@ -71,6 +77,9 @@ thread_local! {
         base_rows: HashMap::new(),
         view_rows: Vec::new(),
         flipped: BTreeSet::new(),
+        undo: Vec::new(),
+        redo: Vec::new(),
+        last_step: None,
         pictures: HashMap::new(),
         last: Instant::now(),
         clock: 0.0,
@@ -964,6 +973,88 @@ fn show_rows(app: &AppWindow, key: String, mut rows: Vec<StudioField>, base: Opt
     });
 }
 
+/// One change in the Studio: what it was, and the plugin parts from the other side of it.
+struct Step {
+    name: String,
+    state: (vta_core::theme::PluginData, std::collections::BTreeMap<String, String>),
+}
+
+/// How many changes can be taken back.
+const UNDO_STEPS: usize = 200;
+
+/// Runs `change` as one undo step called `name` (if it changes anything). With `merge`, more of
+/// the same within a moment joins the step before (a slider drag is one step, not hundreds).
+fn recorded(app: &AppWindow, name: String, merge: Option<&str>, change: impl FnOnce()) {
+    let before = creator::plugin_state();
+    change();
+    let now = Instant::now();
+    let joins = ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let joins = merge.is_some()
+            && !st.undo.is_empty()
+            && st.last_step.as_ref().is_some_and(|(k, t)| Some(k.as_str()) == merge && now.duration_since(*t).as_secs_f32() < 1.5);
+        st.last_step = merge.map(|k| (k.to_string(), now));
+        joins
+    });
+    if joins || creator::plugin_state() == before {
+        return;
+    }
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.undo.push(Step { name, state: before });
+        if st.undo.len() > UNDO_STEPS {
+            st.undo.remove(0);
+        }
+        st.redo.clear();
+    });
+    show_history(app);
+}
+
+/// The last change taken back (`back`), or the last one taken back put back again.
+fn undo_redo(app: &AppWindow, back: bool) {
+    let Some(step) = ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.last_step = None;
+        if back { st.undo.pop() } else { st.redo.pop() }
+    }) else {
+        return;
+    };
+    let other = Step { name: step.name, state: creator::plugin_state() };
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        if back { st.redo.push(other) } else { st.undo.push(other) }
+    });
+    creator::set_plugin_state(app, step.state);
+    refresh_all(app);
+    show_history(app);
+}
+
+/// The Undo and Redo buttons, named for what they'd take back or put back.
+fn show_history(app: &AppWindow) {
+    let (u, r) = ST.with(|st| {
+        let st = st.borrow();
+        (st.undo.last().map(|s| s.name.clone()), st.redo.last().map(|s| s.name.clone()))
+    });
+    let s = app.global::<Studio>();
+    s.set_undo_name(u.unwrap_or_default().into());
+    s.set_redo_name(r.unwrap_or_default().into());
+}
+
+/// An inspector row's name (by key), for naming a change.
+fn field_label(key: &str) -> Option<String> {
+    ST.with(|st| st.borrow().view_rows.iter().find(|r| r.key == key).map(|r| r.label.to_string()))
+}
+
+/// A layer row's name, for naming a change ("layer 2", "Particles").
+fn row_title(app: &AppWindow, i: i32) -> String {
+    let s = app.global::<Studio>();
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| s.get_layers().row_data(i))
+        .map(|l| if l.kind == "wrlayer" { l.title.to_lowercase() } else { l.title.to_string() })
+        .unwrap_or_default()
+}
+
 /// An inspector group folded away or shown.
 fn toggle_group(app: &AppWindow, group: &str) {
     ST.with(|st| {
@@ -981,7 +1072,7 @@ fn reset_field(app: &AppWindow, key: &str) {
     let Some(b) = ST.with(|st| st.borrow().base_rows.get(key).cloned()) else { return };
     if b.kind == 3 {
         let c = b.swatch;
-        colour_picked(app, key, [c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0]);
+        set_colour(app, key, [c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0]);
     } else {
         set_field(app, key, b.value);
     }
@@ -1123,6 +1214,11 @@ fn band_name(band: i32) -> String {
 /// the new state.
 /// The colour picker's Apply on a studio colour row: its red, green and blue (0..1).
 pub(crate) fn colour_picked(app: &AppWindow, key: &str, rgb: [f32; 3]) {
+    let name = format!("Change {}", field_label(key).unwrap_or_else(|| "a colour".into()));
+    recorded(app, name, None, || set_colour(app, key, rgb));
+}
+
+fn set_colour(app: &AppWindow, key: &str, rgb: [f32; 3]) {
     for (part, v) in studio_settings::colour_parts(key).iter().zip(rgb) {
         set_field(app, part, v);
     }
@@ -1152,7 +1248,11 @@ pub fn open(app: &AppWindow) {
         st.hidden.clear();
         st.inspector_key.clear();
         st.baseline.clear();
+        st.undo.clear();
+        st.redo.clear();
+        st.last_step = None;
     });
+    show_history(app);
     s.set_show_icons(true);
     s.set_show_picture(true);
     s.set_show_wave(true);
@@ -1919,7 +2019,7 @@ pub fn wire(app: &AppWindow) {
                 let n = creator::plugin(|p| {
                     effects::effect(p, l.id).and_then(|e| effects::child_element(e, "WaveRender")).and_then(waverender::read).map(|f| f.layers)
                 });
-                add_wave_layer(&app, l.id, n.unwrap_or(waverender::LAYERS as i32));
+                recorded(&app, "Add a layer".into(), None, || add_wave_layer(&app, l.id, n.unwrap_or(waverender::LAYERS as i32)));
                 return;
             }
             s.set_layer(if s.get_layer() == i { -1 } else { i });
@@ -1929,7 +2029,14 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_set_field(move |key, v| {
         if let Some(app) = a.upgrade() {
-            set_field(&app, &key, v);
+            let row = ST.with(|st| st.borrow().view_rows.iter().find(|r| r.key == key).map(|r| (r.label.to_string(), r.kind)));
+            let name = match row {
+                Some((label, 4)) => label,
+                Some((label, _)) => format!("Change {label}"),
+                None if key.starts_with("sys") => "Change a system icon".into(),
+                None => "Change a setting".into(),
+            };
+            recorded(&app, name, Some(&key), || set_field(&app, &key, v));
         }
     });
     let a = app.as_weak();
@@ -1964,7 +2071,13 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_add_option(move |k| {
         if let Some(app) = a.upgrade() {
-            add_option(&app, &k);
+            let name = match app.global::<Studio>().get_add_kind().as_str() {
+                "particles" => "Add particles",
+                "render" => "Add a wave render",
+                "custom" => "Add a custom wave",
+                _ => "Add an effect",
+            };
+            recorded(&app, name.into(), None, || add_option(&app, &k));
         }
     });
     let a = app.as_weak();
@@ -1982,13 +2095,26 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_reset_field(move |k| {
         if let Some(app) = a.upgrade() {
-            reset_field(&app, &k);
+            let name = format!("Reset {}", field_label(&k).unwrap_or_else(|| "a setting".into()));
+            recorded(&app, name, None, || reset_field(&app, &k));
         }
     });
     let a = app.as_weak();
     s.on_reset_all(move || {
         if let Some(app) = a.upgrade() {
-            reset_all(&app);
+            recorded(&app, "Reset all".into(), None, || reset_all(&app));
+        }
+    });
+    let a = app.as_weak();
+    s.on_undo(move || {
+        if let Some(app) = a.upgrade() {
+            undo_redo(&app, true);
+        }
+    });
+    let a = app.as_weak();
+    s.on_redo(move || {
+        if let Some(app) = a.upgrade() {
+            undo_redo(&app, false);
         }
     });
     let a = app.as_weak();
@@ -2000,19 +2126,21 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_move_layer(move |i, up| {
         if let Some(app) = a.upgrade() {
-            move_layer(&app, i, up);
+            let name = format!("Move {} {}", row_title(&app, i), if up { "forward" } else { "back" });
+            recorded(&app, name, None, || move_layer(&app, i, up));
         }
     });
     let a = app.as_weak();
     s.on_remove_layer(move |i| {
         if let Some(app) = a.upgrade() {
-            remove_layer(&app, i);
+            let name = format!("Remove {}", row_title(&app, i));
+            recorded(&app, name, None, || remove_layer(&app, i));
         }
     });
     let a = app.as_weak();
     s.on_move_area(move |dx, dy| {
         if let Some(app) = a.upgrade() {
-            move_area(&app, dx, dy);
+            recorded(&app, "Move where they start".into(), Some("area"), || move_area(&app, dx, dy));
         }
     });
     s.on_tilt(|hover, x, y| crate::wave::set_tilt(crate::wave::Sim::Studio, hover.then_some((x, y))));

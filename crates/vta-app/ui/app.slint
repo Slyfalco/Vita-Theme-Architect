@@ -80,6 +80,11 @@ export component AppWindow inherits Window {
                 if (Shell.page == Page.creator && (event.text == "s" || event.text == "S")) { Creator.build(); return accept; }
                 if (Shell.page == Page.creator && (event.text == "g" || event.text == "G") && Creator.ai-available) { Creator.open-icon-generator(); return accept; }
                 if (event.text == "n" || event.text == "N") { Shell.new-theme(); return accept; }
+                if (Shell.page == Page.studio) {
+                    if ((event.text == "z" || event.text == "Z") && event.modifiers.shift) { Studio.redo(); return accept; }
+                    if (event.text == "z" || event.text == "Z") { Studio.undo(); return accept; }
+                    if (event.text == "y" || event.text == "Y") { Studio.redo(); return accept; }
+                }
                 if (Shell.page == Page.library) {
                     if (event.modifiers.shift && (event.text == "i" || event.text == "I")) { Library.import-multiple(); return accept; }
                     if (event.text == "i" || event.text == "I") { Library.import-zip(); return accept; }

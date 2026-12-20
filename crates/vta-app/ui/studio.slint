@@ -157,6 +157,11 @@ export global Studio {
     in property <bool> hide-picture: false;
     callback open();
     callback close();
+    // the last change taken back / put back (names: what it was, "" when there's none)
+    callback undo();
+    callback redo();
+    in property <string> undo-name;
+    in property <string> redo-name;
     callback select-page(int);
     callback select-layer(int);
     callback set-field(string, float);
@@ -960,6 +965,41 @@ export component StudioPage inherits Rectangle {
                     color: Palette.text-hi;
                     font-size: Type.headline-xl;
                     font-weight: 700;
+                    overflow: elide;
+                }
+            }
+            // undo / redo, named for the change they take back or put back
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn {
+                        text: "Undo";
+                        icon: Icons.undo;
+                        has-icon: true;
+                        hotkey: "Ctrl+Z";
+                        compact: true;
+                        enabled: Studio.undo-name != "";
+                        kind: ButtonKind.secondary;
+                        clicked => { Studio.undo(); }
+                    }
+                    Btn {
+                        text: "Redo";
+                        icon: Icons.redo;
+                        has-icon: true;
+                        hotkey: "Ctrl+Y";
+                        compact: true;
+                        enabled: Studio.redo-name != "";
+                        kind: ButtonKind.secondary;
+                        clicked => { Studio.redo(); }
+                    }
+                }
+                Text {
+                    text: Studio.undo-name != "" ? "Undo: " + Studio.undo-name : "Nothing to undo yet";
+                    color: Palette.text-lo;
+                    font-size: Type.label-sm;
+                    horizontal-alignment: right;
                     overflow: elide;
                 }
             }
