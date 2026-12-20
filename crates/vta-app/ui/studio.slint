@@ -917,7 +917,6 @@ component MeterBar inherits Rectangle {
 // a theme's music settings can follow.
 component MusicMeter inherits VerticalLayout {
     spacing: 8px;
-    alignment: start;
     property <[string]> names: ["Level", "Bass", "Mids", "Treble", "Beat", "Peaks"];
     HorizontalLayout {
         spacing: 12px;
@@ -926,11 +925,11 @@ component MusicMeter inherits VerticalLayout {
             Caption { text: "MUSIC"; }
         }
         Text {
-            text: Studio.music ? "What the page's music settings follow, now." : "Sound plays the theme's music (or the simulator's) and the home screen's sounds; the preview follows the music.";
+            text: Studio.music ? "What the page's music settings follow, now" : "Sound plays the theme's music; the preview follows it";
             color: Palette.text-lo;
             font-size: Type.label-md;
             vertical-alignment: center;
-            wrap: word-wrap;
+            overflow: elide;
             horizontal-stretch: 1;
         }
         VerticalLayout {
@@ -948,7 +947,7 @@ component MusicMeter inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 16px;
-        min-height: 72px;
+        min-height: 54px;
         vertical-stretch: 1;
         // the spectrum: low notes on the left
         Rectangle {
@@ -974,12 +973,12 @@ component MusicMeter inherits VerticalLayout {
             alignment: center;
             for v[i] in Studio.music-bands: HorizontalLayout {
                 spacing: 8px;
-                height: 11px;
+                height: 8px;
                 Text {
                     width: 44px;
                     text: root.names[i];
                     color: Palette.text-mid;
-                    font-size: Type.label-sm;
+                    font-size: 9px;
                     vertical-alignment: center;
                 }
                 Rectangle {
@@ -1000,11 +999,16 @@ component MusicMeter inherits VerticalLayout {
 }
 
 component MemoryMeter inherits VerticalLayout {
-    spacing: 6px;
+    // (compact: the bar between its name and the numbers, then how it fits and what takes it)
+    spacing: 5px;
     alignment: start;
     HorizontalLayout {
-        spacing: 14px;
-        Caption { text: "VITA MEMORY"; horizontal-stretch: 1; }
+        spacing: 12px;
+        Caption {
+            text: "VITA MEMORY";
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
         Text {
             text: Studio.mem-text;
             color: Studio.mem-used > Studio.mem-cap ? Palette.danger : Palette.text-mid;
@@ -1016,10 +1020,10 @@ component MemoryMeter inherits VerticalLayout {
     HorizontalLayout {
         spacing: 6px;
         VerticalLayout {
-            alignment: start;
+            alignment: center;
             Icon {
                 source: Studio.mem-level == 0 ? Icons.check-circle : Icons.warning;
-                size: 14px;
+                size: 13px;
                 tint: Studio.mem-level == 0 ? Palette.text-lo : Studio.mem-level == 1 ? Palette.warning : Palette.danger;
             }
         }
@@ -1027,16 +1031,17 @@ component MemoryMeter inherits VerticalLayout {
             text: Studio.mem-note;
             color: Studio.mem-level == 0 ? Palette.text-lo : Studio.mem-level == 1 ? Palette.warning : Palette.danger;
             font-size: Type.label-sm;
-            wrap: word-wrap;
-            horizontal-stretch: 1;
+            overflow: elide;
         }
-    }
-    // (the home screen's small-picture pool)
-    Text {
-        text: Studio.mem-pool-text;
-        color: Studio.mem-pool > 1 ? Palette.danger : Palette.text-lo;
-        font-size: Type.label-sm;
-        wrap: word-wrap;
+        Text {
+            // (the home screen's small-picture pool, and what takes the memory)
+            text: Studio.mem-pool-text;
+            color: Studio.mem-pool > 1 ? Palette.danger : Palette.text-lo;
+            font-size: Type.label-sm;
+            overflow: elide;
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+        }
     }
 }
 
@@ -1987,19 +1992,19 @@ export component StudioPage inherits Rectangle {
             // box to drag) at the top, then the Vita's memory, then the music in the room left.
             mid := Rectangle {
                 horizontal-stretch: 1;
-                property <length> gap: 16px;
-                property <length> mem-h: memory.preferred-height + 28px;
-                property <length> music-min: 150px;
+                property <length> gap: 12px;
+                property <length> mem-h: memory.preferred-height + 24px;
+                property <length> music-h: 124px;
                 preview := Panel {
                     x: 0;
                     y: 0;
                     width: parent.width;
-                    height: fit.used + 28px;
+                    height: fit.used + 20px;
                     fit := Rectangle {
-                        x: 14px;
-                        y: 14px;
-                        width: parent.width - 28px;
-                        height: mid.height - mid.mem-h - mid.music-min - 2 * mid.gap - 28px;
+                        x: 10px;
+                        y: 10px;
+                        width: parent.width - 20px;
+                        height: mid.height - mid.mem-h - mid.music-h - 2 * mid.gap - 20px;
                         // (room kept under the canvas: the controls' row, and the hint's line)
                         property <length> below: 12px + 32px + (Studio.show-area ? 26px : 0px);
                         property <length> cw: max(160px, min(self.width, (self.height - self.below) * 960 / 544));
@@ -2146,9 +2151,9 @@ export component StudioPage inherits Rectangle {
                     height: mid.mem-h;
                     memory := MemoryMeter {
                         x: 18px;
-                        y: 14px;
+                        y: 12px;
                         width: parent.width - 36px;
-                        height: parent.height - 28px;
+                        height: parent.height - 24px;
                     }
                 }
                 // what the music is doing now: what the page's music settings follow
@@ -2157,7 +2162,7 @@ export component StudioPage inherits Rectangle {
                     y: preview.height + mid.mem-h + 2 * mid.gap;
                     width: parent.width;
                     height: max(0px, mid.height - self.y);
-                    visible: self.height >= 110px;
+                    visible: self.height >= 100px;
                     MusicMeter {
                         x: 18px;
                         y: 14px;
@@ -2168,7 +2173,7 @@ export component StudioPage inherits Rectangle {
             }
             // Inspector (the Add picker takes its place while it's open, so the preview stays in view)
             Panel {
-                width: Density.narrow ? 330px : 360px;
+                width: Density.narrow ? 320px : 340px;
                 if Studio.adding: AddPanel { }
                 if !Studio.adding: VerticalLayout {
                     padding: 16px;
