@@ -153,7 +153,7 @@ const WAVE_DEFS: &[Def] = &[
     choice("wave.layer", "Edit layer", LAYERS, &[]),
     button("wave.add", "Add a layer", LAYERS),
     button("wave.remove", "Remove this layer", LAYERS),
-    choice("l.style", "Style", LAYER, &["Ribbon", "Line", "Fill below", "Fill above", "Dots", "Bars", "Sheet"]),
+    choice("l.style", "Style", LAYER, &["Ribbon", "Line", "Fill below", "Fill above", "Dots", "Bars", "Sheet", "Sparkle", "Surface (3D)", "Crest, light below", "Crest, light above"]),
     choice("l.shape", "Curve", LAYER, &["Sine", "Saw", "Square", "Triangle", "Noise", "Flat", "Spectrum", "Spectrum (middle)"]),
     switch("l.mirror", "Mirrored copy", LAYER),
     num("l.count", "Dots or bars across", LAYER, 2.0, 64.0, 1.0, ""),
@@ -857,8 +857,10 @@ fn effect_thumb(effect: &XmlNode) -> Image {
     waverender::set_music(None);
     let mut out = Vec::with_capacity(px.len());
     for y in 0..h {
-        let back = sky.map(|s| waverender::sky_at(&s, (y as f32 + 0.5) / h as f32)).unwrap_or([0.02, 0.02, 0.05]);
         for x in 0..w {
+            let back = sky
+                .map(|s| waverender::sky_at(&s, (x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32))
+                .unwrap_or([0.02, 0.02, 0.05]);
             let i = ((y * w + x) * 4) as usize;
             let a = px[i + 3] as f32 / 255.0;
             for c in 0..3 {

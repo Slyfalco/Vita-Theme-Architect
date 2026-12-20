@@ -9,7 +9,7 @@ pub const LAYERS: usize = 4;
 const MUSIC_BARS: usize = 16;
 
 /// Layer styles (`WR_*`), in the plugin's order, with their theme.xml names.
-pub const STYLES: [&str; 7] = ["ribbon", "line", "fill", "fillUp", "dots", "bars", "sheet"];
+pub const STYLES: [&str; 11] = ["ribbon", "line", "fill", "fillUp", "dots", "bars", "sheet", "sparkle", "surface", "crest", "crestUp"];
 /// Curve shapes (`WS_*`).
 pub const SHAPES: [&str; 8] = ["sine", "saw", "square", "triangle", "noise", "flat", "spectrum", "spectrumMid"];
 /// Music bands (`MB_*`): level bass mid treble beat peak, then bar0..bar15.
@@ -84,6 +84,8 @@ pub struct Sky {
     pub at: f32,
     pub band: i32,
     pub amt: f32,
+    /// glow / glow2 = "x y radius r g b": a soft round light added (radius 0 = none)
+    pub glow: [[f32; 6]; 2],
 }
 
 extern "C" {
@@ -315,6 +317,11 @@ pub fn read_sky(wr: &XmlNode) -> Option<(Sky, [f32; 4])> {
     rgb_attr(a, "horizon", &mut y.horizon);
     rgb_attr(a, "bottom", &mut y.bottom);
     float_attr(a, "at", &mut y.at, 0.01, 0.99);
+    for (g, name) in ["glow", "glow2"].into_iter().enumerate() {
+        if let Some(v) = attr(a, name).map(floats).filter(|v| v.len() >= 6) {
+            y.glow[g] = [v[0], v[1], v[2].clamp(0.0, 2.0), v[3].clamp(-1.0, 1.0), v[4].clamp(-1.0, 1.0), v[5].clamp(-1.0, 1.0)];
+        }
+    }
     if let Some((b, m)) = band_attr(a, "music") {
         (y.band, y.amt) = (b, m);
     }
@@ -327,18 +334,35 @@ pub fn read_sky(wr: &XmlNode) -> Option<(Sky, [f32; 4])> {
     Some((y, area))
 }
 
-/// The sky's colour at `f` (0 top .. 1 bottom), as fx.c's sky_fill.
-pub fn sky_at(y: &Sky, f: f32) -> [f32; 3] {
+/// The sky's colour at (`fx`, `f`) (0..1 across, 0 top .. 1 bottom), as vta.h's vta_sky_at.
+pub fn sky_at(y: &Sky, fx: f32, f: f32) -> [f32; 3] {
     let mut c = [0.0; 3];
     for n in 0..3 {
-        let v = if f < y.at {
+        c[n] = if f < y.at {
             y.top[n] + (y.horizon[n] - y.top[n]) * (f / y.at)
         } else {
             y.horizon[n] + (y.bottom[n] - y.horizon[n]) * ((f - y.at) / (1.0 - y.at))
         };
-        c[n] = v.clamp(0.0, 1.0);
     }
-    c
+    for v in &y.glow {
+        if v[2] <= 0.0 {
+            continue;
+        }
+        let (dx, dy) = ((fx - v[0]) / v[2], (f - v[1]) * (544.0 / 960.0) / v[2]);
+        let d2 = dx * dx + dy * dy;
+        if d2 < 1.0 {
+            let w = (1.0 - d2) * (1.0 - d2);
+            for n in 0..3 {
+                c[n] += w * v[3 + n];
+            }
+        }
+    }
+    c.map(|v| v.clamp(0.0, 1.0))
+}
+
+/// Whether the sky changes across (has a glow), so it must be worked out per pixel.
+pub fn sky_has_glow(y: &Sky) -> bool {
+    y.glow.iter().any(|v| v[2] > 0.0)
 }
 
 // ------------------------------------------------------------------ writing
@@ -488,14 +512,14 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         key: "ps3",
         name: "PS3 style",
-        about: "Faint see-through sheets that fold slowly, on a deep red sky.",
-        xml: r#"<WaveRender area="0 90 960 380" blend="add" style="sheet" color="1 1 1" edge="1 1 1" alpha="0.13" glow="0.25" speedMusic="level 0.4"><Sky top="0.33 0.03 0.10" horizon="0.72 0.16 0.26" bottom="0.28 0.03 0.08" at="0.45"/><Layer thickness="0.4" height="0.22" twist="0.45" speed="0.22" waves="0.45"/><Layer thickness="0.32" height="0.2" twist="0.6" speed="0.28" waves="0.55" phase="2.4" y="0.56"/><Layer thickness="0.28" height="0.18" twist="0.35" speed="0.33" waves="0.5" phase="4.2" y="0.46" alpha="0.1"/><Layer thickness="0.2" height="0.14" twist="0.8" speed="0.4" waves="0.6" phase="1.1" y="0.5" alpha="0.08" glow="0.4"/></WaveRender>"#,
+        about: "The PS3 wave as the console draws it: one soft glowing sheet that slowly rocks and folds, with fine specks drifting off it. Colours from the PS3's December evening.",
+        xml: r#"<WaveRender area="0 40 960 480" blend="add" speedMusic="level 0.4" color="1 0.92 0.9" edge="1 0.92 0.9"><Sky top="0.34 0.23 0.22" horizon="0.37 0.26 0.25" bottom="0.40 0.30 0.29" at="0.55" glow="0.15 1.4 1.0 0.24 0.23 0.22" glow2="1.0 0.25 0.55 0.13 0.12 0.12"/><Layer style="surface" count="48" thickness="0.035" tilt="0.13" height="0.26" y="0.63" alpha="0.65" glow="0.42" speed="2" waves="1.1" phase="5"/><Layer style="sparkle" count="64" thickness="0.016" height="0.12" y="0.5" waves="1.1" speed="2" alpha="1" glow="0.3"/></WaveRender>"#,
     },
     Preset {
         key: "psp",
         name: "PSP style",
-        about: "A smooth bundle of soft glossy bands, on blue.",
-        xml: r#"<WaveRender area="0 110 960 360" blend="add" style="sheet" color="1 1 1" edge="1 1 1" alpha="0.1" glow="0.4"><Sky top="0.12 0.28 0.58" horizon="0.36 0.60 0.90" bottom="0.08 0.22 0.48" at="0.38"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" y="0.5"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" phase="0.35" y="0.52"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" phase="0.7" y="0.54"/><Layer thickness="0.2" height="0.13" twist="0" speed="0.3" waves="0.8" phase="1.05" y="0.56"/></WaveRender>"#,
+        about: "The PSP wave: two or three nearly flat sheets that slowly rise, fall and tilt together, each edge a soft glow with warm light fading below it, on the PSP's December red.",
+        xml: r#"<WaveRender area="0 40 960 480" blend="add" color="1 0.6 0.35" edge="1 0.75 0.62"><Sky top="0.72 0.08 0.06" horizon="0.82 0.09 0.02" bottom="0.95 0.26 0.08" at="0.62" glow="0 0 0.7 -0.16 -0.02 -0.02"/><Layer style="crest" thickness="0.08" height="0.14" y="0.645" waves="0.2" speed="0.75" alpha="0.14" glow="0.3"/><Layer style="crest" thickness="0.068" height="0.12" y="0.71" waves="0.18" speed="0.7" phase="0.6" alpha="0.12" glow="0.28"/><Layer style="crest" thickness="0.057" height="0.06" y="0.88" waves="0.25" speed="0.6" phase="2" alpha="0.07" glow="0.18"/></WaveRender>"#,
     },
     Preset {
         key: "vita",
@@ -696,7 +720,15 @@ mod designer_tests {
     /// The designer's steps on a preset: a new layer, then its style and colour.
     #[test]
     fn a_new_layer_takes_its_settings() {
-        let XmlNode::Element { mut children, .. } = PRESETS[0].effect() else { panic!() };
+        // (a preset with room for one more layer)
+        let room = PRESETS
+            .iter()
+            .find(|p| {
+                let XmlNode::Element { children, .. } = p.effect() else { return false };
+                (read(&children[0]).unwrap().layers as usize) < LAYERS
+            })
+            .unwrap();
+        let XmlNode::Element { mut children, .. } = room.effect() else { panic!() };
         let wr = &mut children[0];
         let before = read(wr).unwrap().layers as usize;
         edit(wr, Edit::AddLayer);
@@ -737,8 +769,8 @@ mod looks {
                 let (w, h, px) = sim.draw();
                 for y in 0..544u32 {
                     let f = y as f32 / 543.0;
-                    let bg = sky.as_ref().map(|(s, _)| sky_at(s, f)).unwrap_or([0.0, 0.0, 0.0]);
                     for x in 0..960u32 {
+                        let bg = sky.as_ref().map(|(s, _)| sky_at(s, x as f32 / 959.0, f)).unwrap_or([0.0, 0.0, 0.0]);
                         let mut c = [bg[0] * 255.0, bg[1] * 255.0, bg[2] * 255.0];
                         let (ax, ay, aw, ah) = (g.area[0], g.area[1], g.area[2], g.area[3]);
                         let (fx, fy) = ((x as f32 - ax) / aw, (y as f32 - ay) / ah);
@@ -755,6 +787,65 @@ mod looks {
                 }
             }
             sheet.save(std::path::Path::new(&out).join(format!("{n}.png"))).unwrap();
+        }
+    }
+
+    /// (VTA_LOOKS_SEQ=<out dir> VTA_LOOKS_XML=<file>: the first line drawn at VTA_LOOKS_N (8)
+    /// moments VTA_LOOKS_GAP seconds apart (default 1.35), stepped in small steps, as seq<k>.png)
+    #[test]
+    #[ignore]
+    fn render_sequence() {
+        let (Some(out), Some(f)) = (std::env::var_os("VTA_LOOKS_SEQ"), std::env::var_os("VTA_LOOKS_XML")) else { return };
+        let gap: f32 = std::env::var("VTA_LOOKS_GAP").ok().and_then(|s| s.parse().ok()).unwrap_or(1.35);
+        let frames: usize = std::env::var("VTA_LOOKS_N").ok().and_then(|s| s.parse().ok()).unwrap_or(8);
+        let text = std::fs::read_to_string(f).unwrap();
+        let xml = text.lines().find(|l| l.trim_start().starts_with('<')).unwrap();
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let node = crate::theme::node_from_xml(doc.root_element());
+        let g = read(&node).unwrap();
+        let sky = read_sky(&node);
+        let mut sim = WaveSim::new(&g).unwrap();
+        let steps = (gap / 0.05).round() as usize;
+        for k in 0..frames {
+            for _ in 0..if k == 0 { 40 } else { steps } {
+                sim.step(0.05);
+                let _ = sim.draw();
+            }
+            let (w, h, px) = sim.draw();
+            let mut im = image::RgbImage::new(960, 544);
+            for y in 0..544u32 {
+                for x in 0..960u32 {
+                    let bg = sky.as_ref().map(|(s, _)| sky_at(s, x as f32 / 959.0, y as f32 / 543.0)).unwrap_or([0.0, 0.0, 0.0]);
+                    let mut c = [bg[0] * 255.0, bg[1] * 255.0, bg[2] * 255.0];
+                    let (fx, fy) = ((x as f32 - g.area[0]) / g.area[2], (y as f32 - g.area[1]) / g.area[3]);
+                    if (0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy) {
+                        let i = ((((fy * h as f32) as u32) * w + (fx * w as f32) as u32) * 4) as usize;
+                        let a = px[i + 3] as f32 / 255.0;
+                        for ch in 0..3 {
+                            c[ch] = if g.add != 0 { c[ch] + px[i + ch] as f32 * a } else { c[ch] * (1.0 - a) + px[i + ch] as f32 * a };
+                        }
+                    }
+                    im.put_pixel(x, y, image::Rgb([c[0].min(255.0) as u8, c[1].min(255.0) as u8, c[2].min(255.0) as u8]));
+                }
+            }
+            im.save(std::path::Path::new(&out).join(format!("seq{k}.png"))).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn time_looks() {
+        let Some(f) = std::env::var_os("VTA_LOOKS_XML") else { return };
+        for xml in std::fs::read_to_string(f).unwrap().lines().filter(|l| l.trim_start().starts_with('<')) {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let g = read(&crate::theme::node_from_xml(doc.root_element())).unwrap();
+            let mut sim = WaveSim::new(&g).unwrap();
+            let t0 = std::time::Instant::now();
+            for i in 0..120 {
+                sim.step(1.0 + i as f32 / 30.0);
+                let _ = sim.draw();
+            }
+            println!("TIME {:.2} ms/frame  {}", t0.elapsed().as_secs_f64() * 1000.0 / 120.0, &xml[..60.min(xml.len())]);
         }
     }
 }

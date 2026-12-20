@@ -576,13 +576,21 @@ fn draw_sky(buf: &mut [Px], y: &Sky, area: [f32; 4]) {
     if x0 >= x1 {
         return;
     }
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let glow = waverender::sky_has_glow(y);
     for py in y0..y1 {
         let f = ((py as f32 + 0.5 - area[1]) / area[3].max(1.0)).clamp(0.0, 1.0);
-        let c = waverender::sky_at(y, f);
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        let px = Px { r: q(c[0]), g: q(c[1]), b: q(c[2]), a: 255 };
         let row = py as usize * W as usize;
-        buf[row + x0..row + x1].fill(px);
+        if !glow {
+            let c = waverender::sky_at(y, 0.5, f);
+            buf[row + x0..row + x1].fill(Px { r: q(c[0]), g: q(c[1]), b: q(c[2]), a: 255 });
+            continue;
+        }
+        for px in x0..x1 {
+            let fx = ((px as f32 + 0.5 - area[0]) / area[2].max(1.0)).clamp(0.0, 1.0);
+            let c = waverender::sky_at(y, fx, f);
+            buf[row + px] = Px { r: q(c[0]), g: q(c[1]), b: q(c[2]), a: 255 };
+        }
     }
 }
 

@@ -1181,7 +1181,7 @@ export component VitaStage inherits Rectangle {
     in property <float> mu-scale: 1;
     in property <color> mu-icon: white;
     in property <color> mu-status: white;
-    // the pages' shake (Vita screen pixels): picture, page effects and icons move, the wave stays
+    // the pages' shake (Vita screen pixels): picture and icons move; the wave and particles stay
     in property <float> shake-x;
     in property <float> shake-y;
     property <length> sx: root.shake-x * root.width / 960;
@@ -1529,8 +1529,8 @@ export component VitaStage inherits Rectangle {
     }
     // Effects in front of the page picture, behind the icons.
     if root.fx-on: Image {
-        x: root.home-x + root.sx;
-        y: root.sy;
+        x: root.home-x; // particles stay still in a shake (as on the Vita)
+        y: 0;
         width: root.width;
         height: root.height;
         source: root.fx-behind-icons;
@@ -1590,8 +1590,8 @@ export component VitaStage inherits Rectangle {
     }
     // Effects in front of the icons.
     if root.fx-on: Image {
-        x: root.home-x + root.sx;
-        y: root.sy;
+        x: root.home-x; // particles stay still in a shake (as on the Vita)
+        y: 0;
         width: root.width;
         height: root.height;
         source: root.fx-front;
