@@ -141,7 +141,9 @@ component PathRow inherits HorizontalLayout {
 component GeneralTab inherits VerticalLayout {
     spacing: 18px;
     Card {
-        has-icon: false;
+        title: "You";
+        subtitle: "Put into every new theme you make.";
+        icon: Icons.person;
         FormRow {
             label: "Default Author Name";
             Field {
@@ -151,6 +153,11 @@ component GeneralTab inherits VerticalLayout {
                 has-icon: true;
             }
         }
+    }
+    Card {
+        title: "Libraries";
+        subtitle: "Where your themes and extras are kept on this PC.";
+        icon: Icons.folder;
         FormRow {
             label: "Theme Library Path";
             PathRow {
@@ -173,6 +180,11 @@ component GeneralTab inherits VerticalLayout {
                 browse => { SettingsState.browse-extras-library(); }
             }
         }
+    }
+    Card {
+        title: "Simulator";
+        subtitle: "How the creator's Vita preview sounds.";
+        icon: Icons.music-note;
         FormRow {
             label: "Simulator Music";
             note: "For themes without BGM";
@@ -188,6 +200,11 @@ component GeneralTab inherits VerticalLayout {
             font-size: Type.body-sm;
             wrap: word-wrap;
         }
+    }
+    Card {
+        title: "Drawing Icons";
+        subtitle: "Help for drawing your own system icons.";
+        icon: Icons.edit;
         FormRow {
             label: "Icon Template";
             note: "A guide for drawing system icons";
@@ -206,9 +223,13 @@ component GeneralTab inherits VerticalLayout {
             font-size: Type.body-sm;
             wrap: word-wrap;
         }
+    }
+    Card {
+        title: "Appearance";
+        subtitle: "The look of this app, not of your Vita theme.";
+        icon: Icons.palette;
         FormRow {
             label: "App Theme";
-            note: "The look of this app (not your Vita theme)";
             HorizontalLayout {
                 Dropdown {
                     options: SettingsState.app-themes;
@@ -218,10 +239,11 @@ component GeneralTab inherits VerticalLayout {
                 Rectangle { horizontal-stretch: 1; }
             }
         }
-        Rectangle {
-            height: 1px;
-            background: Palette.outline.transparentize(40%);
-        }
+    }
+    Card {
+        title: "Updates";
+        subtitle: "New versions of the app, and which one you have.";
+        icon: Icons.sync;
         HorizontalLayout {
             spacing: 14px;
             Toggle {

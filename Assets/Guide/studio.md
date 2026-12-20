@@ -7,12 +7,23 @@ A theme only uses the plugin once something is set in the studio. Vitas without 
 ## The screen
 
 - Home pages (left): pick the page to work on. Pages, their pictures and their stock waves are set on the creator's Home Pages tab.
-- Layers (left, under the pages): what's on the page, front to back. Click one to change it, the eye to hide it in the preview only, or the bin to remove it from the page.
-- Add to page (under the layers): pick what to add, then start from Blank or an example.
+- Layers (left, under the pages): what's on the page, front to back, each with a small picture of it. Click one to change it. The eye (on the right) hides it in the preview only. Point at a row to see its arrows and bin: the arrows move it to the front or back, the bin removes it from the page. A wave render's parts (its layers and its sky) are listed under it; its arrow folds them away.
+- Add to page (under the layers): pick what to add, then start from Blank, an example or one of your own presets.
 - Preview (middle): the page as the Vita draws it, using the plugin's own code. Pause stops it, Page comes into view replays the page's entrance, Sound plays the theme's music (or the simulator's), with the home screen's tap, swipe and open sounds, and everything set to follow the music moves with it, as on the Vita. Move the mouse over the preview to tilt the Vita: with Tilt motion on, the icons follow it (the wave doesn't move with the Vita's tilt). The icons are drawn in 3D as the Vita draws them, so swipe between pages to see the scroll animation and the icon layout as they will look. An open folder shows its folder layout, and swiping between the home screen and an open app's LiveArea plays the theme's LiveArea page animation.
 - Settings (right): what you picked. With no layer picked it shows the page's and the whole theme's settings.
+- Undo and Redo (top right, Ctrl+Z and Ctrl+Y): take back or put back changes made in the Studio, one at a time. The text under them says what Undo would take back. Dragging a slider counts as one change.
 
 The info bar and notifications always show on the Vita, whatever is on the page.
+
+## Settings
+
+Settings come in groups. The first group (the settings used most) is open; the others are folded to a one-line summary of what's in them. Click a group's name or summary to open or fold it.
+
+- A value you changed gets a small arrow next to its name: click it to put that value back to how it was when you added the effect or opened the Studio. A folded group with changes shows a dot.
+- Reset all (under the title) puts every value shown back the same way.
+- Quick changes, at the top for particles and wave renders, are big sliders that change many values at once: for particles Amount, Size and Speed; for a wave render Movement (calm to lively), Brightness and One colour (every layer in one colour). "As it was" means the slider hasn't been moved.
+- Variation gives the effect a different take on how it was: its motion, sizes and timing change, its look and colours stay. Click it again for another, or Undo.
+- Save preset keeps the effect as one of your own presets, with a name you choose. They're listed first in Add, in every theme; the bin on a preset's card deletes it.
 
 ## Adding to a page
 
@@ -22,7 +33,7 @@ Add to page lists what the page can take:
 - Wave render: the plugin draws its own wave in place of the stock one.
 - Custom wave: the Vita's own wave with your colours, light and motion.
 
-Pick one, then pick where to start from: Blank, or one of the examples or presets. Something the page can't take is greyed out, with the reason. A page can show up to 4 effects (particles and wave renders), and either a custom wave or a wave render, not both.
+Pick one, then pick where to start from: your own presets, Blank, or one of the examples or presets. The list opens on the right, beside the preview: point at an option to see it on the page in the preview, and click it to add it. Use this page's colours gives new particles and wave renders the colours of the page's picture (shown as swatches); the options' pictures change to match. Something the page can't take is greyed out, with the reason. A page can show up to 4 effects (particles and wave renders), and either a custom wave or a wave render, not both.
 
 ## Particles
 
@@ -35,7 +46,7 @@ Each page has a stock wave, chosen on the creator's Home Pages tab. Vitas withou
 With the plugin a page can show one of these instead:
 
 - A custom wave: one of the Vita's waves with your own colours and motion, drawn by the Vita itself. Start from this page's wave, any stock wave, or a custom wave another page already has (then changes show on both pages). Preset loads all the values of a stock wave again, replacing what you changed. The wave keeps every value itself, so it looks the same on every Vita. Show every value lists all the numbers the Vita's wave uses, section by section, to change anything.
-- A wave render: drawn by the plugin in the stock wave's place, from Blank or a preset such as PS3 style or Equaliser bars. It has its own layers, sky and music settings.
+- A wave render: drawn by the plugin in the stock wave's place, from Blank or a preset such as PS3 style or Equaliser bars. It has its own layers, sky and music settings. Its layers and sky are listed under it on the left: click one to change it, and use the arrows to change which layer is in front (layer 1 is at the back). Add a layer, under them, adds another.
 
 Remove either one with its bin to get the stock wave back.
 

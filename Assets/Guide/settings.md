@@ -4,12 +4,14 @@ Settings holds your defaults, the library folders and the Vita connection. Chang
 
 ## General
 
-- Default Author Name: filled in as the author of new themes.
-- Theme Library Path: where your themes are kept. The default is a hidden app-data folder; pick your own (for example in Documents) to find and back them up easily. Existing themes are not moved.
-- Extras Library Path: where extra files downloaded from the Community Browser go.
-- Simulator Music: a sound file of your own for the simulator to play when a theme has no music. It stays on this PC and is never put in a theme. Leave it empty for the built-in music.
-- App Theme: the look of this app, not of your Vita theme.
-- Check for updates automatically on startup, and Check for updates now. Only in official release builds.
+The General tab is in cards:
+
+- You: Default Author Name, filled in as the author of new themes.
+- Libraries: Theme Library Path is where your themes are kept. The default is a hidden app-data folder; pick your own (for example in Documents) to find and back them up easily. Existing themes are not moved. Extras Library Path is where extra files downloaded from the Community Browser go.
+- Simulator: Simulator Music, a sound file of your own for the simulator to play when a theme has no music. It stays on this PC and is never put in a theme. Leave it empty for the built-in music.
+- Drawing Icons: Save template PNG saves a 128 x 128 guide for drawing system icons, showing where the bubble's edge is.
+- Appearance: App Theme, the look of this app, not of your Vita theme.
+- Updates: Check for updates automatically on startup, and Check for updates now (only in official release builds), with the version you have.
 
 ## Connection
 
