@@ -315,6 +315,31 @@ component ThemeCard inherits Rectangle {
                     }
                 }
             }
+            // (uses the vtatheme plugin: its extras show only on Vitas with the plugin)
+            if root.theme.plugin: Rectangle {
+                x: parent.width - self.width - 6px * root.s;
+                y: 6px * root.s;
+                width: plugin-row.preferred-width + 12px * root.s;
+                height: 20px * root.s;
+                border-radius: 5px * root.s;
+                background: #000000b3;
+                plugin-row := HorizontalLayout {
+                    padding-left: 6px * root.s;
+                    spacing: 3px * root.s;
+                    Icon {
+                        source: Icons.auto-awesome;
+                        size: 12px * root.s;
+                        tint: Palette.accent;
+                    }
+                    Text {
+                        text: "PLUGIN";
+                        color: #ffffff;
+                        font-size: max(8px, 11px * root.s);
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
             Rectangle {
                 x: parent.width - self.width - 6px * root.s;
                 y: parent.height - self.height - 6px * root.s;

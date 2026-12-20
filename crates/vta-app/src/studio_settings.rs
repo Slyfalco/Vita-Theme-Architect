@@ -156,11 +156,14 @@ fn system_icon_cards(r: &mut Rows, p: &PluginData) {
 
 /// The icons layer's inspector: the system icons the plugin can change.
 pub fn icons_rows() -> Vec<StudioField> {
-    creator::plugin(|p| {
+    creator::plugin(|p| icons_rows_in(p))
+}
+
+/// `icons_rows` as it reads in `p` (for the values as they were).
+pub fn icons_rows_in(p: &PluginData) -> Vec<StudioField> {
         let mut r = Rows::default();
         system_icon_cards(&mut r, p);
         r.out
-    })
 }
 
 fn swatch_of(v: &[f32]) -> Color {
@@ -174,7 +177,11 @@ fn pos<T: PartialEq>(list: &[T], v: &T) -> usize {
 
 /// The page inspector: this page's own settings.
 pub fn page_rows(page: u32) -> Vec<StudioField> {
-    creator::plugin(|p| {
+    creator::plugin(|p| page_rows_in(p, page))
+}
+
+/// `page_rows` as it reads in `p` (for the values as they were).
+pub fn page_rows_in(p: &PluginData, page: u32) -> Vec<StudioField> {
         let mut r = Rows::default();
         r.switch("pg.hide", "Hide page picture", PAGE, ps::hides_image(p, page));
         r.hint("Shows what's behind it instead, such as the wave.");
@@ -189,12 +196,15 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
         r.hint("How the icons move as you swipe to and from this page.");
         r.button("reset.page", &format!("Reset page {page} to stock"), RESET);
         r.out
-    })
 }
 
 /// The whole theme's inspector: the theme-wide settings, music, screen shake, the system icons.
 pub fn theme_rows() -> Vec<StudioField> {
-    creator::plugin(|p| {
+    creator::plugin(|p| theme_rows_in(p))
+}
+
+/// `theme_rows` as it reads in `p` (for the values as they were).
+pub fn theme_rows_in(p: &PluginData) -> Vec<StudioField> {
         let mut r = Rows::default();
         let mut def = vec!["Stock"];
         def.extend(SCROLL_NAMES);
@@ -246,7 +256,6 @@ pub fn theme_rows() -> Vec<StudioField> {
         system_icon_cards(&mut r, p);
         r.button("reset.theme", "Reset the whole theme (no plugin)", RESET);
         r.out
-    })
 }
 
 /// The keys a colour row's red, green and blue are set through (`mu.<attr>.c` keeps them at
@@ -260,14 +269,23 @@ pub fn colour_parts(key: &str) -> [String; 3] {
 
 /// The picture layer's inspector.
 pub fn picture_rows(page: u32) -> Vec<StudioField> {
+    creator::plugin(|p| picture_rows_in(p, page))
+}
+
+/// `picture_rows` as it reads in `p` (for the values as they were).
+pub fn picture_rows_in(p: &PluginData, page: u32) -> Vec<StudioField> {
     let mut r = Rows::default();
-    r.switch("pg.hide", "Hide with the plugin", "WITH THE PLUGIN", creator::plugin(|p| ps::hides_image(p, page)));
+    r.switch("pg.hide", "Hide with the plugin", "WITH THE PLUGIN", ps::hides_image(p, page));
     r.out
 }
 
 /// The page's custom wave's inspector: its preset and values.
 pub fn wave_rows(page: u32) -> Vec<StudioField> {
-    creator::plugin(|p| {
+    creator::plugin(|p| wave_rows_in(p, page))
+}
+
+/// `wave_rows` as it reads in `p` (for the values as they were).
+pub fn wave_rows_in(p: &PluginData, page: u32) -> Vec<StudioField> {
         let mut r = Rows::default();
         let waves = custom_waves::all(p);
         let current = custom_waves::page_wave(p, page);
@@ -298,7 +316,6 @@ pub fn wave_rows(page: u32) -> Vec<StudioField> {
             all_value_rows(&mut r, &v);
         }
         r.out
-    })
 }
 
 thread_local! {

@@ -24,7 +24,7 @@ Themes can also be downloaded from the Community Browser (Ctrl+D opens it).
 
 ## A theme's row
 
-Each row shows the theme's title, author, version, folder, home pages and custom icons. The buttons on the right:
+Each row shows the theme's title, author, version, folder, home pages and custom icons. BGM on its picture means it has background music; PLUGIN means it uses the vtatheme plugin's extras (set in the Plugin Studio), which show only on a Vita with the plugin. The buttons on the right:
 
 - Send to PS Vita: copies the theme to the Vita over FTP.
 - Edit theme: opens it in the Theme Creator.

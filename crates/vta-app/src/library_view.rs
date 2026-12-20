@@ -44,6 +44,9 @@ fn summary(t: &LibraryTheme) -> String {
     if t.has_bgm() {
         parts.push("background music".into());
     }
+    if !t.data.plugin.is_empty() {
+        parts.push("uses the vtatheme plugin".into());
+    }
     let mut s = parts.join(" · ");
     if let Some(first) = s.get_mut(0..1) {
         first.make_ascii_uppercase();
@@ -66,6 +69,7 @@ fn row_for(t: &LibraryTheme) -> ThemeRow {
         has_thumb: thumb.is_some(),
         thumb: thumb.unwrap_or_default(),
         has_bgm: t.has_bgm(),
+        plugin: !t.data.plugin.is_empty(),
         size: format_size(t.size_bytes).into(),
         pages: t.page_count() as i32,
         icons: t.icon_count() as i32,

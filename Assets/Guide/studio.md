@@ -19,7 +19,7 @@ The info bar and notifications always show on the Vita, whatever is on the page.
 
 Settings come in groups. The first group (the settings used most) is open; the others are folded to a one-line summary of what's in them. Click a group's name or summary to open or fold it.
 
-- A value you changed gets a small arrow next to its name: click it to put that value back to how it was when you added the effect or opened the Studio. A folded group with changes shows a dot.
+- A value you changed gets a small arrow next to its name: click it to put that value back to how it was when you added the effect or opened the Studio. This works for effects and for the page's and the whole theme's settings. A folded group with changes shows a dot.
 - Reset all (under the title) puts every value shown back the same way.
 - Quick changes, at the top for particles and wave renders, are big sliders that change many values at once: for particles Amount, Size and Speed; for a wave render Movement (calm to lively), Brightness and One colour (every layer in one colour). "As it was" means the slider hasn't been moved.
 - Variation gives the effect a different take on how it was: its motion, sizes and timing change, its look and colours stay. Click it again for another, or Undo.

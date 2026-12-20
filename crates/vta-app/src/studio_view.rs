@@ -59,6 +59,9 @@ struct State {
     /// Page pictures' main colours (by picture), and whether new things take them.
     palettes: HashMap<String, Vec<[f32; 3]>>,
     use_colours: bool,
+    /// The plugin's settings as they were when the Studio opened (the page's and the whole
+    /// theme's values are reset to these).
+    opened: Option<vta_core::theme::PluginData>,
     pictures: HashMap<String, Image>,
     last: Instant,
     /// The preview's clock (it stops while paused), and what a paused frame last showed.
@@ -89,6 +92,7 @@ thread_local! {
         trial: None,
         palettes: HashMap::new(),
         use_colours: false,
+        opened: None,
         pictures: HashMap::new(),
         last: Instant::now(),
         clock: 0.0,
@@ -1199,9 +1203,36 @@ fn toggle_group(app: &AppWindow, group: &str) {
     refresh_inspector(app);
 }
 
-/// A value back to how it was.
+/// Rows as they read in the plugin settings the Studio opened with.
+fn opened(rows: impl FnOnce(&vta_core::theme::PluginData) -> Vec<StudioField>) -> Option<Vec<StudioField>> {
+    ST.with(|st| st.borrow().opened.as_ref().map(rows))
+}
+
+/// A value back to how it was. A switch or a "follows" choice brings back the values under it
+/// too (its amount and colour), as they were.
 fn reset_field(app: &AppWindow, key: &str) {
+    reset_one(app, key);
+    let under = match key {
+        "sh.on" => Some("sh.".to_string()),
+        k if k.starts_with("mu.") && k.ends_with(".band") => Some(k.trim_end_matches("band").to_string()),
+        _ => None,
+    };
+    if let Some(prefix) = under {
+        let mut keys: Vec<String> = ST.with(|st| st.borrow().base_rows.keys().filter(|k| k.starts_with(&prefix) && *k != key).cloned().collect());
+        keys.sort();
+        for k in keys {
+            reset_one(app, &k);
+        }
+    }
+}
+
+fn reset_one(app: &AppWindow, key: &str) {
     let Some(b) = ST.with(|st| st.borrow().base_rows.get(key).cloned()) else { return };
+    // (only when it differs: a value that's already as it was isn't set again)
+    let now = ST.with(|st| st.borrow().view_rows.iter().find(|r| r.key == key).cloned());
+    if now.as_ref().is_some_and(|n| !n.changed) {
+        return;
+    }
     if b.kind == 3 {
         let c = b.swatch;
         set_colour(app, key, [c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0]);
@@ -1213,7 +1244,8 @@ fn reset_field(app: &AppWindow, key: &str) {
 /// Every changed value shown back to how it was (a layer's style first: it decides the rest).
 fn reset_all(app: &AppWindow) {
     let mut keys: Vec<String> = ST.with(|st| st.borrow().view_rows.iter().filter(|r| r.changed).map(|r| r.key.to_string()).collect());
-    keys.sort_by_key(|k| k != "l.style");
+    // (what decides the rest goes first: a layer's style, switches, what music follows)
+    keys.sort_by_key(|k| !(k == "l.style" || k == "sh.on" || k == "cw.base" || k.ends_with(".band")));
     for k in keys {
         reset_field(app, &k);
     }
@@ -1296,22 +1328,24 @@ fn refresh_inspector(app: &AppWindow) {
     }
     let page = ST.with(|st| st.borrow().page) + 1;
     if s.get_scope() == 1 {
-        show_rows(app, "settings:theme".into(), studio_settings::theme_rows(), None);
+        let base = opened(studio_settings::theme_rows_in);
+        show_rows(app, "settings:theme".into(), studio_settings::theme_rows(), base);
         s.set_inspector_title("Whole theme".into());
         s.set_inspector_note("These apply to every page of the theme.".into());
         return;
     }
     let stock = creator::home_pages().get(page - 1).map(|p| p.2).unwrap_or(0);
     let layer = usize::try_from(s.get_layer()).ok().and_then(|i| s.get_layers().row_data(i));
-    let rows = match &layer {
-        Some(l) if l.kind == "custom" => studio_settings::wave_rows(page as u32),
-        Some(l) if l.kind == "picture" => studio_settings::picture_rows(page as u32),
-        Some(l) if l.kind == "icons" => studio_settings::icons_rows(),
-        None => studio_settings::page_rows(page as u32),
-        _ => Vec::new(),
+    let pg = page as u32;
+    let (rows, base) = match &layer {
+        Some(l) if l.kind == "custom" => (studio_settings::wave_rows(pg), opened(|p| studio_settings::wave_rows_in(p, pg))),
+        Some(l) if l.kind == "picture" => (studio_settings::picture_rows(pg), opened(|p| studio_settings::picture_rows_in(p, pg))),
+        Some(l) if l.kind == "icons" => (studio_settings::icons_rows(), None),
+        None => (studio_settings::page_rows(pg), opened(|p| studio_settings::page_rows_in(p, pg))),
+        _ => (Vec::new(), None),
     };
     let kind = layer.as_ref().map(|l| l.kind.to_string()).unwrap_or_default();
-    show_rows(app, format!("settings:{page}:{kind}"), rows, None);
+    show_rows(app, format!("settings:{page}:{kind}"), rows, base);
     let (title, note) = match layer {
         Some(l) if l.kind == "wave" && l.detail.ends_with("off here") => (
             "Stock wave".to_string(),
@@ -1392,6 +1426,7 @@ pub fn open(app: &AppWindow) {
         st.hidden.clear();
         st.inspector_key.clear();
         st.baseline.clear();
+        st.opened = Some(creator::plugin_state().0);
         st.undo.clear();
         st.redo.clear();
         st.last_step = None;
