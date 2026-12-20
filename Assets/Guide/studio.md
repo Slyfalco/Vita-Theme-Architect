@@ -74,6 +74,15 @@ The home screen can follow the theme's background music. For each of Icons pulse
 
 The plugin can give four stock apps the theme's own icon: PS Store, Welcome Park, Panorama Camera and Package Installer. Normal themes can't change these. They're listed as icon cards, like the creator's System Icons tab, when you select the Icons layer, and at the bottom of the page settings. Replace picks a picture and turns it into the 128 x 128 icon the Vita needs; Revert goes back to the stock icon.
 
+## Page presets
+
+A page preset keeps what's set on a page, to put on other pages or in other themes. They're in the page settings (pick no layer), under Page presets.
+
+- Save this page as a preset: name it, then tick what goes in it. Everything the page has set is listed: its effects (particles, wave render), its custom wave, the hidden picture and the scroll animation. The pictures the effects use are saved with it.
+- Apply a page preset: pick one of your presets, then Page (the page shown) or Every page, and Apply. What the preset has replaces the same kind of thing on the page: its effects replace the page's effects, its wave replaces the page's wave. Undo takes it back. The bin on a preset deletes it; pages it was put on keep what they got.
+
+Pages that show the same effect or the same custom wave share one copy of it in the theme, which keeps the theme.xml small and the Vita loads its picture once. When the theme is saved, effects and custom waves that are exactly the same are merged into one. Changing a shared effect in the Studio changes it on the page shown only: that page gets its own copy first.
+
 ## Starting again
 
 At the bottom of the page settings (click a page in the list on the left), Reset page puts that page back to stock: its effects, wave render, custom wave, hidden picture and scroll animation go, and the theme-wide settings stay. Reset the whole theme removes everything the plugin adds, so the theme becomes a plain theme that doesn't need the plugin. Both ask first.

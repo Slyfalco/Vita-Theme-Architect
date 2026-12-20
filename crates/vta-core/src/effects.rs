@@ -601,6 +601,68 @@ pub fn blank_wave_render() -> XmlNode {
     n
 }
 
+/// An effect's definition without its id (to compare two by what they are).
+fn without_id(n: &XmlNode) -> XmlNode {
+    let mut n = n.clone();
+    if let XmlNode::Element { attrs, .. } = &mut n {
+        attrs.retain(|(k, _)| k != "id");
+    }
+    n
+}
+
+/// Effects defined more than once with the same content become one id that every page lists
+/// (a smaller theme.xml; the plugin loads the picture once). A page showing two identical
+/// effects keeps both, since it draws both. Pages that don't change are left as they are.
+pub fn dedupe(p: &mut PluginData) {
+    let defs: Vec<(i32, XmlNode)> = effect_list(p).iter().filter_map(|n| Some((effect_id(n)?, without_id(n)))).collect();
+    let pages: Vec<u32> = p.backgrounds.keys().copied().collect();
+    let mut gone: Vec<i32> = Vec::new();
+    for j in 1..defs.len() {
+        for i in 0..j {
+            let (keep, dup) = (defs[i].0, defs[j].0);
+            if gone.contains(&keep) || defs[i].1 != defs[j].1 {
+                continue;
+            }
+            if pages.iter().any(|pg| {
+                let l = page_effects(p, *pg);
+                l.contains(&keep) && l.contains(&dup)
+            }) {
+                continue;
+            }
+            for pg in &pages {
+                let l = page_effects(p, *pg);
+                if l.contains(&dup) {
+                    let l: Vec<i32> = l.into_iter().map(|x| if x == dup { keep } else { x }).collect();
+                    set_page_effects(p, *pg, &l);
+                }
+            }
+            gone.push(dup);
+            break;
+        }
+    }
+    if !gone.is_empty() {
+        effect_list_mut(p).retain(|n| !effect_id(n).is_some_and(|id| gone.contains(&id)));
+    }
+}
+
+/// The id to change effect `id` through on `page` alone: when other pages show it too, `page`
+/// gets its own copy (in the same place in its list). `id` itself when no other page shows it
+/// (or the theme has no room for another effect).
+pub fn own_copy(p: &mut PluginData, page: u32, id: i32) -> i32 {
+    let shared = p.backgrounds.keys().any(|pg| *pg != page && page_effects(p, *pg).contains(&id));
+    if !shared || all_effects(p).len() >= MAX_EFFECTS || !page_effects(p, page).contains(&id) {
+        return id;
+    }
+    let (Some(mut node), Some(new)) = (effect(p, id).cloned(), (1..1000).find(|i| effect(p, *i).is_none())) else { return id };
+    if let XmlNode::Element { attrs, .. } = &mut node {
+        set(attrs, "id", Some(new.to_string()));
+    }
+    effect_list_mut(p).push(node);
+    let l: Vec<i32> = page_effects(p, page).into_iter().map(|x| if x == id { new } else { x }).collect();
+    set_page_effects(p, page, &l);
+    new
+}
+
 /// Takes an effect off `page`; its definition goes too once no page shows it.
 pub fn remove_effect(p: &mut PluginData, page: u32, id: i32) {
     let ids: Vec<i32> = page_effects(p, page).into_iter().filter(|i| *i != id).collect();

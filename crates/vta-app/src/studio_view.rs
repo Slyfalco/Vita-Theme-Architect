@@ -20,6 +20,7 @@ use crate::fx_render::FxStage;
 use crate::studio_settings;
 use crate::{AppWindow, Creator, Shell, Studio, StudioAddKind, StudioExample, StudioField, StudioLayer, StudioPageItem};
 use vta_core::custom_waves;
+use vta_core::page_presets::{self, PagePreset};
 use vta_core::plugin_settings as ps;
 use vta_core::vita_wave::{VitaWave, WaveValues};
 
@@ -62,6 +63,8 @@ struct State {
     /// The plugin's settings as they were when the Studio opened (the page's and the whole
     /// theme's values are reset to these).
     opened: Option<vta_core::theme::PluginData>,
+    /// What the save-a-page-preset window lists (ticked or not).
+    preset_parts: Vec<(page_presets::Part, bool)>,
     pictures: HashMap<String, Image>,
     last: Instant,
     /// The preview's clock (it stops while paused), and what a paused frame last showed.
@@ -93,6 +96,7 @@ thread_local! {
         palettes: HashMap::new(),
         use_colours: false,
         opened: None,
+        preset_parts: Vec::new(),
         pictures: HashMap::new(),
         last: Instant::now(),
         clock: 0.0,
@@ -1512,7 +1516,45 @@ fn select_page(app: &AppWindow, i: i32) {
     pick_first_effect(app);
 }
 
+/// Before effect `id` is changed: when other pages show it too (one shared definition), the
+/// page shown gets its own copy, so the change stays on this page. The id to change.
+fn own_effect(app: &AppWindow, id: i32) -> i32 {
+    let page = page_no(ST.with(|s| s.borrow().page));
+    let shared = creator::plugin(|p| p.backgrounds.keys().any(|pg| *pg != page && effects::page_effects(p, *pg).contains(&id)));
+    if !shared {
+        return id;
+    }
+    let new = creator::edit_plugin(app, |p, _| effects::own_copy(p, page, id));
+    if new != id {
+        ST.with(|st| {
+            let mut st = st.borrow_mut();
+            if let Some(b) = st.baseline.get(&id).cloned() {
+                st.baseline.insert(new, b);
+            }
+            if st.hidden.contains(&id) {
+                st.hidden.insert(new);
+            }
+            let parts: Vec<(i32, i32)> = st.hidden_parts.iter().filter(|(e, _)| *e == id).map(|(_, k)| (new, *k)).collect();
+            st.hidden_parts.extend(parts);
+            if st.folded.contains(&id) {
+                st.folded.insert(new);
+            }
+        });
+        // (the rows keep their place, under the new id)
+        let ls = app.global::<Studio>().get_layers();
+        for i in 0..ls.row_count() {
+            if let Some(mut l) = ls.row_data(i).filter(|l| l.id == id && matches!(l.kind.as_str(), "effect" | "wrlayer" | "wrsky" | "wradd")) {
+                l.id = new;
+                ls.set_row_data(i, l);
+            }
+        }
+    }
+    new
+}
+
 fn edit_emitter(app: &AppWindow, e: &Emitter) {
+    let mut e = e.clone();
+    e.id = own_effect(app, e.id);
     creator::edit_plugin(app, |p, _| {
         if let Some(n) = effects::effect_mut(p, e.id) {
             e.write(n);
@@ -1521,6 +1563,7 @@ fn edit_emitter(app: &AppWindow, e: &Emitter) {
 }
 
 fn edit_wave(app: &AppWindow, id: i32, f: impl FnOnce(&mut XmlNode)) {
+    let id = own_effect(app, id);
     creator::edit_plugin(app, |p, _| {
         if let Some(wr) = effects::effect_mut(p, id).and_then(|n| effects::child_element_mut(n, "WaveRender")) {
             f(wr);
@@ -1531,6 +1574,11 @@ fn edit_wave(app: &AppWindow, id: i32, f: impl FnOnce(&mut XmlNode)) {
 fn set_field(app: &AppWindow, key: &str, v: f32) {
     if !v.is_finite() {
         return;
+    }
+    match key {
+        "preset.save" => return open_save_page_preset(app),
+        "preset.apply" => return open_apply_page_preset(app),
+        _ => {}
     }
     let page = ST.with(|st| st.borrow().page);
     if studio_settings::set(app, page_no(page), key, v) {
@@ -2140,6 +2188,260 @@ fn theme_picture_name(want: &str, src: &std::path::Path) -> String {
     unreachable!()
 }
 
+// ------------------------------------------------------------------ page presets
+
+/// A saved page preset and the folder (under `pages/`) its pictures were copied to.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct SavedPage {
+    preset: PagePreset,
+    folder: String,
+}
+
+fn page_presets_list() -> Vec<SavedPage> {
+    presets_dir()
+        .and_then(|d| std::fs::read(d.join("page_presets.json")).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_page_presets_list(list: &[SavedPage]) -> Result<(), String> {
+    let dir = presets_dir().ok_or("The app's data folder isn't known yet.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("page_presets.json"), text).map_err(|e| e.to_string())
+}
+
+/// Copies a picture, or a folder of frames, to `to`.
+fn copy_any(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)?.flatten() {
+            if e.path().is_file() {
+                std::fs::copy(e.path(), to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+/// What's in a preset, in a few words ("Particles, wave render, hidden picture").
+fn preset_about(p: &PagePreset) -> String {
+    let mut parts = Vec::new();
+    let particles = p.effects.iter().filter(|n| Emitter::read(n).is_some()).count();
+    match particles {
+        0 => {}
+        1 => parts.push("particles".to_string()),
+        n => parts.push(format!("{n} particle effects")),
+    }
+    if p.effects.iter().any(|n| effects::child_element(n, "WaveRender").is_some()) {
+        parts.push("wave render".into());
+    }
+    let others = p.effects.len() - particles - p.effects.iter().filter(|n| effects::child_element(n, "WaveRender").is_some()).count();
+    if others > 0 {
+        parts.push(format!("{others} other effects"));
+    }
+    if p.custom_wave.is_some() {
+        parts.push("custom wave".into());
+    }
+    match p.hide_image {
+        Some(true) => parts.push("hidden picture".into()),
+        Some(false) => parts.push("picture shown".into()),
+        None => {}
+    }
+    if p.scroll.is_some() {
+        parts.push("scroll".into());
+    }
+    let mut s = parts.join(", ");
+    if let Some(first) = s.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    s
+}
+
+/// The page's things as the save window lists them: (name, what it is).
+fn part_label(app: &AppWindow, part: page_presets::Part) -> (String, String) {
+    use page_presets::Part;
+    let page = ST.with(|s| s.borrow().page);
+    let ls = layers(app, page);
+    match part {
+        Part::Effect(id) => ls
+            .iter()
+            .find(|l| l.kind == "effect" && l.id == id)
+            .map(|l| (l.title.to_string(), l.detail.to_string()))
+            .unwrap_or(("Effect".into(), String::new())),
+        Part::CustomWave => ls
+            .iter()
+            .find(|l| l.kind == "custom")
+            .map(|l| (l.title.to_string(), l.detail.to_string()))
+            .unwrap_or(("Custom wave".into(), String::new())),
+        Part::HideImage => ("Hide page picture".into(), "The picture is see-through with the plugin, so the wave and effects show.".into()),
+        Part::Scroll => {
+            let rows = studio_settings::page_rows(page_no(page));
+            let name = rows
+                .iter()
+                .find(|r| r.key == "pg.scroll")
+                .and_then(|r| r.options.row_data(r.value.max(0.0) as usize))
+                .map(|o| o.to_string())
+                .unwrap_or_default();
+            ("Scroll animation".into(), name)
+        }
+    }
+}
+
+fn show_preset_parts(app: &AppWindow) {
+    let parts = ST.with(|st| st.borrow().preset_parts.clone());
+    let rows: Vec<crate::StudioCheck> = parts
+        .iter()
+        .map(|&(part, checked)| {
+            let (label, detail) = part_label(app, part);
+            crate::StudioCheck { label: label.into(), detail: detail.into(), checked }
+        })
+        .collect();
+    app.global::<Studio>().set_preset_parts(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Opens the save window: everything the page has set, all ticked.
+fn open_save_page_preset(app: &AppWindow) {
+    let page = ST.with(|s| s.borrow().page);
+    let parts = creator::plugin(|p| page_presets::parts(p, page_no(page)));
+    ST.with(|st| st.borrow_mut().preset_parts = parts.into_iter().map(|p| (p, true)).collect());
+    show_preset_parts(app);
+    let s = app.global::<Studio>();
+    s.set_preset_name(format!("Page {} look", page + 1).into());
+    s.set_preset_window(1);
+}
+
+fn toggle_preset_part(app: &AppWindow, i: usize) {
+    ST.with(|st| {
+        if let Some(p) = st.borrow_mut().preset_parts.get_mut(i) {
+            p.1 = !p.1;
+        }
+    });
+    show_preset_parts(app);
+}
+
+/// Saves the ticked things of the page as a preset called `name` (their pictures copied too).
+fn save_page_preset(app: &AppWindow, name: &str) {
+    let picked: Vec<page_presets::Part> = ST.with(|st| st.borrow().preset_parts.iter().filter(|p| p.1).map(|p| p.0).collect());
+    if picked.is_empty() {
+        return crate::show_toast(app, "Tick at least one thing to keep in the preset.", true);
+    }
+    let name = if name.trim().is_empty() { "My page preset" } else { name.trim() };
+    let page = page_no(ST.with(|s| s.borrow().page));
+    let preset = creator::plugin(|p| page_presets::capture(p, page, &picked, name));
+    let Some(dir) = presets_dir() else { return };
+    let folder = format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
+    let into = dir.join("pages").join(&folder);
+    if let Err(e) = std::fs::create_dir_all(&into) {
+        return crate::show_toast(app, &format!("Couldn't save the preset: {e}"), true);
+    }
+    for f in page_presets::files(&preset) {
+        if let Some(src) = creator::plugin_file(&f) {
+            if let Err(e) = copy_any(&src, &into.join(&f)) {
+                return crate::show_toast(app, &format!("Couldn't save the picture {f}: {e}"), true);
+            }
+        }
+    }
+    let mut list = page_presets_list();
+    list.push(SavedPage { preset, folder });
+    match save_page_presets_list(&list) {
+        Ok(()) => {
+            app.global::<Studio>().set_preset_window(0);
+            crate::show_toast(app, &format!("Saved \"{name}\". Apply a page preset, in any page's settings, puts it on pages of any theme."), false);
+        }
+        Err(e) => crate::show_toast(app, &format!("Couldn't save the preset: {e}"), true),
+    }
+}
+
+fn show_page_presets(app: &AppWindow) {
+    let rows: Vec<StudioExample> = page_presets_list()
+        .iter()
+        .enumerate()
+        .map(|(i, sp)| StudioExample {
+            key: format!("pp:{i}").into(),
+            name: sp.preset.name.clone().into(),
+            about: preset_about(&sp.preset).into(),
+            thumb: Default::default(),
+            mine: true,
+        })
+        .collect();
+    let s = app.global::<Studio>();
+    let n = rows.len() as i32;
+    s.set_page_presets(ModelRc::new(VecModel::from(rows)));
+    if s.get_preset_pick() >= n {
+        s.set_preset_pick(n - 1);
+    }
+}
+
+fn open_apply_page_preset(app: &AppWindow) {
+    let s = app.global::<Studio>();
+    s.set_preset_pick(if page_presets_list().is_empty() { -1 } else { 0 });
+    s.set_preset_all(false);
+    show_page_presets(app);
+    s.set_preset_window(2);
+}
+
+/// Puts preset `i` on the page shown, or on every page. Its pictures are copied into the theme
+/// (under another name when the theme has a different picture by that name).
+fn apply_page_preset(app: &AppWindow, i: usize, all: bool) {
+    let Some(sp) = page_presets_list().get(i).cloned() else { return };
+    let Some(dir) = presets_dir().map(|d| d.join("pages").join(&sp.folder)) else { return };
+    let mut preset = sp.preset;
+    let mut add = Vec::new();
+    for f in page_presets::files(&preset) {
+        let src = dir.join(&f);
+        if !src.exists() {
+            continue;
+        }
+        let name = theme_picture_name(&f, &src);
+        if name != f {
+            page_presets::rename_file(&mut preset, &f, &name);
+        }
+        if creator::plugin_file(&name).is_none() {
+            add.push((name, src));
+        }
+    }
+    let page = ST.with(|s| s.borrow().page);
+    let pages: Vec<u32> = if all { (1..=creator::home_pages().len() as u32).collect() } else { vec![page_no(page)] };
+    let done = creator::edit_plugin(app, |p, files| {
+        let r = page_presets::apply(p, &preset, &pages);
+        if r.is_ok() {
+            for (n, src) in &add {
+                files.insert(n.clone(), src.to_string_lossy().into_owned());
+            }
+        }
+        r
+    });
+    match done {
+        Ok(()) => {
+            app.global::<Studio>().set_preset_window(0);
+            refresh_all(app);
+            let on = if all { "every page".to_string() } else { format!("page {}", page + 1) };
+            crate::show_toast(app, &format!("\"{}\" is on {on}.", preset.name), false);
+        }
+        Err(e) => crate::show_toast(app, &format!("Couldn't apply it: {e}"), true),
+    }
+}
+
+fn delete_page_preset(app: &AppWindow, i: usize) {
+    let Some(sp) = page_presets_list().get(i).cloned() else { return };
+    crate::dialogs::confirm(app, crate::DialogIcon::Warning, "Delete preset", &format!("Delete your page preset \"{}\"? Pages it was put on keep what they got.", sp.preset.name), "Delete", true, move |app| {
+        let mut list = page_presets_list();
+        if i < list.len() {
+            let gone = list.remove(i);
+            if let Some(d) = presets_dir() {
+                let _ = std::fs::remove_dir_all(d.join("pages").join(gone.folder));
+            }
+            if let Err(e) = save_page_presets_list(&list) {
+                crate::show_toast(app, &format!("Couldn't delete it: {e}"), true);
+            }
+        }
+        show_page_presets(app);
+    });
+}
+
 // ------------------------------------------------------------------ variations
 
 /// A small random source for variations (seeded from the clock).
@@ -2707,6 +3009,31 @@ pub fn wire(app: &AppWindow) {
     s.on_reset_all(move || {
         if let Some(app) = a.upgrade() {
             recorded(&app, "Reset all".into(), None, || reset_all(&app));
+        }
+    });
+    let a = app.as_weak();
+    s.on_toggle_preset_part(move |i| {
+        if let Some(app) = a.upgrade() {
+            toggle_preset_part(&app, i.max(0) as usize);
+        }
+    });
+    let a = app.as_weak();
+    s.on_save_page_preset(move |name| {
+        if let Some(app) = a.upgrade() {
+            save_page_preset(&app, &name);
+        }
+    });
+    let a = app.as_weak();
+    s.on_apply_page_preset(move |i, all| {
+        if let Some(app) = a.upgrade() {
+            let name = page_presets_list().get(i.max(0) as usize).map_or("a page preset".to_string(), |p| format!("Apply {}", p.preset.name));
+            recorded(&app, name, None, || apply_page_preset(&app, i.max(0) as usize, all));
+        }
+    });
+    let a = app.as_weak();
+    s.on_delete_page_preset(move |i| {
+        if let Some(app) = a.upgrade() {
+            delete_page_preset(&app, i.max(0) as usize);
         }
     });
     let a = app.as_weak();

@@ -5,7 +5,7 @@
 import { ScrollView, Slider, LineEdit } from "std-widgets.slint";
 import { Palette, Type, Density } from "palette.slint";
 import { Icons } from "icons.slint";
-import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Segment, Panel, Caption, Toggle, Dropdown } from "widgets.slint";
+import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Segment, Panel, Caption, Toggle, Dropdown, Field } from "widgets.slint";
 import { Creator, VitaStage, IconCard } from "creator.slint";
 
 export struct StudioPageItem {
@@ -99,8 +99,28 @@ export struct StudioExample {
     mine: bool,
 }
 
+// One thing set on the page, ticked to go into a page preset.
+export struct StudioCheck {
+    label: string,
+    detail: string,
+    checked: bool,
+}
+
 export global Studio {
     in property <string> theme-title;
+    // The page preset windows: 0 none, 1 save this page as a preset, 2 put a preset on pages.
+    in-out property <int> preset-window;
+    in-out property <string> preset-name;
+    in property <[StudioCheck]> preset-parts;
+    callback toggle-preset-part(int);
+    callback save-page-preset(string);
+    // the user's page presets (key "pp:<n>"; about = what's in it), the one picked, and whether
+    // it goes on every page
+    in property <[StudioExample]> page-presets;
+    in-out property <int> preset-pick: -1;
+    in-out property <bool> preset-all;
+    callback apply-page-preset(int, bool);
+    callback delete-page-preset(int);
     in property <bool> plugin-used;
     in property <[StudioPageItem]> pages;
     // (in-out: swiping the preview changes it too)
@@ -1122,6 +1142,250 @@ component AddPanel inherits VerticalLayout {
     }
 }
 
+// A thing on the page that can go into a preset: a tick box, its name and what it is.
+component PresetPartRow inherits Rectangle {
+    in property <StudioCheck> item;
+    callback toggled();
+    height: row.preferred-height;
+    border-radius: 8px;
+    background: touch.has-hover ? Palette.surface3 : transparent;
+    row := HorizontalLayout {
+        padding: 8px;
+        spacing: 12px;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            background: root.item.checked ? Palette.primary : transparent;
+            border-width: root.item.checked ? 0 : 1.5px;
+            border-color: Palette.text-lo;
+            if root.item.checked: Text {
+                text: "✓";
+                color: Palette.on-primary;
+                font-weight: 700;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.label;
+                color: Palette.text-hi;
+                font-size: Type.body-md;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+            if root.item.detail != "": Text {
+                text: root.item.detail;
+                color: Palette.text-mid;
+                font-size: Type.body-sm;
+                wrap: word-wrap;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// One of the user's page presets: its name and what's in it; click to pick it.
+component PagePresetCard inherits Rectangle {
+    in property <StudioExample> item;
+    in property <bool> picked;
+    callback pick();
+    callback delete();
+    height: max(56px, col.preferred-height + 16px);
+    border-radius: 10px;
+    background: root.picked ? Palette.primary.transparentize(80%) : touch.has-hover ? Palette.surface3 : Palette.inset;
+    border-width: root.picked ? 2px : 1px;
+    border-color: root.picked ? Palette.accent : Palette.outline;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 8px;
+        col := VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                color: Palette.text-hi;
+                font-size: Type.body-md;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.about;
+                color: Palette.text-mid;
+                font-size: Type.body-sm;
+                wrap: word-wrap;
+            }
+        }
+        IconBtn {
+            y: (parent.height - self.height) / 2;
+            scale: 0.8;
+            icon: Icons.delete;
+            tooltip: "Delete this preset";
+            clicked => { root.delete(); }
+        }
+    }
+}
+
+// The page preset windows over the Studio: save this page's things as a preset (name it and
+// tick what goes in), or put one of the saved presets on this page or every page.
+component PresetWindow inherits Rectangle {
+    background: #000000a8;
+    // (nothing behind it reacts while it's open)
+    TouchArea { }
+    Rectangle {
+        width: min(560px, root.width - 48px);
+        height: min(col.preferred-height, root.height - 48px);
+        border-radius: Palette.radius-card;
+        background: Palette.surface1;
+        border-width: 1px;
+        border-color: #ffffff14;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #000000a0;
+        drop-shadow-offset-y: 20px;
+        col := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: Studio.preset-window == 1 ? "Save page " + (Studio.page + 1) + " as a preset" : "Apply a page preset";
+                    color: Palette.text-hi;
+                    font-size: Type.headline-md;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                IconBtn {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { Studio.preset-window = 0; }
+                }
+            }
+            if Studio.preset-window == 1: VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: "A preset keeps what you set on this page, to put on other pages or in other themes.";
+                    color: Palette.text-mid;
+                    font-size: Type.body-md;
+                    wrap: word-wrap;
+                }
+                Caption { text: "NAME"; }
+                Field {
+                    text <=> Studio.preset-name;
+                    placeholder: "My page preset";
+                }
+                Caption { text: "WHAT GOES IN IT"; }
+                if Studio.preset-parts.length == 0: Text {
+                    text: "This page has nothing from the plugin set yet: add an effect or a wave, hide its picture or pick a scroll first.";
+                    color: Palette.text-lo;
+                    font-size: Type.body-sm;
+                    wrap: word-wrap;
+                }
+                ScrollView {
+                    height: min(Studio.preset-parts.length * 62px, 320px);
+                    VerticalLayout {
+                        spacing: 2px;
+                        alignment: start;
+                        for c[i] in Studio.preset-parts: PresetPartRow {
+                            item: c;
+                            toggled => { Studio.toggle-preset-part(i); }
+                        }
+                    }
+                }
+            }
+            if Studio.preset-window == 2: VerticalLayout {
+                spacing: 12px;
+                if Studio.page-presets.length == 0: Text {
+                    text: "You have no page presets yet. Save one from a page's settings: Save this page as a preset.";
+                    color: Palette.text-mid;
+                    font-size: Type.body-md;
+                    wrap: word-wrap;
+                }
+                if Studio.page-presets.length > 0: ScrollView {
+                    height: min(Studio.page-presets.length * 72px, 320px);
+                    VerticalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for p[i] in Studio.page-presets: PagePresetCard {
+                            item: p;
+                            picked: Studio.preset-pick == i;
+                            pick => { Studio.preset-pick = i; }
+                            delete => { Studio.delete-page-preset(i); }
+                        }
+                    }
+                }
+                if Studio.page-presets.length > 0: HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Put it on";
+                        color: Palette.text-hi;
+                        font-size: Type.body-md;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 8px;
+                        background: Palette.inset;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            Segment {
+                                text: "Page " + (Studio.page + 1);
+                                selected: !Studio.preset-all;
+                                clicked => { Studio.preset-all = false; }
+                            }
+                            Segment {
+                                text: "Every page";
+                                selected: Studio.preset-all;
+                                clicked => { Studio.preset-all = true; }
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if Studio.page-presets.length > 0: Text {
+                    text: "What the preset has replaces the same kind of thing on the page: its effects replace the page's effects, its wave replaces the page's wave. Undo takes it back.";
+                    color: Palette.text-lo;
+                    font-size: Type.body-sm;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                Btn {
+                    text: "Cancel";
+                    kind: ButtonKind.secondary;
+                    clicked => { Studio.preset-window = 0; }
+                }
+                if Studio.preset-window == 1: Btn {
+                    text: "Save preset";
+                    kind: ButtonKind.primary;
+                    enabled: Studio.preset-parts.length > 0;
+                    clicked => { Studio.save-page-preset(Studio.preset-name); }
+                }
+                if Studio.preset-window == 2: Btn {
+                    text: "Apply";
+                    kind: ButtonKind.primary;
+                    enabled: Studio.preset-pick >= 0 && Studio.preset-pick < Studio.page-presets.length;
+                    clicked => { Studio.apply-page-preset(Studio.preset-pick, Studio.preset-all); }
+                }
+            }
+        }
+    }
+}
+
 export component StudioPage inherits Rectangle {
     VerticalLayout {
         padding-left: 28px;
@@ -1521,5 +1785,11 @@ export component StudioPage inherits Rectangle {
                 }
             }
         }
+    }
+    if Studio.preset-window > 0: PresetWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 }

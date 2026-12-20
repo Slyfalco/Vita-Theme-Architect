@@ -74,6 +74,7 @@ const SHAKE: &str = "SCREEN SHAKE";
 const SHAKE_DEFAULT: f32 = 0.5;
 const ICONS: &str = "SYSTEM ICONS";
 const RESET: &str = "START AGAIN";
+const PRESETS: &str = "PAGE PRESETS";
 const PICK: &str = "WAVE";
 const COLOURS: &str = "COLOURS";
 const MOTION: &str = "MOTION";
@@ -194,6 +195,10 @@ pub fn page_rows_in(p: &PluginData, page: u32) -> Vec<StudioField> {
         };
         r.choice("pg.scroll", "Scroll", PAGE, &scroll, at);
         r.hint("How the icons move as you swipe to and from this page.");
+        r.button("preset.save", "Save this page as a preset…", PRESETS);
+        r.hint("Keeps what's set on this page, to put on other pages or in other themes.");
+        r.button("preset.apply", "Apply a page preset…", PRESETS);
+        r.hint("Puts one of your page presets on this page or on every page.");
         r.button("reset.page", &format!("Reset page {page} to stock"), RESET);
         r.out
 }

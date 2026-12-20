@@ -19,6 +19,7 @@ pub mod plugin_rules;
 pub mod plugin_settings;
 pub mod validation;
 pub mod custom_waves;
+pub mod page_presets;
 pub mod vita_wave;
 pub mod home_anim;
 pub mod vita_wave_stock;

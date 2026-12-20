@@ -512,6 +512,10 @@ fn get<'a>(map: &'a BTreeMap<String, String>, key: &str, default: &'a str) -> &'
 
 /// Build the official theme.xml text (LF newlines), identical to the v2 writer.
 pub fn theme_xml_string(data: &ThemeData) -> String {
+    // (identical plugin effects and waves written once, shared by id)
+    let mut shared = data.clone();
+    crate::plugin_settings::dedupe(&mut shared.plugin);
+    let data = &shared;
     let title = data.title.as_deref().unwrap_or("Untitled");
     let author = data.author.as_deref().unwrap_or("Unknown");
     let version = data.version.as_deref().unwrap_or("01.00");

@@ -176,6 +176,46 @@ pub fn new_custom_wave(p: &mut PluginData, stock: usize) -> i32 {
     id
 }
 
+/// Identical effects and identical custom waves become one id each, shared by the pages that
+/// show them (see `effects::dedupe`); used when the theme.xml is written.
+pub fn dedupe(p: &mut PluginData) {
+    crate::effects::dedupe(p);
+    let bare = |n: &XmlNode| {
+        let mut n = n.clone();
+        set_attr(&mut n, "id", None);
+        set_attr(&mut n, "name", None);
+        n
+    };
+    let waves: Vec<(i32, XmlNode)> = custom_waves::all(p).into_iter().map(|(id, _, n)| (id, bare(n))).collect();
+    let pages: Vec<u32> = p.backgrounds.keys().copied().collect();
+    let mut gone: Vec<i32> = Vec::new();
+    for j in 1..waves.len() {
+        if let Some(i) = (0..j).find(|&i| !gone.contains(&waves[i].0) && waves[i].1 == waves[j].1) {
+            for &pg in &pages {
+                if custom_waves::page_wave(p, pg) == Some(waves[j].0) {
+                    set_page_wave(p, pg, Some(waves[i].0));
+                }
+            }
+            gone.push(waves[j].0);
+        }
+    }
+    if !gone.is_empty() {
+        if let Some(list) = kids_mut(child_mut(ext_kids_mut(p), "m_customWaves")) {
+            list.retain(|n| !(is(n, "CustomWave") && attr_of(n, "id").and_then(|v| v.trim().parse::<i32>().ok()).is_some_and(|id| gone.contains(&id))));
+        }
+    }
+}
+
+/// Adds a whole CustomWave definition (from a preset) under a free id; its id.
+pub fn add_custom_wave(p: &mut PluginData, mut node: XmlNode) -> i32 {
+    let id = custom_waves::all(p).iter().map(|w| w.0).max().unwrap_or(0) + 1;
+    set_attr(&mut node, "id", Some(&id.to_string()));
+    set_attr(&mut node, "name", Some(&format!("Wave {id}")));
+    let waves = child_mut(ext_kids_mut(p), "m_customWaves");
+    kids_mut(waves).expect("an element").push(node);
+    id
+}
+
 fn custom_wave_mut(p: &mut PluginData, id: i32) -> Option<&mut XmlNode> {
     let waves = kids_mut(child_mut(ext_kids_mut(p), "m_customWaves"))?;
     waves.iter_mut().find(|n| is(n, "CustomWave") && attr_of(n, "id").and_then(|v| v.trim().parse().ok()) == Some(id))
@@ -412,6 +452,37 @@ pub fn used_files(p: &PluginData) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_effects_and_waves_share_one_id() {
+        use crate::effects;
+        let mut p = PluginData::default();
+        let fx = |img: &str| XmlNode::Element { name: "Effect".into(), attrs: vec![("id".into(), "1".into()), ("image".into(), img.into())], text: String::new(), children: Vec::new() };
+        effects::add_effect(&mut p, 1, fx("a.png")).unwrap();
+        effects::add_effect(&mut p, 2, fx("a.png")).unwrap();
+        effects::add_effect(&mut p, 2, fx("b.png")).unwrap();
+        // (a page showing the same effect twice keeps both)
+        effects::add_effect(&mut p, 3, fx("c.png")).unwrap();
+        effects::add_effect(&mut p, 3, fx("c.png")).unwrap();
+        let w1 = new_custom_wave(&mut p, 4);
+        let w2 = new_custom_wave(&mut p, 4);
+        let w3 = new_custom_wave(&mut p, 7);
+        set_page_wave(&mut p, 4, Some(w1));
+        set_page_wave(&mut p, 5, Some(w2));
+        set_page_wave(&mut p, 6, Some(w3));
+        dedupe(&mut p);
+        assert_eq!(effects::page_effects(&p, 1), effects::page_effects(&p, 2)[..1]);
+        assert_eq!(effects::all_effects(&p).len(), 4);
+        assert_eq!(custom_waves::page_wave(&p, 5), Some(w1));
+        assert_eq!(custom_waves::page_wave(&p, 6), Some(w3));
+        assert_eq!(custom_waves::all(&p).len(), 2);
+        // editing page 2's shared effect gives page 2 its own copy
+        let shared = effects::page_effects(&p, 2)[0];
+        let mine = effects::own_copy(&mut p, 2, shared);
+        assert_ne!(mine, shared);
+        assert_eq!(effects::page_effects(&p, 1), vec![shared]);
+        assert_eq!(effects::page_effects(&p, 2)[0], mine);
+    }
 
     #[test]
     fn page_values_come_and_go() {

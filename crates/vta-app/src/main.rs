@@ -463,6 +463,9 @@ fn dev_preselect(app: &App) {
                     ("savepreset", _) => studio_view::dev_save_preset(&app.window, v),
                     ("colours", _) => st.invoke_set_use_page_colors(v.trim() == "1"),
                     ("redo", _) => st.invoke_redo(),
+                    ("savepage", _) => st.invoke_save_page_preset(v.into()),
+                    ("applypage", Ok(v)) => st.invoke_apply_page_preset(0, v != 0.0),
+                    ("page", Ok(v)) => st.invoke_select_page(v as i32),
                     ("pause", _) => st.set_playing(false),
                     (k, Ok(v)) => st.invoke_set_field(k.into(), v),
                     _ => {}
