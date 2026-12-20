@@ -112,6 +112,9 @@ impl Rows {
             swatch,
             thumb: Default::default(),
             hint: Default::default(),
+            changed: false,
+            folds: false,
+            open: true,
         });
     }
     fn switch(&mut self, key: &str, label: &str, group: &str, on: bool) {

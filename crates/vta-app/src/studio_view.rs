@@ -39,6 +39,14 @@ struct State {
     /// What the inspector shows (its rows are rebuilt when this changes).
     inspector_key: String,
     fields: Rc<VecModel<StudioField>>,
+    /// Each effect as it was when it was added or first shown since the Studio opened (by id).
+    baseline: HashMap<i32, XmlNode>,
+    /// The inspector's values as they were (by key), and every row it shows now (folded ones too).
+    base_rows: HashMap<String, StudioField>,
+    view_rows: Vec<StudioField>,
+    /// Inspector groups opened or folded away against their default (the first open, the rest
+    /// folded): (what's shown, e.g. "wavelayer", the group).
+    flipped: BTreeSet<(String, String)>,
     pictures: HashMap<String, Image>,
     last: Instant,
     /// The preview's clock (it stops while paused), and what a paused frame last showed.
@@ -59,6 +67,10 @@ thread_local! {
         vis_gen: 0,
         inspector_key: String::new(),
         fields: Rc::new(VecModel::default()),
+        baseline: HashMap::new(),
+        base_rows: HashMap::new(),
+        view_rows: Vec::new(),
+        flipped: BTreeSet::new(),
         pictures: HashMap::new(),
         last: Instant::now(),
         clock: 0.0,
@@ -103,50 +115,53 @@ const fn choice(key: &'static str, label: &'static str, group: &'static str, opt
     Def { key, label, group, kind: 2, range: (0.0, 1.0, 1.0), unit: "", options, hint: "" }
 }
 
+const MAIN: &str = "PARTICLES";
+const MOTION: &str = "MOVEMENT";
 const WHERE: &str = "WHERE IT SHOWS";
-const SPAWN: &str = "SPAWNING";
-const LIFE: &str = "LIFE";
-const MOTION: &str = "MOTION";
-const LOOK: &str = "LOOK";
+const START: &str = "WHERE THEY START";
+const LIFE: &str = "LIFETIME";
+const AGE: &str = "AS THEY AGE";
 
+/// Particles' settings, the most used first (the other groups start folded away).
 const EMITTER_DEFS: &[Def] = &[
+    swatch("color", "Tint", MAIN),
+    num("max", "How many", MAIN, 1.0, 32.0, 1.0, "").tip("At most this many at once."),
+    num("rate", "How often", MAIN, 0.0, 60.0, 0.1, "/s").tip("How many new ones start each second."),
+    num("size.0", "Size from", MAIN, 1.0, 256.0, 1.0, "px"),
+    num("size.1", "Size to", MAIN, 1.0, 256.0, 1.0, "px").tip("Each one gets a size between these."),
+    num("speed.0", "Speed from", MOTION, 0.0, 500.0, 1.0, "px/s"),
+    num("speed.1", "Speed to", MOTION, 0.0, 500.0, 1.0, "px/s"),
+    num("angle.0", "Direction from", MOTION, -360.0, 360.0, 1.0, "°").tip("0 is right, 90 down, 180 left, 270 up."),
+    num("angle.1", "Direction to", MOTION, -360.0, 360.0, 1.0, "°"),
+    num("gravity.0", "Pull sideways (gravity)", MOTION, -300.0, 300.0, 1.0, "px/s²"),
+    num("gravity.1", "Pull down (gravity)", MOTION, -300.0, 300.0, 1.0, "px/s²"),
+    num("spin.0", "Spin from", MOTION, -720.0, 720.0, 1.0, "°/s"),
+    num("spin.1", "Spin to", MOTION, -720.0, 720.0, 1.0, "°/s"),
     choice("attach", "Drawn on", WHERE, &["Page", "Wave layer", "Behind"])
         .tip("Page: moves with the page. Wave layer: stays still behind the page, like the wave."),
     switch("front", "In front of the icons", WHERE),
     switch("hide_wave", "Replaces the wave", WHERE),
-    num("max", "Max particles", SPAWN, 1.0, 32.0, 1.0, ""),
-    num("rate", "New particles", SPAWN, 0.0, 60.0, 0.1, "/s").tip("How many start each second."),
-    num("area.x", "Start area left", SPAWN, -300.0, 1260.0, 1.0, "px").tip("Or drag the box on the preview."),
-    num("area.y", "Start area top", SPAWN, -300.0, 844.0, 1.0, "px"),
-    num("area.w", "Start area width", SPAWN, 0.0, 1500.0, 1.0, "px"),
-    num("area.h", "Start area height", SPAWN, 0.0, 1000.0, 1.0, "px"),
+    num("area.x", "Left", START, -300.0, 1260.0, 1.0, "px").tip("Or drag the box on the preview."),
+    num("area.y", "Top", START, -300.0, 844.0, 1.0, "px"),
+    num("area.w", "Width", START, 0.0, 1500.0, 1.0, "px"),
+    num("area.h", "Height", START, 0.0, 1000.0, 1.0, "px"),
     num("life.0", "Lives at least", LIFE, 0.1, 30.0, 0.1, "s"),
     num("life.1", "Lives at most", LIFE, 0.1, 30.0, 0.1, "s"),
     num("fade_in", "Fades in over", LIFE, 0.0, 10.0, 0.05, "s"),
     switch("prewarm", "Already running when the page shows", LIFE),
     switch("after_fade", "Waits for the page to fade in", LIFE),
-    num("speed.0", "Speed from", MOTION, 0.0, 500.0, 1.0, "px/s"),
-    num("speed.1", "Speed to", MOTION, 0.0, 500.0, 1.0, "px/s"),
-    num("angle.0", "Direction from", MOTION, -360.0, 360.0, 1.0, "°").tip("0 is right, 90 down, 180 left, 270 up."),
-    num("angle.1", "Direction to", MOTION, -360.0, 360.0, 1.0, "°"),
-    num("gravity.0", "Pull sideways", MOTION, -300.0, 300.0, 1.0, "px/s²"),
-    num("gravity.1", "Pull down", MOTION, -300.0, 300.0, 1.0, "px/s²"),
-    num("spin.0", "Spin from", MOTION, -720.0, 720.0, 1.0, "°/s"),
-    num("spin.1", "Spin to", MOTION, -720.0, 720.0, 1.0, "°/s"),
-    num("size.0", "Size from", LOOK, 1.0, 256.0, 1.0, "px"),
-    num("size.1", "Size to", LOOK, 1.0, 256.0, 1.0, "px"),
-    num("grow", "Size at the end", LOOK, 0.0, 5.0, 0.05, "×").tip("1 keeps its size; 2 doubles it as it ages."),
-    num("alpha.0", "Opacity at birth", LOOK, 0.0, 1.0, 0.01, ""),
-    num("alpha.1", "Opacity at the end", LOOK, 0.0, 1.0, 0.01, ""),
-    swatch("color", "Tint", LOOK),
+    num("grow", "Size at the end", AGE, 0.0, 5.0, 0.05, "×").tip("1 keeps its size; 2 doubles it as it ages."),
+    num("alpha.0", "Opacity at birth", AGE, 0.0, 1.0, 0.01, ""),
+    num("alpha.1", "Opacity at the end", AGE, 0.0, 1.0, 0.01, ""),
 ];
 
 const PLACE: &str = "WHERE IT'S DRAWN";
 const SKY: &str = "SKY BEHIND IT";
-const LAYERS: &str = "LAYERS";
-const LAYER: &str = "STYLE";
-const LCOL: &str = "COLOURS";
-const LMOVE: &str = "SHAPE AND MOTION";
+const LAYERS: &str = "THE WHOLE WAVE";
+const LAYER: &str = "LOOK";
+const LCOL: &str = "LIGHT AND GLOW";
+const LSHAPE: &str = "SHAPE";
+const LMOVE: &str = "MOVEMENT";
 
 /// The styles and curves as the inspector names them (waverender's STYLES / SHAPES order).
 const STYLE_NAMES: &[&str] = &["Ribbon", "Line", "Fill below", "Fill above", "Dots", "Bars", "Sheet", "Sparkle", "Surface (3D)", "Crest, light below", "Crest, light above"];
@@ -154,7 +169,7 @@ const SHAPE_NAMES: &[&str] = &["Sine", "Saw", "Square", "Triangle", "Noise", "Fl
 
 /// The whole wave render (its layers are listed under it on the left, each with LAYER_DEFS).
 const WAVE_DEFS: &[Def] = &[
-    switch("sky.on", "A sky behind the wave", SKY).tip("A colour gradient behind it, listed as Sky under it on the left."),
+    switch("sky.on", "A sky behind the wave", LAYERS).tip("A colour gradient behind it, listed as Sky under it on the left."),
     switch("wr.add", "Light adds up where layers cross", LAYERS).tip("Where layers overlap they get brighter, like light."),
     num("wr.area.0", "Left", PLACE, 0.0, 896.0, 1.0, "px").tip("The part of the screen it's drawn in."),
     num("wr.area.1", "Top", PLACE, 0.0, 512.0, 1.0, "px"),
@@ -173,20 +188,20 @@ const SKY_DEFS: &[Def] = &[
 /// One layer of a wave render (some only for some styles: see `layer_label`).
 const LAYER_DEFS: &[Def] = &[
     choice("l.style", "Style", LAYER, STYLE_NAMES).tip("How this layer is drawn."),
-    choice("l.shape", "Curve", LAYER, SHAPE_NAMES).tip("Spectrum follows the music."),
-    switch("l.mirror", "Mirrored copy", LAYER),
-    num("l.count", "Dots or bars across", LAYER, 2.0, 64.0, 1.0, ""),
-    num("l.twist", "Folds", LAYER, 0.0, 8.0, 0.05, ""),
-    num("l.strands", "Light strands", LAYER, 0.0, 32.0, 1.0, ""),
-    swatch("l.color", "Colour", LCOL),
+    swatch("l.color", "Colour", LAYER),
+    num("l.y", "Height", LAYER, 0.0, 1.0, 0.01, "").tip("Where it sits: 0 the top of its area, 1 the bottom."),
+    num("l.height", "Swing", LAYER, 0.0, 0.5, 0.01, "").tip("How far it moves up and down."),
+    num("l.speed", "Speed", LAYER, -10.0, 10.0, 0.05, "").tip("Below 0 it moves the other way."),
     swatch("l.edge", "Edge glow", LCOL),
     num("l.alpha", "Body opacity", LCOL, 0.0, 1.0, 0.01, ""),
     num("l.glow", "Glow opacity", LCOL, 0.0, 1.0, 0.01, ""),
-    num("l.y", "Height", LMOVE, 0.0, 1.0, 0.01, "").tip("Where it sits: 0 the top of its area, 1 the bottom."),
-    num("l.height", "Swing", LMOVE, 0.0, 0.5, 0.01, "").tip("How far it moves up and down."),
-    num("l.thickness", "Thickness", LMOVE, 0.01, 0.5, 0.005, ""),
-    num("l.speed", "Speed", LMOVE, -10.0, 10.0, 0.05, "").tip("Below 0 it moves the other way."),
-    num("l.waves", "Waves across", LMOVE, 0.1, 8.0, 0.05, ""),
+    choice("l.shape", "Curve", LSHAPE, SHAPE_NAMES).tip("Spectrum follows the music."),
+    num("l.waves", "Waves across", LSHAPE, 0.1, 8.0, 0.05, ""),
+    num("l.thickness", "Thickness", LSHAPE, 0.01, 0.5, 0.005, ""),
+    num("l.count", "Dots or bars across", LSHAPE, 2.0, 64.0, 1.0, ""),
+    num("l.twist", "Folds", LSHAPE, 0.0, 8.0, 0.05, ""),
+    num("l.strands", "Light strands", LSHAPE, 0.0, 32.0, 1.0, ""),
+    switch("l.mirror", "Mirrored copy", LSHAPE),
     num("l.phase", "Phase", LMOVE, -10.0, 10.0, 0.05, "").tip("Shifts it along, so layers don't line up."),
     num("l.tilt", "Perspective", LMOVE, -1.0, 1.0, 0.01, ""),
     num("l.rise", "Slant", LMOVE, -1.0, 1.0, 0.01, ""),
@@ -367,6 +382,141 @@ fn row(d: &Def, value: f32, swatch: Color, first: bool, options: Vec<SharedStrin
         swatch,
         thumb: Default::default(),
         hint: d.hint.into(),
+        changed: false,
+        folds: false,
+        open: true,
+    }
+}
+
+/// Particles' rows.
+fn emitter_rows(e: &Emitter) -> Vec<StudioField> {
+    EMITTER_DEFS
+        .iter()
+        .map(|d| {
+            let sw = if d.kind == 3 { swatch_of(e.color) } else { Color::default() };
+            row(d, emitter_get(e, d.key), sw, false, Vec::new())
+        })
+        .collect()
+}
+
+/// A wave render's sky's rows.
+fn sky_rows(w: &WaveView) -> Vec<StudioField> {
+    let sky = w.sky.map(|s| s.0).unwrap_or_default();
+    SKY_DEFS
+        .iter()
+        .map(|d| {
+            let sw = match d.key {
+                "sky.top" => swatch_of(sky.top),
+                "sky.horizon" => swatch_of(sky.horizon),
+                "sky.bottom" => swatch_of(sky.bottom),
+                _ => Color::default(),
+            };
+            row(d, wave_get(w, 0, d.key), sw, false, Vec::new())
+        })
+        .collect()
+}
+
+/// The whole wave render's rows.
+fn wave_rows(w: &WaveView) -> Vec<StudioField> {
+    WAVE_DEFS.iter().map(|d| row(d, wave_get(w, 0, d.key), Color::default(), false, Vec::new())).collect()
+}
+
+/// One layer's rows: only what its style uses, named for that style.
+fn layer_rows(w: &WaveView, layer: usize) -> Vec<StudioField> {
+    let Some(l) = w.fx.layer.get(layer) else { return Vec::new() };
+    let style = STYLES.get(l.style as usize).copied().unwrap_or("ribbon");
+    LAYER_DEFS
+        .iter()
+        .filter_map(|d| {
+            let label = layer_label(d, style)?;
+            let sw = match d.key {
+                "l.color" => swatch_of(l.color),
+                "l.edge" => swatch_of(l.edge),
+                _ => Color::default(),
+            };
+            let mut r = row(d, wave_get(w, layer, d.key), sw, false, Vec::new());
+            r.label = label.into();
+            Some(r)
+        })
+        .collect()
+}
+
+/// Effect `id` as it was when it was added or first shown since the Studio opened.
+fn baseline(id: i32) -> Option<XmlNode> {
+    let now = creator::plugin(|p| effects::effect(p, id).cloned());
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        if let Some(n) = st.baseline.get(&id) {
+            return Some(n.clone());
+        }
+        let n = now?;
+        st.baseline.insert(id, n.clone());
+        Some(n)
+    })
+}
+
+/// A wave render effect's view.
+fn wave_view(node: &XmlNode) -> Option<WaveView> {
+    let wr = effects::child_element(node, "WaveRender")?;
+    Some(WaveView { fx: waverender::read(wr)?, sky: waverender::read_sky(wr) })
+}
+
+/// What a folded group holds, in a line: its first few values ("Speed 30–200 px/s" for a range).
+fn summary(rows: &[StudioField]) -> String {
+    let num = |v: f32| {
+        let t = format!("{:.2}", v);
+        t.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    // (words get a space before them: "12 px"; signs don't: "250°", "1×", "2/s")
+    let with_unit = |v: String, unit: &str| {
+        if unit.starts_with(|c: char| c.is_alphabetic()) { format!("{v} {unit}") } else { format!("{v}{unit}") }
+    };
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < rows.len() && parts.len() < 3 {
+        let r = &rows[i];
+        i += 1;
+        // a range: "<x> from" / "<x> at least" / "<x> at birth", then its other end
+        let range = [" from", " at least", " at birth"].iter().find_map(|end| r.label.strip_suffix(end));
+        if let (0, Some(name), Some(next)) = (r.kind, range, rows.get(i)) {
+            if next.kind == 0 && r.key.strip_suffix(".0").is_some_and(|k| next.key.strip_suffix(".1") == Some(k)) {
+                i += 1;
+                parts.push(format!("{name} {}", with_unit(format!("{}–{}", num(r.value), num(next.value)), &r.unit)));
+                continue;
+            }
+        }
+        match r.kind {
+            0 => parts.push(format!("{} {}", r.label, with_unit(num(r.value), &r.unit))),
+            1 if r.value > 0.5 => parts.push(r.label.to_string()),
+            // (a group's own on/off, off: that's all there is to say)
+            1 if i == 1 => parts.push(format!("{}: off", r.label)),
+            2 => parts.extend(r.options.row_data(r.value.round().max(0.0) as usize).map(|o| format!("{} {}", r.label, o))),
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        // icon cards: how many, and how many have a picture of the theme's own
+        let cards = rows.iter().filter(|r| r.kind == 5).count();
+        let own = rows.iter().filter(|r| r.kind == 5 && r.value > 0.5).count();
+        if cards > 0 {
+            return format!("{cards} icons · {own} with the theme's own picture");
+        }
+        let buttons: Vec<&str> = rows.iter().filter(|r| r.kind == 4).map(|r| r.label.as_str()).collect();
+        if !buttons.is_empty() {
+            return buttons.join(" · ");
+        }
+        return "Click to show".to_string();
+    }
+    parts.join(" · ")
+}
+
+/// What the inspector shows, for remembering folded groups: "wavelayer", "settings:theme"...
+fn context_of(key: &str) -> String {
+    let head = key.split(':').next().unwrap_or("");
+    if head == "settings" {
+        format!("settings:{}", key.rsplit(':').next().unwrap_or(""))
+    } else {
+        head.to_string()
     }
 }
 
@@ -395,7 +545,20 @@ fn item(kind: &str, look: &str, shown: bool, id: i32, title: &str, detail: &str)
         open: false,
         up: false,
         down: false,
+        tile: 0,
+        thumb: Image::default(),
+        chip: Color::default(),
+        chip2: Color::default(),
+        chip3: Color::default(),
+        divider: false,
+        last_part: false,
     }
+}
+
+/// A row's tile shows a gradient: `a` at the top, `b` in the middle, `c` at the bottom.
+fn gradient(mut r: StudioLayer, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> StudioLayer {
+    (r.tile, r.chip, r.chip2, r.chip3) = (3, swatch_of(a), swatch_of(b), swatch_of(c));
+    r
 }
 
 /// What page `page` shows, front first: the icons, its effects (the last added in front; a wave
@@ -408,7 +571,7 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
         let st = st.borrow();
         (st.hidden.clone(), st.hidden_parts.clone(), st.folded.clone())
     });
-    let mut out = vec![item("icons", "icons", s.get_show_icons(), 0, "Icons", "Bubbles and page dots")];
+    let mut out = vec![item("icons", "icons", s.get_show_icons(), 0, "Icons", "Bubbles, page dots")];
     let mut replaced = false;
     let custom = creator::plugin(|p| {
         let ids = effects::page_effects(p, n);
@@ -416,8 +579,25 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
             let Some(node) = effects::effect(p, id) else { continue };
             let (title, detail, look) = describe(node);
             replaced |= effects::replaces_wave(node);
-            let fx = effects::child_element(node, "WaveRender").and_then(waverender::read);
+            let wr = effects::child_element(node, "WaveRender");
+            let fx = wr.and_then(waverender::read);
+            let sky = wr.and_then(waverender::read_sky).map(|s| s.0);
             let mut row = item("effect", look, !hidden.contains(&id), id, &title, &detail);
+            row.divider = at + 1 == ids.len();
+            // its tile: a wave render's sky (else its front and back layers), particles' picture
+            if let Some(fx) = &fx {
+                let n = (fx.layers.max(1) as usize).min(fx.layer.len());
+                let (front, back) = (fx.layer[n - 1].color, fx.layer[0].color);
+                row = match sky {
+                    Some(k) => gradient(row, k.top, k.horizon, k.bottom),
+                    None => gradient(row, back, front, back),
+                };
+            } else if let Some(e) = Emitter::read(node) {
+                if let Some(f) = creator::plugin_file(&e.image) {
+                    row.thumb = picture(&f.to_string_lossy());
+                    row.tile = if row.thumb.size().width > 0 { 1 } else { 0 };
+                }
+            }
             row.removable = true;
             row.up = at + 1 < ids.len();
             row.down = at > 0;
@@ -431,20 +611,25 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
             for i in (0..count).rev() {
                 let style = STYLE_NAMES.get(fx.layer[i].style as usize).copied().unwrap_or("Ribbon");
                 let mut r = item("wrlayer", "render", !parts.contains(&(id, i as i32)), id, &format!("Layer {}", i + 1), style);
+                (r.tile, r.chip, r.chip2) = (2, swatch_of(fx.layer[i].color), swatch_of(fx.layer[i].edge));
                 r.sub = i as i32;
                 r.removable = count > 1;
                 r.up = i + 1 < count;
                 r.down = i > 0;
                 out.push(r);
             }
-            if effects::child_element(node, "WaveRender").and_then(waverender::read_sky).is_some() {
-                let mut r = item("wrsky", "render", !parts.contains(&(id, SKY_PART)), id, "Sky", "Behind the wave");
+            if let Some(k) = sky {
+                let r = item("wrsky", "render", !parts.contains(&(id, SKY_PART)), id, "Sky", "Behind the wave");
+                let mut r = gradient(r, k.top, k.horizon, k.bottom);
                 r.sub = SKY_PART;
                 r.removable = true;
                 out.push(r);
             }
             if count < waverender::LAYERS {
                 out.push(item("wradd", "render", true, id, "Add a layer", ""));
+            }
+            if let Some(last) = out.last_mut() {
+                last.last_part = true;
             }
         }
         let id = custom_waves::page_wave(p, n)?;
@@ -457,14 +642,18 @@ fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
         Some(f) => f,
         None => "None (the wave shows)".into(),
     };
-    out.push(item("picture", "picture", s.get_show_picture(), 0, "Page picture", &detail));
+    let mut pic = item("picture", "picture", s.get_show_picture(), 0, "Page picture", &detail);
+    pic.divider = true;
+    pic.thumb = picture(&src);
+    pic.tile = if pic.thumb.size().width > 0 { 1 } else { 0 };
+    out.push(pic);
     out.push(match custom {
         Some((id, name)) if !replaced => {
             let mut r = item("custom", "custom", s.get_show_wave(), id, "Custom wave", &name);
             r.removable = true;
             r
         }
-        _ => item("wave", "stock", s.get_show_wave(), 0, if replaced { "Stock wave (off)" } else { "Stock wave" }, &format!("Wave {wave}")),
+        _ => item("wave", "stock", s.get_show_wave(), 0, "Stock wave", &if replaced { format!("Wave {wave} · off here") } else { format!("Wave {wave}") }),
     });
     out
 }
@@ -615,6 +804,7 @@ fn refresh_layers(app: &AppWindow) {
     });
     s.set_layer(at.map_or(-1, |i| i as i32));
     s.set_sub_rows(ls.iter().filter(|l| matches!(l.kind.as_str(), "wrlayer" | "wrsky" | "wradd")).count() as i32);
+    s.set_dividers(ls.iter().filter(|l| l.divider).count() as i32);
     s.set_layers(ModelRc::new(VecModel::from(ls)));
     s.set_effect_count(effects as i32);
     s.set_hide_picture(creator::plugin(|p| vta_core::plugin_settings::hides_image(p, page_no(page))));
@@ -704,27 +894,106 @@ fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {
 
 /// Puts rows in the inspector: rebuilt when what it shows changed, else only the values (so a
 /// slider being dragged stays put).
-fn show_rows(key: String, mut rows: Vec<StudioField>) {
+/// Shows `rows` in the inspector (`key`: what they are; the same key keeps the rows, so a
+/// slider being dragged isn't rebuilt). With `base` (the rows as they were), changed values get a
+/// reset arrow. Each group is one box; the first is open, the others fold away to a summary.
+fn show_rows(app: &AppWindow, key: String, mut rows: Vec<StudioField>, base: Option<Vec<StudioField>>) {
+    let base: HashMap<String, StudioField> = base.unwrap_or_default().into_iter().map(|r| (r.key.to_string(), r)).collect();
+    for r in rows.iter_mut() {
+        let Some(b) = base.get(r.key.as_str()) else { continue };
+        r.changed = match r.kind {
+            3 => b.swatch != r.swatch,
+            0 | 1 | 2 => (b.value - r.value).abs() > 1e-4,
+            _ => false,
+        };
+    }
+    app.global::<Studio>().set_any_changed(rows.iter().any(|r| r.changed));
+    let ctx = context_of(&key);
+    let mut groups: Vec<SharedString> = Vec::new();
+    for r in &rows {
+        if !groups.contains(&r.group) {
+            groups.push(r.group.clone());
+        }
+    }
+    let fold = groups.len() > 1;
+    let flipped = ST.with(|st| st.borrow().flipped.clone());
+    let mut shown = Vec::new();
+    for (gi, g) in groups.iter().enumerate() {
+        let open = !fold || ((gi == 0) != flipped.contains(&(ctx.clone(), g.to_string())));
+        let rs: Vec<StudioField> = rows.iter().filter(|r| &r.group == g).cloned().collect();
+        if open {
+            shown.extend(rs.into_iter().map(|mut r| {
+                (r.folds, r.open) = (fold, true);
+                r
+            }));
+        } else {
+            let mut r = rs[0].clone();
+            (r.kind, r.label, r.hint) = (6, summary(&rs).into(), "".into());
+            (r.folds, r.open, r.changed) = (true, false, rs.iter().any(|r| r.changed));
+            shown.push(r);
+        }
+    }
     // (each group is one box: its first and last rows close it)
-    for i in 0..rows.len() {
-        rows[i].first = i == 0 || rows[i - 1].group != rows[i].group;
-        rows[i].last = i + 1 == rows.len() || rows[i + 1].group != rows[i].group;
+    for i in 0..shown.len() {
+        shown[i].first = i == 0 || shown[i - 1].group != shown[i].group;
+        shown[i].last = i + 1 == shown.len() || shown[i + 1].group != shown[i].group;
     }
     ST.with(|st| {
         let mut st = st.borrow_mut();
+        st.base_rows = base;
+        st.view_rows = rows;
         let model = st.fields.clone();
-        if st.inspector_key != key || model.row_count() != rows.len() {
+        let same = model.row_count() == shown.len()
+            && shown.iter().enumerate().all(|(i, r)| model.row_data(i).is_some_and(|o| o.key == r.key && o.kind == r.kind));
+        if st.inspector_key != key || !same {
             st.inspector_key = key;
-            model.set_vec(rows);
+            model.set_vec(shown);
             return;
         }
-        for (i, r) in rows.into_iter().enumerate() {
+        for (i, r) in shown.into_iter().enumerate() {
             let old = model.row_data(i).unwrap();
-            if old.value != r.value || old.swatch != r.swatch || old.options.row_count() != r.options.row_count() {
+            if old.value != r.value
+                || old.swatch != r.swatch
+                || old.changed != r.changed
+                || old.label != r.label
+                || old.options.row_count() != r.options.row_count()
+            {
                 model.set_row_data(i, r);
             }
         }
     });
+}
+
+/// An inspector group folded away or shown.
+fn toggle_group(app: &AppWindow, group: &str) {
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let k = (context_of(&st.inspector_key), group.to_string());
+        if !st.flipped.remove(&k) {
+            st.flipped.insert(k);
+        }
+    });
+    refresh_inspector(app);
+}
+
+/// A value back to how it was.
+fn reset_field(app: &AppWindow, key: &str) {
+    let Some(b) = ST.with(|st| st.borrow().base_rows.get(key).cloned()) else { return };
+    if b.kind == 3 {
+        let c = b.swatch;
+        colour_picked(app, key, [c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0]);
+    } else {
+        set_field(app, key, b.value);
+    }
+}
+
+/// Every changed value shown back to how it was (a layer's style first: it decides the rest).
+fn reset_all(app: &AppWindow) {
+    let mut keys: Vec<String> = ST.with(|st| st.borrow().view_rows.iter().filter(|r| r.changed).map(|r| r.key.to_string()).collect());
+    keys.sort_by_key(|k| k != "l.style");
+    for k in keys {
+        reset_field(app, &k);
+    }
 }
 
 fn refresh_inspector(app: &AppWindow) {
@@ -736,17 +1005,8 @@ fn refresh_inspector(app: &AppWindow) {
     s.set_fields(ModelRc::from(ST.with(|st| st.borrow().fields.clone())));
     s.set_show_area(false);
     if let Some(e) = selected_emitter(app) {
-        let mut group = "";
-        let rows = EMITTER_DEFS
-            .iter()
-            .map(|d| {
-                let first = d.group != group;
-                group = d.group;
-                let sw = if d.kind == 3 { swatch_of(e.color) } else { Color::default() };
-                row(d, emitter_get(&e, d.key), sw, first, Vec::new())
-            })
-            .collect();
-        show_rows(format!("emitter:{}", e.id), rows);
+        let base = baseline(e.id).as_ref().and_then(Emitter::read).map(|b| emitter_rows(&b));
+        show_rows(app, format!("emitter:{}", e.id), emitter_rows(&e), base);
         s.set_inspector_title("Particles".into());
         s.set_inspector_note(format!("Picture: {}.{}", e.image, memory_note(e.id)).into());
         s.set_show_area(true);
@@ -757,67 +1017,29 @@ fn refresh_inspector(app: &AppWindow) {
         return;
     }
     if let Some((id, w)) = selected_wave(app) {
-        let sky = w.sky.map(|s| s.0).unwrap_or_default();
+        let was = baseline(id).as_ref().and_then(wave_view);
         if sky_selected(app) && w.sky.is_some() {
-            let mut group = "";
-            let rows = SKY_DEFS
-                .iter()
-                .map(|d| {
-                    let first = d.group != group;
-                    group = d.group;
-                    let sw = match d.key {
-                        "sky.top" => swatch_of(sky.top),
-                        "sky.horizon" => swatch_of(sky.horizon),
-                        "sky.bottom" => swatch_of(sky.bottom),
-                        _ => Color::default(),
-                    };
-                    row(d, wave_get(&w, 0, d.key), sw, first, Vec::new())
-                })
-                .collect();
-            show_rows(format!("wavesky:{id}"), rows);
+            let base = was.as_ref().filter(|b| b.sky.is_some()).map(sky_rows);
+            show_rows(app, format!("wavesky:{id}"), sky_rows(&w), base);
             s.set_inspector_title("Wave render · sky".into());
             s.set_inspector_note("A colour gradient behind the wave: the top, the horizon and the bottom.".into());
             return;
         }
         let Some(layer) = selected_sub(app).filter(|&l| l < w.fx.layers.max(1) as usize) else {
             // the wave render itself: its sky, its layers, where it's drawn
-            let mut group = "";
-            let rows = WAVE_DEFS
-                .iter()
-                .map(|d| {
-                    let first = d.group != group;
-                    group = d.group;
-                    row(d, wave_get(&w, 0, d.key), Color::default(), first, Vec::new())
-                })
-                .collect();
-            show_rows(format!("wave:{id}:{}:{}", w.sky.is_some(), w.fx.layers), rows);
+            let base = was.as_ref().map(wave_rows);
+            show_rows(app, format!("wave:{id}:{}:{}", w.sky.is_some(), w.fx.layers), wave_rows(&w), base);
             s.set_inspector_title("Wave render".into());
             let mut note = "Drawn by the plugin in place of the stock wave. Click one of its layers on the left to change how it looks.".to_string();
             note += &memory_note(id);
             s.set_inspector_note(note.into());
             return;
         };
-        // one of its layers: only what its style uses, named for that style
         let l = w.fx.layer[layer];
         let style = STYLES.get(l.style as usize).copied().unwrap_or("ribbon");
-        let mut group = "";
-        let rows = LAYER_DEFS
-            .iter()
-            .filter_map(|d| {
-                let label = layer_label(d, style)?;
-                let first = d.group != group;
-                group = d.group;
-                let sw = match d.key {
-                    "l.color" => swatch_of(l.color),
-                    "l.edge" => swatch_of(l.edge),
-                    _ => Color::default(),
-                };
-                let mut r = row(d, wave_get(&w, layer, d.key), sw, first, Vec::new());
-                r.label = label.into();
-                Some(r)
-            })
-            .collect();
-        show_rows(format!("wavelayer:{id}:{layer}:{style}"), rows);
+        // (a layer that's new since: nothing to go back to)
+        let base = was.as_ref().filter(|b| layer < b.fx.layers.max(1) as usize).map(|b| layer_rows(b, layer));
+        show_rows(app, format!("wavelayer:{id}:{layer}:{style}"), layer_rows(&w, layer), base);
         s.set_inspector_title(format!("Wave render · layer {}", layer + 1).into());
         let music: Vec<String> = [
             (l.amp_band, "swing"),
@@ -839,7 +1061,7 @@ fn refresh_inspector(app: &AppWindow) {
     }
     let page = ST.with(|st| st.borrow().page) + 1;
     if s.get_scope() == 1 {
-        show_rows("settings:theme".into(), studio_settings::theme_rows());
+        show_rows(app, "settings:theme".into(), studio_settings::theme_rows(), None);
         s.set_inspector_title("Whole theme".into());
         s.set_inspector_note("These apply to every page of the theme.".into());
         return;
@@ -854,9 +1076,9 @@ fn refresh_inspector(app: &AppWindow) {
         _ => Vec::new(),
     };
     let kind = layer.as_ref().map(|l| l.kind.to_string()).unwrap_or_default();
-    show_rows(format!("settings:{page}:{kind}"), rows);
+    show_rows(app, format!("settings:{page}:{kind}"), rows, None);
     let (title, note) = match layer {
-        Some(l) if l.kind == "wave" && l.title.ends_with("(off)") => (
+        Some(l) if l.kind == "wave" && l.detail.ends_with("off here") => (
             "Stock wave".to_string(),
             "The wave render takes its place on this page.".to_string(),
         ),
@@ -929,6 +1151,7 @@ pub fn open(app: &AppWindow) {
         st.stage.forget_pictures();
         st.hidden.clear();
         st.inspector_key.clear();
+        st.baseline.clear();
     });
     s.set_show_icons(true);
     s.set_show_picture(true);
@@ -1176,9 +1399,12 @@ fn add_custom_wave(app: &AppWindow, stock: Option<usize>, share: Option<i32>) {
         ps::set_page_wave(p, page, Some(id));
     });
     refresh_pages(app);
-    let i = layers(app, page as usize - 1).iter().position(|l| l.kind == "custom").map(|i| i as i32).unwrap_or(-1);
-    app.global::<Studio>().set_layer(i);
     refresh_layers(app);
+    let s = app.global::<Studio>();
+    let ls = s.get_layers();
+    let i = (0..ls.row_count()).find(|&i| ls.row_data(i).is_some_and(|l| l.kind == "custom"));
+    s.set_layer(i.map_or(-1, |i| i as i32));
+    refresh_inspector(app);
 }
 
 // ------------------------------------------------------------------ the Add picker
@@ -1356,6 +1582,7 @@ fn add_option(app: &AppWindow, key: &str) {
 fn after_add(app: &AppWindow, added: Result<i32, String>) {
     match added {
         Ok(id) => {
+            ST.with(|st| st.borrow_mut().baseline.remove(&id));
             refresh_pages(app);
             refresh_layers(app);
             select_row(app, id, None);
@@ -1382,7 +1609,11 @@ fn remove_layer(app: &AppWindow, i: i32) {
     match l.kind.as_str() {
         "effect" => {
             creator::edit_plugin(app, |p, _| effects::remove_effect(p, page, l.id));
-            ST.with(|st| st.borrow_mut().hidden.remove(&l.id));
+            ST.with(|st| {
+                let mut st = st.borrow_mut();
+                st.hidden.remove(&l.id);
+                st.baseline.remove(&l.id);
+            });
         }
         "custom" => creator::edit_plugin(app, |p, _| ps::remove_page_wave(p, page)),
         "wrlayer" | "wrsky" => {
@@ -1740,6 +1971,24 @@ pub fn wire(app: &AppWindow) {
     s.on_toggle_layer(move |i| {
         if let Some(app) = a.upgrade() {
             toggle_layer(&app, i);
+        }
+    });
+    let a = app.as_weak();
+    s.on_toggle_group(move |g| {
+        if let Some(app) = a.upgrade() {
+            toggle_group(&app, &g);
+        }
+    });
+    let a = app.as_weak();
+    s.on_reset_field(move |k| {
+        if let Some(app) = a.upgrade() {
+            reset_field(&app, &k);
+        }
+    });
+    let a = app.as_weak();
+    s.on_reset_all(move || {
+        if let Some(app) = a.upgrade() {
+            reset_all(&app);
         }
     });
     let a = app.as_weak();

@@ -37,6 +37,18 @@ export struct StudioLayer {
     // it can move up (to the front) / down (to the back)
     up: bool,
     down: bool,
+    // its preview tile: 0 its icon, 1 a picture (thumb), 2 a colour (chip, with chip2 as a glow
+    // along its top), 3 a gradient (chip at the top, chip2 in the middle, chip3 at the bottom;
+    // a wave render's shows its icon over it)
+    tile: int,
+    thumb: image,
+    chip: color,
+    chip2: color,
+    chip3: color,
+    // a thin line above it: the next part of the page (effects, then what's behind them)
+    divider: bool,
+    // the last of a wave render's parts (its tree line ends here)
+    last-part: bool,
 }
 
 // One setting in the inspector. kind: 0 number (slider), 1 switch, 2 choice, 3 colour swatch,
@@ -61,6 +73,12 @@ export struct StudioField {
     thumb: image,
     // what it does, in a line (shown under it; empty: none)
     hint: string,
+    // it differs from how it was (when it was added or the Studio opened): a reset arrow shows
+    changed: bool,
+    // its group can fold away (folds), and is shown now (open); a folded group is one row of
+    // kind 6, its label a summary of the group's values
+    folds: bool,
+    open: bool,
 }
 
 // Something the Add picker offers; `reason` says why it can't be added now.
@@ -88,6 +106,8 @@ export global Studio {
     in property <[StudioLayer]> layers;
     // (how many of them are a wave render's own layers: their rows are shorter)
     in property <int> sub-rows;
+    // rows with a divider above them
+    in property <int> dividers;
     in property <int> layer: -1;
     in property <int> effect-count;
     in property <int> effect-limit: 4;
@@ -105,6 +125,13 @@ export global Studio {
     in property <[StudioField]> fields;
     in property <string> inspector-title;
     in property <string> inspector-note;
+    // something shown in the inspector differs from how it was: "Reset all" shows
+    in property <bool> any-changed;
+    // an inspector group folded away / shown (by name)
+    callback toggle-group(string);
+    // a value back to how it was / every value shown back to how it was
+    callback reset-field(string);
+    callback reset-all();
     // the Add picker: what can be added, then (once one is picked) where to start from
     in-out property <bool> adding;
     in property <[StudioAddKind]> add-kinds;
@@ -169,15 +196,33 @@ component Labeled inherits HorizontalLayout {
     in property <string> label;
     // (a switch only needs its own width: its label gets the rest, still ending at the same edge)
     in property <length> control: Row.control;
+    // changed from how it was: the label brightens and a reset arrow follows it
+    in property <bool> changed;
+    callback reset();
     height: Row.height;
     spacing: 10px;
-    Text {
-        text: root.label;
-        color: Palette.text-mid;
-        font-size: Type.body-sm;
-        vertical-alignment: center;
+    HorizontalLayout {
         horizontal-stretch: 1;
-        overflow: elide;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: root.changed ? Palette.text-hi : Palette.text-mid;
+            font-size: Type.body-sm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.changed: VerticalLayout {
+            alignment: center;
+            IconBtn {
+                scale: 0.6;
+                icon: Icons.undo;
+                icon-size: 24px;
+                tint: Palette.accent;
+                tooltip: "Back to how it was";
+                clicked => { root.reset(); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
     }
     HorizontalLayout {
         width: root.control;
@@ -198,6 +243,8 @@ component NumberRow inherits VerticalLayout {
     }
     Labeled {
         label: root.f.label;
+        changed: root.f.changed;
+        reset => { Studio.reset-field(root.f.key); }
         num := LineEdit {
             width: Row.control - 40px;
             height: Row.height - 4px;
@@ -262,11 +309,36 @@ component StudioControls inherits HorizontalLayout {
 
 component FieldRow inherits VerticalLayout {
     in property <StudioField> f;
-    if root.f.first: VerticalLayout {
-        padding-top: 14px;
-        padding-bottom: 6px;
-        padding-left: 2px;
-        Caption { text: root.f.group; }
+    // the group's name: click it to fold the group away or show it
+    if root.f.first: Rectangle {
+        height: 38px;
+        head := TouchArea {
+            enabled: root.f.folds;
+            mouse-cursor: root.f.folds ? pointer : default;
+            clicked => { Studio.toggle-group(root.f.group); }
+        }
+        HorizontalLayout {
+            padding-top: 14px;
+            padding-bottom: 6px;
+            padding-left: 2px;
+            spacing: 4px;
+            if root.f.folds: Icon {
+                source: root.f.open ? Icons.expand-more : Icons.chevron-right;
+                size: 16px;
+                tint: head.has-hover ? Palette.text-hi : Palette.text-lo;
+            }
+            Caption {
+                text: root.f.group;
+                color: head.has-hover ? Palette.text-hi : Palette.text-lo;
+                vertical-alignment: center;
+            }
+            // (a folded group with changed values says so)
+            if !root.f.open && root.f.changed: VerticalLayout {
+                alignment: center;
+                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Palette.accent; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
     }
     // this row's slice of the group's box: the outline runs on past the slice's top/bottom
     // (clipped away) unless it's the group's first/last row, so the rows join into one box
@@ -288,8 +360,27 @@ component FieldRow inherits VerticalLayout {
             padding-top: root.f.first ? 8px : 3px;
             padding-bottom: root.f.last ? 8px : 3px;
             if root.f.kind == 0: NumberRow { f: root.f; }
+            // a folded group: what's in it, in a line; click to show it
+            if root.f.kind == 6: Rectangle {
+                height: summary.preferred-height + 8px;
+                fold-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Studio.toggle-group(root.f.group); }
+                }
+                summary := Text {
+                    width: parent.width;
+                    text: root.f.label;
+                    color: fold-touch.has-hover ? Palette.text-mid : Palette.text-lo;
+                    font-size: Type.label-md;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 2.6 * Type.label-md * 1.25;
+                }
+            }
             if root.f.kind == 1: Labeled {
                 label: root.f.label;
+                changed: root.f.changed;
+                reset => { Studio.reset-field(root.f.key); }
                 control: 46px;
                 VerticalLayout {
                     alignment: center;
@@ -301,6 +392,8 @@ component FieldRow inherits VerticalLayout {
             }
             if root.f.kind == 2: Labeled {
                 label: root.f.label;
+                changed: root.f.changed;
+                reset => { Studio.reset-field(root.f.key); }
                 Dropdown {
                     min-width: Row.control;
                     max-width: Row.control;
@@ -313,6 +406,8 @@ component FieldRow inherits VerticalLayout {
             // (click the colour to change it in the colour picker)
             if root.f.kind == 3: Labeled {
                 label: root.f.label;
+                changed: root.f.changed;
+                reset => { Studio.reset-field(root.f.key); }
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
@@ -417,9 +512,46 @@ component PageRow inherits Rectangle {
     }
 }
 
-// One row of the page's layers. A wave render's parts (its layers, its sky, "Add a layer") sit
-// under it, set in; it folds them away with its arrow. Move and remove show on the row under the
-// pointer and the picked one (the list stays calm otherwise).
+// A layer's preview tile: its picture, its colours or its icon.
+component LayerTile inherits Rectangle {
+    in property <StudioLayer> item;
+    in property <length> size: 30px;
+    property <image> glyph: root.item.kind == "wrlayer" ? Icons.stacks
+        : root.item.look == "stock" || root.item.look == "custom" ? Icons.waves
+        : root.item.look == "render" ? Icons.wave-render
+        : root.item.look == "picture" ? Icons.wallpaper
+        : root.item.look == "icons" ? Icons.apps : Icons.auto-awesome;
+    width: root.size * 1.3;
+    height: root.size;
+    border-radius: 6px;
+    clip: true;
+    background: root.item.tile == 2 ? root.item.chip
+        : root.item.tile == 3 ? @linear-gradient(180deg, root.item.chip 0%, root.item.chip2 55%, root.item.chip3 100%)
+        : root.item.tile == 1 ? #0b0d12 : Palette.surface3;
+    border-width: 1px;
+    border-color: #ffffff1c;
+    if root.item.tile == 1: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.item.thumb;
+        image-fit: root.item.look == "picture" ? cover : contain;
+    }
+    // (a layer's edge glow: a bright line along the top)
+    if root.item.tile == 2: Rectangle {
+        y: 0;
+        height: 3px;
+        background: root.item.chip2;
+    }
+    if root.item.tile == 0 || (root.item.tile == 3 && root.item.kind == "effect"): Icon {
+        source: root.glyph;
+        size: root.size * 0.6;
+        tint: root.item.tile == 3 ? #ffffffe0 : root.item.kind == "effect" || root.item.kind == "custom" ? Palette.accent : Palette.text-mid;
+    }
+}
+
+// One row of the page's layers: its eye, its preview tile, its name. A wave render's parts (its
+// layers, its sky, "Add a layer") hang under it on a tree line; its arrow folds them away. Move
+// and remove show on the row under the pointer and the picked one, so the list stays calm.
 component LayerRow inherits Rectangle {
     in property <StudioLayer> item;
     in property <int> index;
@@ -427,107 +559,190 @@ component LayerRow inherits Rectangle {
     callback clicked();
     property <bool> sub-row: root.item.kind == "wrlayer" || root.item.kind == "wrsky" || root.item.kind == "wradd";
     property <bool> act: touch.has-hover || root.selected;
-    height: root.sub-row ? 38px : 46px;
-    border-radius: 8px;
-    background: root.selected ? Palette.primary.transparentize(78%) : touch.has-hover ? Palette.surface2 : transparent;
-    border-width: root.selected ? 1px : 0;
-    border-color: Palette.accent.transparentize(40%);
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+    property <length> gap: root.item.divider ? 9px : 0px;
+    // (the tree line's x: under the parent's tile)
+    property <length> trunk: 45px;
+    // (the list box's colour, solid: what the row's own colours are mixed over)
+    property <color> base: Palette.surface2.mix(Palette.surface1, 0.6);
+    property <color> fill: root.selected ? Palette.primary.mix(root.base, 0.22) : Palette.surface3.mix(root.base, 0.7);
+    height: root.gap + (root.sub-row ? 36px : 48px);
+    if root.item.divider: Rectangle {
+        x: 10px;
+        y: 4px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: Palette.outline.transparentize(30%);
     }
-    HorizontalLayout {
-        padding-left: root.sub-row ? 22px : 0px;
-        padding-right: 2px;
-        spacing: 4px;
-        // (a parent's fold arrow; the others keep its room so the eyes line up)
-        if !root.sub-row: VerticalLayout {
-            alignment: center;
-            width: 20px;
-            if root.item.folds: IconBtn {
-                scale: 0.56;
-                icon-size: 22px;
-                icon: root.item.open ? Icons.expand-more : Icons.chevron-right;
-                tooltip: root.item.open ? "Hide its parts" : "Show its parts";
-                clicked => { Studio.toggle-open(root.index); }
+    if root.sub-row: Rectangle {
+        x: root.trunk;
+        y: root.gap;
+        width: 1px;
+        height: root.item.last-part ? (parent.height - root.gap) / 2 : parent.height - root.gap + 2px;
+        background: Palette.outline;
+    }
+    if root.sub-row: Rectangle {
+        x: root.trunk;
+        y: root.gap + (parent.height - root.gap) / 2;
+        width: 12px;
+        height: 1px;
+        background: Palette.outline;
+    }
+    body := Rectangle {
+        x: root.sub-row ? root.trunk + 14px : 0;
+        y: root.gap;
+        width: parent.width - self.x;
+        height: parent.height - root.gap;
+        border-radius: 8px;
+        background: root.act ? root.fill : root.fill.transparentize(100%);
+        animate background { duration: 120ms; }
+        // (the picked row: an accent bar on its left)
+        if root.selected: Rectangle {
+            x: 0;
+            width: 3px;
+            height: parent.height - 14px;
+            border-radius: 1.5px;
+            background: Palette.accent;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+        HorizontalLayout {
+            padding-left: root.sub-row ? 0px : 2px;
+            padding-right: 4px;
+            spacing: 6px;
+            // (a wave render's fold arrow; the others keep its room so everything lines up)
+            if !root.sub-row: VerticalLayout {
+                alignment: center;
+                width: 18px;
+                if root.item.folds: IconBtn {
+                    scale: 0.5;
+                    icon-size: 24px;
+                    icon: root.item.open ? Icons.expand-more : Icons.chevron-right;
+                    tooltip: root.item.open ? "Hide its parts" : "Show its parts";
+                    clicked => { Studio.toggle-open(root.index); }
+                }
+            }
+            if root.item.kind == "wradd": HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 26px;
+                        height: 20px;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: Palette.accent.transparentize(45%);
+                        background: touch.has-hover ? Palette.accent.transparentize(85%) : transparent;
+                        Icon { source: Icons.add; size: 14px; tint: Palette.accent; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.item.title;
+                        color: touch.has-hover ? Palette.accent : Palette.text-lo;
+                        font-size: Type.label-md;
+                        font-weight: 600;
+                    }
+                }
+            }
+            if root.item.kind != "wradd": VerticalLayout {
+                alignment: center;
+                LayerTile {
+                    item: root.item;
+                    size: root.sub-row ? 22px : 30px;
+                    opacity: root.item.shown ? 1 : 0.35;
+                }
+            }
+            if root.item.kind != "wradd": VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                padding-left: 4px;
+                spacing: 1px;
+                Text {
+                    text: root.item.title;
+                    color: !root.item.shown ? Palette.text-lo
+                        : root.item.kind == "effect" || root.item.kind == "custom" || root.selected ? Palette.text-hi : Palette.text-mid;
+                    font-size: root.sub-row ? Type.label-md : Type.body-sm;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.item.detail != "": Text {
+                    text: root.item.detail;
+                    color: root.item.over ? Palette.danger : Palette.text-lo;
+                    font-size: Type.label-sm;
+                    overflow: elide;
+                }
+            }
+            if root.item.kind == "wradd": Rectangle { horizontal-stretch: 1; }
+            if root.item.over: VerticalLayout {
+                alignment: center;
+                Icon { source: Icons.warning; size: 16px; tint: Palette.danger; }
+            }
+            // (the eye on the right, where it is in every row: hidden rows keep theirs showing)
+            if root.item.kind != "wradd": VerticalLayout {
+                alignment: center;
+                IconBtn {
+                    scale: 0.66;
+                    icon: root.item.shown ? Icons.visibility : Icons.visibility-off;
+                    tint: root.item.shown ? (root.act ? Palette.text-mid : Palette.text-lo.transparentize(30%)) : Palette.warning;
+                    tooltip: root.item.shown ? "Hide in the preview" : "Show in the preview";
+                    icon-size: 22px;
+                    clicked => { Studio.toggle-layer(root.index); }
+                }
             }
         }
-        if root.item.kind != "wradd": VerticalLayout {
-            alignment: center;
-            IconBtn {
-                scale: 0.7;
-                icon: root.item.shown ? Icons.visibility : Icons.visibility-off;
-                tint: root.item.shown ? Palette.text-mid : Palette.text-lo.transparentize(60%);
-                tooltip: root.item.shown ? "Hide in the preview" : "Show in the preview";
-                icon-size: 22px;
-                clicked => { Studio.toggle-layer(root.index); }
+        // move and remove float over the row's right end (left of the eye), so the name keeps
+        // its room the rest of the time; a short fade lets the name run under them
+        if root.act && (root.item.up || root.item.down || root.item.removable): Rectangle {
+            x: parent.width - self.width - (root.item.kind == "wradd" ? 4px : 32px);
+            width: tools.preferred-width + 18px;
+            height: parent.height;
+            Rectangle {
+                x: 0;
+                width: 18px;
+                background: @linear-gradient(90deg, root.fill.transparentize(100%) 0%, root.fill 100%);
             }
-        }
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                source: root.item.kind == "wradd" ? Icons.add
-                    : root.item.kind == "wrlayer" ? Icons.stacks
-                    : root.item.kind == "wrsky" ? Icons.wallpaper
-                    : root.item.look == "stock" || root.item.look == "custom" ? Icons.waves
-                    : root.item.look == "render" ? Icons.wave-render
-                    : root.item.look == "picture" ? Icons.wallpaper
-                    : root.item.look == "icons" ? Icons.apps : Icons.auto-awesome;
-                size: root.sub-row ? 16px : 18px;
-                tint: root.item.kind == "effect" || root.item.kind == "custom" || root.item.kind == "wradd" ? Palette.accent : Palette.text-mid;
+            Rectangle {
+                x: 18px;
+                width: parent.width - 18px;
+                background: root.fill;
             }
-        }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            padding-left: 2px;
-            Text {
-                text: root.item.title;
-                color: root.item.kind == "wradd" ? Palette.accent
-                    : root.item.kind == "effect" || root.item.kind == "custom" ? Palette.text-hi : Palette.text-mid;
-                font-size: Type.body-sm;
-                font-weight: 600;
-                overflow: elide;
-            }
-            if root.item.detail != "": Text {
-                text: root.item.detail;
-                color: root.item.over ? Palette.danger : Palette.text-lo;
-                font-size: Type.label-sm;
-                overflow: elide;
-            }
-        }
-        if root.item.over: VerticalLayout {
-            alignment: center;
-            Icon { source: Icons.warning; size: 16px; tint: Palette.danger; }
-        }
-        if root.act && root.item.up: VerticalLayout {
-            alignment: center;
-            IconBtn {
-                scale: 0.7;
-                icon: Icons.arrow-upward;
-                icon-size: 22px;
-                tooltip: "Move to the front (up the list)";
-                clicked => { Studio.move-layer(root.index, true); }
-            }
-        }
-        if root.act && root.item.down: VerticalLayout {
-            alignment: center;
-            IconBtn {
-                scale: 0.7;
-                icon: Icons.arrow-downward;
-                icon-size: 22px;
-                tooltip: "Move to the back (down the list)";
-                clicked => { Studio.move-layer(root.index, false); }
-            }
-        }
-        if root.act && root.item.removable: VerticalLayout {
-            alignment: center;
-            IconBtn {
-                scale: 0.7;
-                icon: Icons.delete;
-                icon-size: 22px;
-                tooltip: root.item.kind == "wrlayer" ? "Remove this layer" : root.item.kind == "wrsky" ? "Remove the sky" : "Remove from this page";
-                clicked => { Studio.remove-layer(root.index); }
+            tools := HorizontalLayout {
+                x: 18px;
+                width: self.preferred-width;
+                alignment: end;
+                if root.item.up: VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        scale: 0.66;
+                        icon: Icons.arrow-upward;
+                        icon-size: 22px;
+                        tooltip: "Move to the front (up the list)";
+                        clicked => { Studio.move-layer(root.index, true); }
+                    }
+                }
+                if root.item.down: VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        scale: 0.66;
+                        icon: Icons.arrow-downward;
+                        icon-size: 22px;
+                        tooltip: "Move to the back (down the list)";
+                        clicked => { Studio.move-layer(root.index, false); }
+                    }
+                }
+                if root.item.removable: VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        scale: 0.66;
+                        icon: Icons.delete;
+                        icon-size: 22px;
+                        tooltip: root.item.kind == "wrlayer" ? "Remove this layer" : root.item.kind == "wrsky" ? "Remove the sky" : "Remove from this page";
+                        clicked => { Studio.remove-layer(root.index); }
+                    }
+                }
             }
         }
     }
@@ -805,7 +1020,7 @@ export component StudioPage inherits Rectangle {
                     // (tall enough for all the page's layers; the pages get the rest)
                     Rectangle {
                         vertical-stretch: 0;
-                        height: Studio.layers.length * 49px + 9px - Studio.sub-rows * 8px + (Studio.effect-count == 0 ? 52px : 0);
+                        height: (Studio.layers.length - Studio.sub-rows) * 50px + Studio.sub-rows * 38px + Studio.dividers * 9px + 10px + (Studio.effect-count == 0 ? 52px : 0);
                         border-radius: 10px;
                         border-width: 1px;
                         border-color: Palette.outline;
@@ -816,7 +1031,7 @@ export component StudioPage inherits Rectangle {
                             width: parent.width - 12px;
                             height: parent.height - 12px;
                             VerticalLayout {
-                                spacing: 3px;
+                                spacing: 2px;
                                 alignment: start;
                                 for l[i] in Studio.layers: LayerRow {
                                     item: l;
@@ -1029,6 +1244,17 @@ export component StudioPage inherits Rectangle {
                         color: Palette.text-mid;
                         font-size: Type.body-sm;
                         wrap: word-wrap;
+                    }
+                    if Studio.any-changed: HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Reset all";
+                            icon: Icons.undo;
+                            has-icon: true;
+                            compact: true;
+                            kind: ButtonKind.secondary;
+                            clicked => { Studio.reset-all(); }
+                        }
                     }
                     inspector := ScrollView {
                         vertical-stretch: 1;
