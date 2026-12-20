@@ -9,6 +9,7 @@
 //! front of the z = 0 plane where 1 unit is 1 pixel. A widget's turn is Paf's
 //! quaternion::FromEulerAnglesYXZ (q = qY qX qZ: z first, then x, then y).
 
+use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -593,8 +594,9 @@ fn draw_lens(t: &mut Target, tex: &Tex, env: &Tex, face: f32, pad: f32, m: &Aff,
     let e = to_obj([-o[0], -o[1], d - o[2]]);
     let es = [e[0], e[1], e[2] / lens::THICK];
     let c = dot(es, es) - 1.0;
+    let (kx, ky) = (t.kx, t.ky);
     let hit = |fx: f32, fy: f32| -> Option<[f32; 3]> {
-        let dir = to_obj([(fx - cx) / t.kx, -(fy - cy) / t.ky, -d]);
+        let dir = to_obj([(fx - cx) / kx, -(fy - cy) / ky, -d]);
         let ds = [dir[0], dir[1], dir[2] / lens::THICK];
         let a = dot(ds, ds);
         let b = dot(es, ds);
@@ -638,9 +640,16 @@ fn draw_lens(t: &mut Target, tex: &Tex, env: &Tex, face: f32, pad: f32, m: &Aff,
         let front = ((depth - lens::BACK_BEGIN) / (lens::BACK_END - lens::BACK_BEGIN)).clamp(0.0, 1.0);
         LensVertex { lit, spec, fres, front, env: [0.5 + a * r[0], 0.5 + a * r[1]], uv }
     };
+    // (the shader's outputs at every mesh vertex, worked out once: each pixel blends three)
+    let (nc, nr) = (LENS_COLS as usize + 1, LENS_ROWS as usize + 1);
+    let mesh: Vec<LensVertex> = (0..nr).flat_map(|j| (0..nc).map(move |i| (i, j))).map(|(i, j)| vertex(i as f32, j as f32)).collect();
     let back = lens::BACK * 255.0;
     let (ew, eh) = (env.w as f32, env.h as f32);
-    for y in y0..y1 {
+    // (each row on its own: they're shared out over the processor's cores)
+    let w = t.w;
+    let rows = if y1 > y0 { &mut t.px[y0 * w * 4..y1 * w * 4] } else { &mut t.px[0..0] };
+    rows.par_chunks_mut(w * 4).enumerate().for_each(|(ry, row)| {
+        let y = y0 + ry;
         for x in x0..x1 {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             // coverage from four samples, so the outline is smooth
@@ -659,7 +668,7 @@ fn draw_lens(t: &mut Target, tex: &Tex, env: &Tex, face: f32, pad: f32, m: &Aff,
             let ph = (1.0 - p[1].atan2(p[0]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU) * LENS_COLS;
             let (j0, i0) = (th.floor().min(LENS_ROWS - 1.0), ph.floor().min(LENS_COLS - 1.0));
             let (fj, fi) = (th - j0, ph - i0);
-            let at = |i: f32, j: f32| vertex(i, j);
+            let at = |i: f32, j: f32| mesh[j as usize * nc + i as usize];
             let vo = if fi + fj <= 1.0 {
                 let (a0, a1, a2) = (at(i0, j0), at(i0 + 1.0, j0), at(i0, j0 + 1.0));
                 a0.mix(&a1, &a2, fi, fj)
@@ -672,7 +681,7 @@ fn draw_lens(t: &mut Target, tex: &Tex, env: &Tex, face: f32, pad: f32, m: &Aff,
             let (u, vv) = (vo.uv[0].clamp(0.0, 1.0), vo.uv[1].clamp(0.0, 1.0));
             let ic = tex.sample(pad + u * face - 0.5, pad + (1.0 - vv) * face - 0.5);
             let (lit, spec, fres, front) = (vo.lit, vo.spec, vo.fres, vo.front);
-            let i = (y * t.w + x) * 4;
+            let i = x * 4;
             let k_out = cover * alpha;
             if folder {
                 // see-through: the face blends by its alpha, the rim and highlight add on top
@@ -683,20 +692,20 @@ fn draw_lens(t: &mut Target, tex: &Tex, env: &Tex, face: f32, pad: f32, m: &Aff,
                     // (premultiplied texel: its colour already carries its alpha)
                     let base = if ia > 0.0 { ic[ch] / ia * tint[ch] * lit * front + back * (1.0 - front) } else { back * (1.0 - front) };
                     let add = (en[ch] * fres + spec * 255.0) * k_out;
-                    t.px[i + ch] = (base * a + t.px[i + ch] as f32 * keep + add).round().min(255.0) as u8;
+                    row[i + ch] = (base * a + row[i + ch] as f32 * keep + add).round().min(255.0) as u8;
                 }
-                t.px[i + 3] = (a * 255.0 + t.px[i + 3] as f32 * keep).round().min(255.0) as u8;
+                row[i + 3] = (a * 255.0 + row[i + 3] as f32 * keep).round().min(255.0) as u8;
             } else {
                 // solid: the texel's colour as it is (a see-through texel shows its black)
                 let keep = 1.0 - k_out;
                 for ch in 0..3 {
                     let c = ic[ch] * tint[ch] * lit * front + back * (1.0 - front) + en[ch] * fres + spec * 255.0;
-                    t.px[i + ch] = (c.min(255.0) * k_out + t.px[i + ch] as f32 * keep).round().min(255.0) as u8;
+                    row[i + ch] = (c.min(255.0) * k_out + row[i + ch] as f32 * keep).round().min(255.0) as u8;
                 }
-                t.px[i + 3] = (k_out * 255.0 + t.px[i + 3] as f32 * keep).round().min(255.0) as u8;
+                row[i + 3] = (k_out * 255.0 + row[i + 3] as f32 * keep).round().min(255.0) as u8;
             }
         }
-    }
+    });
     Some(inv)
 }
 

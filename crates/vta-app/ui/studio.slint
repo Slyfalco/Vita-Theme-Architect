@@ -2150,7 +2150,9 @@ export component StudioPage inherits Rectangle {
                             clip: true;
                             background: black;
                             border-radius: 6px;
-                            VitaStage {
+                            // (not drawn while the Add window shows its own copy of the page:
+                            // drawing both halves the frame rate)
+                            if !Studio.adding: VitaStage {
                                 width: parent.width;
                                 height: parent.height;
                                 sim-id: 1;
