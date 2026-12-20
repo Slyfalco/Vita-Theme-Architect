@@ -78,8 +78,8 @@ The plugin can give four stock apps the theme's own icon: PS Store, Welcome Park
 
 A page preset keeps what's set on a page, to put on other pages or in other themes. They're in the page settings (pick no layer), under Page presets.
 
-- Save this page as a preset: name it, then tick what goes in it. Everything the page has set is listed: its effects (particles, wave render), its custom wave, the hidden picture and the scroll animation. The pictures the effects use are saved with it.
-- Apply a page preset: pick one of your presets, then Page (the page shown) or Every page, and Apply. What the preset has replaces the same kind of thing on the page: its effects replace the page's effects, its wave replaces the page's wave. Undo takes it back. The bin on a preset deletes it; pages it was put on keep what they got.
+- Save this page as a preset: the window shows a picture of the page as it looks now (kept with the preset, so you can tell your presets apart). Name it, then tick what goes in it: everything the page has set is listed with its preview tile, such as its effects (particles, wave render), its custom wave, the hidden picture and the scroll animation. All and None tick or clear everything, and the line under the picture says what will be saved. The pictures the effects use are saved with it.
+- Apply a page preset: your presets are shown as a grid of cards, newest first. Pick one, then tick the pages it goes on, using each page's picture; Every page and Just this one are quick picks. The button says how many pages it goes on. What the preset holds replaces the same kind of thing on each page: its effects replace the page's effects, its wave the page's wave. Undo takes it back. The bin on a preset's card deletes it; pages it was put on keep what they got.
 
 Pages that show the same effect or the same custom wave share one copy of it in the theme, which keeps the theme.xml small and the Vita loads its picture once. When the theme is saved, effects and custom waves that are exactly the same are merged into one. Changing a shared effect in the Studio changes it on the page shown only: that page gets its own copy first.
 

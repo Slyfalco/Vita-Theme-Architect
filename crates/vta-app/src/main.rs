@@ -441,36 +441,18 @@ fn dev_preselect(app: &App) {
                 app.window.global::<Studio>().invoke_toggle_layer(r);
             }
         }
-        // (VTA_DEV_STUDIO_DO="layer=2;l.style=4;wave.add=1;...": select a layer row / set a field)
+        // (VTA_DEV_STUDIO_DO="layer=2;l.style=4;wave.add=1;...": select a layer row / set a field;
+        // VTA_DEV_STUDIO_LATER: more steps 3 s later, once the Studio has drawn)
         if let Ok(steps) = std::env::var("VTA_DEV_STUDIO_DO") {
-            let st = app.window.global::<Studio>();
-            for step in steps.split(';') {
-                let Some((k, v)) = step.split_once('=') else { continue };
-                match (k.trim(), v.trim().parse::<f32>()) {
-                    ("layer", Ok(v)) => st.invoke_select_layer(v as i32),
-                    ("remove", Ok(v)) => st.invoke_remove_layer(v as i32),
-                    ("scope", Ok(v)) => st.invoke_set_scope(v as i32),
-                    ("colour", _) => st.invoke_pick_color(v.into(), "Colour".into(), slint::Color::from_rgb_u8(200, 40, 40)),
-                    ("move", _) => {
-                        if let Some((x, y)) = v.split_once(',') {
-                            st.invoke_move_area(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
-                        }
-                    }
-                    ("music", _) => st.set_music(true),
-                    ("undo", _) => st.invoke_undo(),
-                    ("hover", _) => st.invoke_hover_option(v.into()),
-                    ("vary", _) => st.invoke_vary(),
-                    ("savepreset", _) => studio_view::dev_save_preset(&app.window, v),
-                    ("colours", _) => st.invoke_set_use_page_colors(v.trim() == "1"),
-                    ("redo", _) => st.invoke_redo(),
-                    ("savepage", _) => st.invoke_save_page_preset(v.into()),
-                    ("applypage", Ok(v)) => st.invoke_apply_page_preset(0, v != 0.0),
-                    ("page", Ok(v)) => st.invoke_select_page(v as i32),
-                    ("pause", _) => st.set_playing(false),
-                    (k, Ok(v)) => st.invoke_set_field(k.into(), v),
-                    _ => {}
+            dev_studio_steps(&app.window, &steps);
+        }
+        if let Ok(steps) = std::env::var("VTA_DEV_STUDIO_LATER") {
+            let w = app.window.as_weak();
+            Timer::single_shot(Duration::from_secs(3), move || {
+                if let Some(app) = w.upgrade() {
+                    dev_studio_steps(&app, &steps);
                 }
-            }
+            });
         }
     }
     // (VTA_DEV_SIM_CYCLE=ms: the Creator's simulator goes to the next page every ms; with
@@ -774,4 +756,38 @@ fn main() -> Result<(), slint::PlatformError> {
     creator_view::clear_temp();
     drop(app_slot);
     Ok(())
+}
+
+/// Debug builds: runs Studio steps ("key=value;...") as if clicked (see VTA_DEV_STUDIO_DO).
+#[cfg(debug_assertions)]
+fn dev_studio_steps(app: &AppWindow, steps: &str) {
+        let st = app.global::<Studio>();
+        for step in steps.split(';') {
+            let Some((k, v)) = step.split_once('=') else { continue };
+            match (k.trim(), v.trim().parse::<f32>()) {
+                ("layer", Ok(v)) => st.invoke_select_layer(v as i32),
+                ("remove", Ok(v)) => st.invoke_remove_layer(v as i32),
+                ("scope", Ok(v)) => st.invoke_set_scope(v as i32),
+                ("colour", _) => st.invoke_pick_color(v.into(), "Colour".into(), slint::Color::from_rgb_u8(200, 40, 40)),
+                ("move", _) => {
+                    if let Some((x, y)) = v.split_once(',') {
+                        st.invoke_move_area(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+                    }
+                }
+                ("music", _) => st.set_music(true),
+                ("undo", _) => st.invoke_undo(),
+                ("hover", _) => st.invoke_hover_option(v.into()),
+                ("vary", _) => st.invoke_vary(),
+                ("savepreset", _) => studio_view::dev_save_preset(app, v),
+                ("colours", _) => st.invoke_set_use_page_colors(v.trim() == "1"),
+                ("redo", _) => st.invoke_redo(),
+                ("savepage", _) => st.invoke_save_page_preset(v.into()),
+                ("applypage", _) => st.invoke_apply_page_preset(0),
+                ("targets", Ok(v)) => st.invoke_preset_targets_all(v != 0.0),
+                ("page", Ok(v)) => st.invoke_select_page(v as i32),
+                ("pause", _) => st.set_playing(false),
+                (k, Ok(v)) => st.invoke_set_field(k.into(), v),
+                _ => {}
+            }
+        }
 }

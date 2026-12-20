@@ -63,8 +63,11 @@ struct State {
     /// The plugin's settings as they were when the Studio opened (the page's and the whole
     /// theme's values are reset to these).
     opened: Option<vta_core::theme::PluginData>,
-    /// What the save-a-page-preset window lists (ticked or not).
+    /// What the save-a-page-preset window lists (ticked or not), the page's picture then, and
+    /// the pages the apply window puts a preset on.
     preset_parts: Vec<(page_presets::Part, bool)>,
+    preset_shot: Option<image::RgbaImage>,
+    preset_targets: Vec<bool>,
     pictures: HashMap<String, Image>,
     last: Instant,
     /// The preview's clock (it stops while paused), and what a paused frame last showed.
@@ -97,6 +100,8 @@ thread_local! {
         use_colours: false,
         opened: None,
         preset_parts: Vec::new(),
+        preset_shot: None,
+        preset_targets: Vec::new(),
         pictures: HashMap::new(),
         last: Instant::now(),
         clock: 0.0,
@@ -2195,7 +2200,15 @@ fn theme_picture_name(want: &str, src: &std::path::Path) -> String {
 struct SavedPage {
     preset: PagePreset,
     folder: String,
+    /// Where it was saved from ("Corpse Party Theme, page 1"), and when (seconds since 1970).
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    saved: u64,
 }
+
+/// The picture a preset keeps of the page it was saved from.
+const PRESET_PICTURE: &str = "preview.png";
 
 fn page_presets_list() -> Vec<SavedPage> {
     presets_dir()
@@ -2260,23 +2273,29 @@ fn preset_about(p: &PagePreset) -> String {
     s
 }
 
-/// The page's things as the save window lists them: (name, what it is).
-fn part_label(app: &AppWindow, part: page_presets::Part) -> (String, String) {
+/// The page's things as the save window lists them: their layer row (for its tile), and what
+/// kind of thing each is.
+fn part_row(app: &AppWindow, part: page_presets::Part) -> crate::StudioCheck {
     use page_presets::Part;
     let page = ST.with(|s| s.borrow().page);
     let ls = layers(app, page);
-    match part {
-        Part::Effect(id) => ls
-            .iter()
-            .find(|l| l.kind == "effect" && l.id == id)
-            .map(|l| (l.title.to_string(), l.detail.to_string()))
-            .unwrap_or(("Effect".into(), String::new())),
-        Part::CustomWave => ls
-            .iter()
-            .find(|l| l.kind == "custom")
-            .map(|l| (l.title.to_string(), l.detail.to_string()))
-            .unwrap_or(("Custom wave".into(), String::new())),
-        Part::HideImage => ("Hide page picture".into(), "The picture is see-through with the plugin, so the wave and effects show.".into()),
+    let row = |kind: &str, id: Option<i32>| ls.iter().find(|l| l.kind == kind && id.is_none_or(|i| l.id == i)).cloned();
+    let (layer, label, detail, kind) = match part {
+        Part::Effect(id) => {
+            let l = row("effect", Some(id)).unwrap_or_else(|| item("effect", "effect", true, id, "Effect", ""));
+            let (t, d) = (l.title.to_string(), l.detail.to_string());
+            (l, t, d, "Effect")
+        }
+        Part::CustomWave => {
+            let l = row("custom", None).unwrap_or_else(|| item("custom", "custom", true, 0, "Custom wave", ""));
+            let (t, d) = (l.title.to_string(), l.detail.to_string());
+            (l, t, d, "Wave")
+        }
+        Part::HideImage => {
+            let mut l = row("picture", None).unwrap_or_else(|| item("picture", "picture", true, 0, "", ""));
+            l.shown = false;
+            (l, "Hide page picture".into(), "See-through with the plugin, so the wave and effects show.".into(), "Page setting")
+        }
         Part::Scroll => {
             let rows = studio_settings::page_rows(page_no(page));
             let name = rows
@@ -2285,31 +2304,90 @@ fn part_label(app: &AppWindow, part: page_presets::Part) -> (String, String) {
                 .and_then(|r| r.options.row_data(r.value.max(0.0) as usize))
                 .map(|o| o.to_string())
                 .unwrap_or_default();
-            ("Scroll animation".into(), name)
+            let l = item("icons", "icons", true, 0, "", "");
+            (l, "Scroll animation".into(), format!("{name}: how the icons move as you swipe to the page."), "Page setting")
         }
-    }
+    };
+    let mut layer = layer;
+    (layer.divider, layer.last_part) = (false, false);
+    crate::StudioCheck { layer, label: label.into(), detail: detail.into(), kind: kind.into(), checked: true }
 }
 
 fn show_preset_parts(app: &AppWindow) {
     let parts = ST.with(|st| st.borrow().preset_parts.clone());
-    let rows: Vec<crate::StudioCheck> = parts
-        .iter()
-        .map(|&(part, checked)| {
-            let (label, detail) = part_label(app, part);
-            crate::StudioCheck { label: label.into(), detail: detail.into(), checked }
-        })
-        .collect();
-    app.global::<Studio>().set_preset_parts(ModelRc::new(VecModel::from(rows)));
+    let mut rows = Vec::new();
+    for &(part, checked) in &parts {
+        let mut r = part_row(app, part);
+        r.checked = checked;
+        rows.push(r);
+    }
+    let s = app.global::<Studio>();
+    s.set_preset_parts(ModelRc::new(VecModel::from(rows)));
+    // what's ticked, and the pictures that go with it
+    let picked: Vec<page_presets::Part> = parts.iter().filter(|p| p.1).map(|p| p.0).collect();
+    let summary = if picked.is_empty() {
+        String::new()
+    } else {
+        let page = page_no(ST.with(|st| st.borrow().page));
+        let preset = creator::plugin(|p| page_presets::capture(p, page, &picked, ""));
+        let files = page_presets::files(&preset);
+        let bytes: u64 = files.iter().filter_map(|f| creator::plugin_file(f)).map(|p| dir_or_file_size(&p)).sum();
+        let mut s = format!("Saves {} of {}: {}", picked.len(), parts.len(), preset_about(&preset).to_lowercase());
+        if !files.is_empty() {
+            s += &format!(", with {} ({})", if files.len() == 1 { "its picture".to_string() } else { format!("{} pictures", files.len()) }, plugin_memory::human(bytes));
+        }
+        s + "."
+    };
+    s.set_preset_summary(summary.into());
 }
 
-/// Opens the save window: everything the page has set, all ticked.
+fn dir_or_file_size(p: &std::path::Path) -> u64 {
+    if p.is_dir() {
+        std::fs::read_dir(p).map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+    } else {
+        std::fs::metadata(p).map_or(0, |m| m.len())
+    }
+}
+
+/// The preview as it shows now (a picture of the page for a preset), at most 480 wide.
+fn stage_picture(app: &AppWindow) -> Option<image::RgbaImage> {
+    let s = app.global::<Studio>();
+    let k = app.window().scale_factor();
+    let shot = app.window().take_snapshot().ok()?;
+    let (w, h) = (shot.width(), shot.height());
+    let x = ((s.get_stage_x() * k).round().max(0.0) as u32).min(w.saturating_sub(1));
+    let y = ((s.get_stage_y() * k).round().max(0.0) as u32).min(h.saturating_sub(1));
+    let cw = ((s.get_stage_w() * k).round() as u32).min(w - x);
+    let ch = ((s.get_stage_h() * k).round() as u32).min(h - y);
+    if cw < 16 || ch < 9 {
+        return None;
+    }
+    let full = image::RgbaImage::from_raw(w, h, shot.as_bytes().to_vec())?;
+    let crop = image::imageops::crop_imm(&full, x, y, cw, ch).to_image();
+    let tw = cw.min(480);
+    Some(image::imageops::resize(&crop, tw, (ch * tw / cw).max(1), image::imageops::FilterType::Triangle))
+}
+
+fn rgba_image(img: &image::RgbaImage) -> Image {
+    Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()))
+}
+
+/// Opens the save window: a picture of the page as it looks, and everything it has set, all ticked.
 fn open_save_page_preset(app: &AppWindow) {
     let page = ST.with(|s| s.borrow().page);
     let parts = creator::plugin(|p| page_presets::parts(p, page_no(page)));
-    ST.with(|st| st.borrow_mut().preset_parts = parts.into_iter().map(|p| (p, true)).collect());
-    show_preset_parts(app);
+    let shot = stage_picture(app);
     let s = app.global::<Studio>();
-    s.set_preset_name(format!("Page {} look", page + 1).into());
+    s.set_has_preset_preview(shot.is_some());
+    s.set_preset_preview(shot.as_ref().map(rgba_image).unwrap_or_default());
+    s.set_preset_from(format!("Page {} of {}, as it looks now.", page + 1, creator::theme_title(app)).into());
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.preset_parts = parts.into_iter().map(|p| (p, true)).collect();
+        st.preset_shot = shot;
+    });
+    show_preset_parts(app);
+    s.set_preset_name(format!("{} page {}", creator::theme_title(app), page + 1).into());
     s.set_preset_window(1);
 }
 
@@ -2319,6 +2397,11 @@ fn toggle_preset_part(app: &AppWindow, i: usize) {
             p.1 = !p.1;
         }
     });
+    show_preset_parts(app);
+}
+
+fn preset_tick_all(app: &AppWindow, on: bool) {
+    ST.with(|st| st.borrow_mut().preset_parts.iter_mut().for_each(|p| p.1 = on));
     show_preset_parts(app);
 }
 
@@ -2344,8 +2427,13 @@ fn save_page_preset(app: &AppWindow, name: &str) {
             }
         }
     }
+    if let Some(shot) = ST.with(|st| st.borrow().preset_shot.clone()) {
+        let _ = shot.save(into.join(PRESET_PICTURE));
+    }
+    let source = format!("From {}, page {}", creator::theme_title(app), page);
+    let saved = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut list = page_presets_list();
-    list.push(SavedPage { preset, folder });
+    list.push(SavedPage { preset, folder, source, saved });
     match save_page_presets_list(&list) {
         Ok(()) => {
             app.global::<Studio>().set_preset_window(0);
@@ -2356,15 +2444,22 @@ fn save_page_preset(app: &AppWindow, name: &str) {
 }
 
 fn show_page_presets(app: &AppWindow) {
-    let rows: Vec<StudioExample> = page_presets_list()
+    let dir = presets_dir();
+    let rows: Vec<crate::StudioPreset> = page_presets_list()
         .iter()
-        .enumerate()
-        .map(|(i, sp)| StudioExample {
-            key: format!("pp:{i}").into(),
-            name: sp.preset.name.clone().into(),
-            about: preset_about(&sp.preset).into(),
-            thumb: Default::default(),
-            mine: true,
+        .rev()
+        .map(|sp| {
+            let thumb = dir
+                .as_ref()
+                .and_then(|d| image::open(d.join("pages").join(&sp.folder).join(PRESET_PICTURE)).ok())
+                .map(|i| rgba_image(&i.to_rgba8()));
+            crate::StudioPreset {
+                name: sp.preset.name.clone().into(),
+                about: preset_about(&sp.preset).into(),
+                source: sp.source.clone().into(),
+                has_thumb: thumb.is_some(),
+                thumb: thumb.unwrap_or_default(),
+            }
         })
         .collect();
     let s = app.global::<Studio>();
@@ -2375,17 +2470,54 @@ fn show_page_presets(app: &AppWindow) {
     }
 }
 
+/// The list's index of the preset shown at `i` (the newest is shown first).
+fn preset_index(i: i32) -> Option<usize> {
+    let n = page_presets_list().len();
+    usize::try_from(i).ok().filter(|&i| i < n).map(|i| n - 1 - i)
+}
+
+fn show_preset_targets(app: &AppWindow) {
+    let t = ST.with(|st| st.borrow().preset_targets.clone());
+    let s = app.global::<Studio>();
+    s.set_preset_target_count(t.iter().filter(|b| **b).count() as i32);
+    s.set_preset_targets(ModelRc::new(VecModel::from(t)));
+}
+
 fn open_apply_page_preset(app: &AppWindow) {
     let s = app.global::<Studio>();
+    let page = ST.with(|st| st.borrow().page);
+    let n = creator::home_pages().len();
+    ST.with(|st| st.borrow_mut().preset_targets = (0..n).map(|i| i == page).collect());
     s.set_preset_pick(if page_presets_list().is_empty() { -1 } else { 0 });
-    s.set_preset_all(false);
     show_page_presets(app);
+    show_preset_targets(app);
     s.set_preset_window(2);
 }
 
-/// Puts preset `i` on the page shown, or on every page. Its pictures are copied into the theme
-/// (under another name when the theme has a different picture by that name).
-fn apply_page_preset(app: &AppWindow, i: usize, all: bool) {
+fn toggle_preset_target(app: &AppWindow, i: usize) {
+    ST.with(|st| {
+        if let Some(t) = st.borrow_mut().preset_targets.get_mut(i) {
+            *t = !*t;
+        }
+    });
+    show_preset_targets(app);
+}
+
+/// Every page ticked, or only the page shown.
+fn preset_targets_all(app: &AppWindow, all: bool) {
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let page = st.page;
+        for (i, t) in st.preset_targets.iter_mut().enumerate() {
+            *t = all || i == page;
+        }
+    });
+    show_preset_targets(app);
+}
+
+/// Puts preset `i` (of the saved list) on the pages ticked. Its pictures are copied into the
+/// theme (under another name when the theme has a different picture by that name).
+fn apply_page_preset(app: &AppWindow, i: usize) {
     let Some(sp) = page_presets_list().get(i).cloned() else { return };
     let Some(dir) = presets_dir().map(|d| d.join("pages").join(&sp.folder)) else { return };
     let mut preset = sp.preset;
@@ -2403,8 +2535,10 @@ fn apply_page_preset(app: &AppWindow, i: usize, all: bool) {
             add.push((name, src));
         }
     }
-    let page = ST.with(|s| s.borrow().page);
-    let pages: Vec<u32> = if all { (1..=creator::home_pages().len() as u32).collect() } else { vec![page_no(page)] };
+    let pages: Vec<u32> = ST.with(|st| st.borrow().preset_targets.iter().enumerate().filter(|(_, t)| **t).map(|(i, _)| page_no(i)).collect());
+    if pages.is_empty() {
+        return;
+    }
     let done = creator::edit_plugin(app, |p, files| {
         let r = page_presets::apply(p, &preset, &pages);
         if r.is_ok() {
@@ -2418,7 +2552,12 @@ fn apply_page_preset(app: &AppWindow, i: usize, all: bool) {
         Ok(()) => {
             app.global::<Studio>().set_preset_window(0);
             refresh_all(app);
-            let on = if all { "every page".to_string() } else { format!("page {}", page + 1) };
+            let n = creator::home_pages().len();
+            let on = match pages.len() {
+                1 => format!("page {}", pages[0]),
+                k if k == n => "every page".to_string(),
+                k => format!("{k} pages"),
+            };
             crate::show_toast(app, &format!("\"{}\" is on {on}.", preset.name), false);
         }
         Err(e) => crate::show_toast(app, &format!("Couldn't apply it: {e}"), true),
@@ -2441,6 +2580,7 @@ fn delete_page_preset(app: &AppWindow, i: usize) {
         show_page_presets(app);
     });
 }
+
 
 // ------------------------------------------------------------------ variations
 
@@ -3024,16 +3164,37 @@ pub fn wire(app: &AppWindow) {
         }
     });
     let a = app.as_weak();
-    s.on_apply_page_preset(move |i, all| {
+    s.on_apply_page_preset(move |i| {
         if let Some(app) = a.upgrade() {
-            let name = page_presets_list().get(i.max(0) as usize).map_or("a page preset".to_string(), |p| format!("Apply {}", p.preset.name));
-            recorded(&app, name, None, || apply_page_preset(&app, i.max(0) as usize, all));
+            let Some(i) = preset_index(i) else { return };
+            let name = page_presets_list().get(i).map_or("a page preset".to_string(), |p| format!("Apply {}", p.preset.name));
+            recorded(&app, name, None, || apply_page_preset(&app, i));
         }
     });
     let a = app.as_weak();
     s.on_delete_page_preset(move |i| {
         if let Some(app) = a.upgrade() {
-            delete_page_preset(&app, i.max(0) as usize);
+            if let Some(i) = preset_index(i) {
+                delete_page_preset(&app, i);
+            }
+        }
+    });
+    let a = app.as_weak();
+    s.on_preset_tick_all(move |on| {
+        if let Some(app) = a.upgrade() {
+            preset_tick_all(&app, on);
+        }
+    });
+    let a = app.as_weak();
+    s.on_toggle_preset_target(move |i| {
+        if let Some(app) = a.upgrade() {
+            toggle_preset_target(&app, i.max(0) as usize);
+        }
+    });
+    let a = app.as_weak();
+    s.on_preset_targets_all(move |all| {
+        if let Some(app) = a.upgrade() {
+            preset_targets_all(&app, all);
         }
     });
     let a = app.as_weak();

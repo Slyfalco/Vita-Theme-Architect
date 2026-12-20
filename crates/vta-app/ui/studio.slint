@@ -99,11 +99,24 @@ export struct StudioExample {
     mine: bool,
 }
 
-// One thing set on the page, ticked to go into a page preset.
+// One thing set on the page, ticked to go into a page preset (layer: its preview tile).
 export struct StudioCheck {
+    layer: StudioLayer,
     label: string,
     detail: string,
+    // what kind of thing it is ("Effect", "Wave", "Page setting")
+    kind: string,
     checked: bool,
+}
+
+// One of the user's page presets as the apply window shows it.
+export struct StudioPreset {
+    name: string,
+    // what's in it ("Wave render, hidden picture") and where it was saved from
+    about: string,
+    source: string,
+    thumb: image,
+    has-thumb: bool,
 }
 
 export global Studio {
@@ -112,15 +125,28 @@ export global Studio {
     in-out property <int> preset-window;
     in-out property <string> preset-name;
     in property <[StudioCheck]> preset-parts;
+    // the page as it looked when the save window opened, where it's from, and what's ticked
+    in property <image> preset-preview;
+    in property <bool> has-preset-preview;
+    in property <string> preset-from;
+    in property <string> preset-summary;
     callback toggle-preset-part(int);
+    callback preset-tick-all(bool);
     callback save-page-preset(string);
-    // the user's page presets (key "pp:<n>"; about = what's in it), the one picked, and whether
-    // it goes on every page
-    in property <[StudioExample]> page-presets;
+    // the user's page presets, the one picked, and the pages it goes on (one per home page)
+    in property <[StudioPreset]> page-presets;
     in-out property <int> preset-pick: -1;
-    in-out property <bool> preset-all;
-    callback apply-page-preset(int, bool);
+    in property <[bool]> preset-targets;
+    in property <int> preset-target-count;
+    callback toggle-preset-target(int);
+    callback preset-targets-all(bool);
+    callback apply-page-preset(int);
     callback delete-page-preset(int);
+    // where the preview is in the window (to picture the page for a preset)
+    in-out property <length> stage-x;
+    in-out property <length> stage-y;
+    in-out property <length> stage-w;
+    in-out property <length> stage-h;
     in property <bool> plugin-used;
     in property <[StudioPageItem]> pages;
     // (in-out: swiping the preview changes it too)
@@ -1142,39 +1168,67 @@ component AddPanel inherits VerticalLayout {
     }
 }
 
-// A thing on the page that can go into a preset: a tick box, its name and what it is.
+// A tick box.
+component Tick inherits Rectangle {
+    in property <bool> checked;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: root.checked ? Palette.primary : transparent;
+    border-width: root.checked ? 0 : 1.5px;
+    border-color: Palette.text-lo;
+    animate background { duration: 120ms; }
+    if root.checked: Text {
+        text: "✓";
+        color: Palette.on-primary;
+        font-weight: 700;
+        font-size: 13px;
+    }
+}
+
+// A thing on the page that can go into a preset: its tile, name, what it is and a tick box.
 component PresetPartRow inherits Rectangle {
     in property <StudioCheck> item;
     callback toggled();
-    height: row.preferred-height;
-    border-radius: 8px;
-    background: touch.has-hover ? Palette.surface3 : transparent;
+    height: max(58px, row.preferred-height);
+    border-radius: 10px;
+    background: root.item.checked ? Palette.primary.transparentize(88%) : touch.has-hover ? Palette.surface3 : Palette.inset;
+    border-width: 1px;
+    border-color: root.item.checked ? Palette.accent.transparentize(45%) : Palette.outline;
+    animate background, border-color { duration: 120ms; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
     row := HorizontalLayout {
-        padding: 8px;
+        padding: 10px;
+        padding-right: 14px;
         spacing: 12px;
-        Rectangle {
-            width: 22px;
-            height: 22px;
+        LayerTile {
             y: (parent.height - self.height) / 2;
-            border-radius: 5px;
-            background: root.item.checked ? Palette.primary : transparent;
-            border-width: root.item.checked ? 0 : 1.5px;
-            border-color: Palette.text-lo;
-            if root.item.checked: Text {
-                text: "✓";
-                color: Palette.on-primary;
-                font-weight: 700;
-            }
+            item: root.item.layer;
+            size: 34px;
         }
         VerticalLayout {
+            alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
-            Text {
-                text: root.item.label;
-                color: Palette.text-hi;
-                font-size: Type.body-md;
-                font-weight: 500;
-                wrap: word-wrap;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.item.label;
+                    color: Palette.text-hi;
+                    font-size: Type.body-md;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.item.kind;
+                    color: Palette.text-lo;
+                    font-size: Type.label-sm;
+                    vertical-alignment: center;
+                }
             }
             if root.item.detail != "": Text {
                 text: root.item.detail;
@@ -1183,36 +1237,76 @@ component PresetPartRow inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggled(); }
+        Tick {
+            y: (parent.height - self.height) / 2;
+            checked: root.item.checked;
+        }
     }
 }
 
-// One of the user's page presets: its name and what's in it; click to pick it.
-component PagePresetCard inherits Rectangle {
-    in property <StudioExample> item;
+// One of the user's page presets in the apply window's grid: its picture, name, what's in it.
+component PresetCard inherits Rectangle {
+    in property <StudioPreset> item;
     in property <bool> picked;
     callback pick();
     callback delete();
-    height: max(56px, col.preferred-height + 16px);
-    border-radius: 10px;
-    background: root.picked ? Palette.primary.transparentize(80%) : touch.has-hover ? Palette.surface3 : Palette.inset;
+    border-radius: 12px;
+    background: root.picked ? Palette.primary.transparentize(84%) : touch.has-hover ? Palette.surface3 : Palette.surface2;
     border-width: root.picked ? 2px : 1px;
-    border-color: root.picked ? Palette.accent : Palette.outline;
+    border-color: root.picked ? Palette.accent : touch.has-hover ? Palette.accent.transparentize(60%) : Palette.outline;
+    drop-shadow-blur: root.picked ? 18px : 0;
+    drop-shadow-color: Palette.primary.transparentize(65%);
+    animate background, border-color { duration: 120ms; }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.pick(); }
     }
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 8px;
+    VerticalLayout {
+        padding: 8px;
         spacing: 8px;
-        col := VerticalLayout {
-            alignment: center;
+        Rectangle {
+            height: (root.width - 16px) * 544 / 960;
+            border-radius: 8px;
+            clip: true;
+            background: #07080c;
+            if root.item.has-thumb: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.thumb;
+                image-fit: cover;
+            }
+            if !root.item.has-thumb: Icon {
+                source: Icons.wallpaper;
+                size: 30px;
+                tint: Palette.text-lo;
+            }
+            if root.picked: Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: Palette.primary;
+                Text {
+                    text: "✓";
+                    color: Palette.on-primary;
+                    font-weight: 700;
+                }
+            }
+            if touch.has-hover || root.picked: IconBtn {
+                x: parent.width - self.width - 6px;
+                y: 6px;
+                scale: 0.8;
+                icon: Icons.delete;
+                tooltip: "Delete this preset";
+                clicked => { root.delete(); }
+            }
+        }
+        VerticalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-bottom: 4px;
             spacing: 2px;
-            horizontal-stretch: 1;
             Text {
                 text: root.item.name;
                 color: Palette.text-hi;
@@ -1223,101 +1317,312 @@ component PagePresetCard inherits Rectangle {
             Text {
                 text: root.item.about;
                 color: Palette.text-mid;
-                font-size: Type.body-sm;
-                wrap: word-wrap;
+                font-size: Type.label-md;
+                overflow: elide;
             }
-        }
-        IconBtn {
-            y: (parent.height - self.height) / 2;
-            scale: 0.8;
-            icon: Icons.delete;
-            tooltip: "Delete this preset";
-            clicked => { root.delete(); }
+            Text {
+                text: root.item.source;
+                color: Palette.text-lo;
+                font-size: Type.label-sm;
+                overflow: elide;
+            }
         }
     }
 }
 
-// The page preset windows over the Studio: save this page's things as a preset (name it and
-// tick what goes in), or put one of the saved presets on this page or every page.
+// A home page to put a preset on: its picture, its number and a tick.
+component TargetPage inherits Rectangle {
+    in property <StudioPageItem> item;
+    in property <bool> checked;
+    in property <bool> current;
+    callback toggled();
+    border-radius: 8px;
+    clip: true;
+    background: #07080c;
+    if root.item.has-thumb: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.item.thumb;
+        image-fit: cover;
+        opacity: root.checked ? 1 : 0.45;
+        animate opacity { duration: 120ms; }
+    }
+    Rectangle {
+        border-radius: 8px;
+        border-width: root.checked ? 2px : 1px;
+        border-color: root.checked ? Palette.accent : Palette.outline;
+    }
+    Rectangle {
+        x: 6px;
+        y: parent.height - self.height - 6px;
+        width: num.preferred-width + 12px;
+        height: 20px;
+        border-radius: 5px;
+        background: #000000b8;
+        num := Text {
+            text: root.current ? "Page " + root.item.page + " (this one)" : "Page " + root.item.page;
+            color: #ffffff;
+            font-size: Type.label-sm;
+            font-weight: 600;
+        }
+    }
+    Tick {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        checked: root.checked;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// A small link-like button ("All", "None").
+component LinkBtn inherits Text {
+    callback clicked();
+    color: touch.has-hover ? Palette.text-hi : Palette.accent;
+    font-size: Type.label-md;
+    font-weight: 600;
+    vertical-alignment: center;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The page preset windows over the Studio: save this page's things as a preset (a picture of
+// the page, its name, and a checklist of what goes in), or put a saved preset on the pages
+// picked (a grid of presets, and the theme's pages).
 component PresetWindow inherits Rectangle {
-    background: #000000a8;
+    background: #000000b0;
     // (nothing behind it reacts while it's open)
     TouchArea { }
+    property <length> box-w: min(Studio.preset-window == 1 ? 900px : 1040px, root.width - 48px);
     Rectangle {
-        width: min(560px, root.width - 48px);
+        width: root.box-w;
         height: min(col.preferred-height, root.height - 48px);
         border-radius: Palette.radius-card;
         background: Palette.surface1;
         border-width: 1px;
         border-color: #ffffff14;
-        drop-shadow-blur: 40px;
-        drop-shadow-color: #000000a0;
-        drop-shadow-offset-y: 20px;
+        drop-shadow-blur: 48px;
+        drop-shadow-color: #000000b0;
+        drop-shadow-offset-y: 24px;
+        clip: true;
         col := VerticalLayout {
-            padding: 24px;
-            spacing: 14px;
-            HorizontalLayout {
-                spacing: 10px;
-                Text {
-                    text: Studio.preset-window == 1 ? "Save page " + (Studio.page + 1) + " as a preset" : "Apply a page preset";
-                    color: Palette.text-hi;
-                    font-size: Type.headline-md;
-                    font-weight: 600;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-                IconBtn {
-                    icon: Icons.close;
-                    tooltip: "Close";
-                    clicked => { Studio.preset-window = 0; }
+            // header
+            Rectangle {
+                height: head.preferred-height;
+                background: @linear-gradient(90deg, Palette.primary.transparentize(78%) 0%, transparent 70%);
+                head := HorizontalLayout {
+                    padding: 22px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+                    Rectangle {
+                        width: 42px;
+                        height: 42px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 12px;
+                        background: Palette.primary.transparentize(70%);
+                        Icon {
+                            source: Studio.preset-window == 1 ? Icons.add : Icons.auto-awesome;
+                            size: 22px;
+                            tint: Palette.accent;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: Studio.preset-window == 1 ? "Save page " + (Studio.page + 1) + " as a preset" : "Apply a page preset";
+                            color: Palette.text-hi;
+                            font-size: Type.headline-md;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: Studio.preset-window == 1 ? "Keep this page's look to use again on other pages, or in your other themes."
+                                : "Pick a preset, then the pages it goes on.";
+                            color: Palette.text-mid;
+                            font-size: Type.body-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                    IconBtn {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.close;
+                        tooltip: "Close";
+                        clicked => { Studio.preset-window = 0; }
+                    }
                 }
             }
-            if Studio.preset-window == 1: VerticalLayout {
-                spacing: 12px;
-                Text {
-                    text: "A preset keeps what you set on this page, to put on other pages or in other themes.";
-                    color: Palette.text-mid;
-                    font-size: Type.body-md;
-                    wrap: word-wrap;
+            Rectangle { height: 1px; background: Palette.outline; }
+
+            // ---- save: the page's picture on the left, the name and the checklist on the right
+            if Studio.preset-window == 1: HorizontalLayout {
+                padding: 22px;
+                spacing: 22px;
+                VerticalLayout {
+                    width: root.box-w * 0.44;
+                    spacing: 10px;
+                    alignment: start;
+                    Rectangle {
+                        height: self.width * 544 / 960;
+                        border-radius: 10px;
+                        clip: true;
+                        background: #07080c;
+                        border-width: 1px;
+                        border-color: Palette.outline;
+                        if Studio.has-preset-preview: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: Studio.preset-preview;
+                            image-fit: cover;
+                        }
+                        if !Studio.has-preset-preview: Icon {
+                            source: Icons.wallpaper;
+                            size: 36px;
+                            tint: Palette.text-lo;
+                        }
+                    }
+                    Text {
+                        text: Studio.preset-from;
+                        color: Palette.text-lo;
+                        font-size: Type.label-md;
+                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        height: sum.preferred-height + 20px;
+                        border-radius: 10px;
+                        background: Palette.inset;
+                        sum := HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            spacing: 10px;
+                            Icon {
+                                source: Icons.check-circle;
+                                size: 18px;
+                                tint: Studio.preset-summary == "" ? Palette.text-lo : Palette.success-text;
+                            }
+                            Text {
+                                text: Studio.preset-summary == "" ? "Nothing ticked yet." : Studio.preset-summary;
+                                color: Palette.text-hi;
+                                font-size: Type.body-sm;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "The picture is only for your list: the preset holds the plugin's things, not this page's picture or icons.";
+                        color: Palette.text-lo;
+                        font-size: Type.label-sm;
+                        wrap: word-wrap;
+                    }
                 }
-                Caption { text: "NAME"; }
-                Field {
-                    text <=> Studio.preset-name;
-                    placeholder: "My page preset";
-                }
-                Caption { text: "WHAT GOES IN IT"; }
-                if Studio.preset-parts.length == 0: Text {
-                    text: "This page has nothing from the plugin set yet: add an effect or a wave, hide its picture or pick a scroll first.";
-                    color: Palette.text-lo;
-                    font-size: Type.body-sm;
-                    wrap: word-wrap;
-                }
-                ScrollView {
-                    height: min(Studio.preset-parts.length * 62px, 320px);
-                    VerticalLayout {
-                        spacing: 2px;
-                        alignment: start;
-                        for c[i] in Studio.preset-parts: PresetPartRow {
-                            item: c;
-                            toggled => { Studio.toggle-preset-part(i); }
+                VerticalLayout {
+                    spacing: 10px;
+                    horizontal-stretch: 1;
+                    Caption { text: "NAME"; }
+                    Field {
+                        text <=> Studio.preset-name;
+                        placeholder: "My page preset";
+                        icon: Icons.edit;
+                        has-icon: true;
+                    }
+                    Rectangle { height: 4px; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Caption {
+                            text: "WHAT GOES IN IT";
+                            horizontal-stretch: 1;
+                        }
+                        if Studio.preset-parts.length > 1: LinkBtn {
+                            text: "All";
+                            clicked => { Studio.preset-tick-all(true); }
+                        }
+                        if Studio.preset-parts.length > 1: LinkBtn {
+                            text: "None";
+                            clicked => { Studio.preset-tick-all(false); }
+                        }
+                    }
+                    if Studio.preset-parts.length == 0: Rectangle {
+                        height: empty.preferred-height + 28px;
+                        border-radius: 10px;
+                        background: Palette.inset;
+                        empty := Text {
+                            width: parent.width - 28px;
+                            text: "This page has nothing from the plugin yet. Add an effect or a wave, hide its picture or pick a scroll animation, then save it.";
+                            color: Palette.text-mid;
+                            font-size: Type.body-sm;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if Studio.preset-parts.length > 0: ScrollView {
+                        min-height: min(Studio.preset-parts.length * 66px, 140px);
+                        preferred-height: min(Studio.preset-parts.length * 66px, 330px);
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding-right: 8px;
+                            spacing: 6px;
+                            alignment: start;
+                            for c[i] in Studio.preset-parts: PresetPartRow {
+                                item: c;
+                                toggled => { Studio.toggle-preset-part(i); }
+                            }
                         }
                     }
                 }
             }
-            if Studio.preset-window == 2: VerticalLayout {
+
+            // ---- apply: the presets in a grid on the left, the pages to put it on at the right
+            if Studio.preset-window == 2 && Studio.page-presets.length == 0: VerticalLayout {
+                padding: 40px;
                 spacing: 12px;
-                if Studio.page-presets.length == 0: Text {
-                    text: "You have no page presets yet. Save one from a page's settings: Save this page as a preset.";
+                alignment: center;
+                Icon {
+                    source: Icons.auto-awesome;
+                    size: 44px;
+                    tint: Palette.text-lo;
+                }
+                Text {
+                    text: "No page presets yet";
+                    color: Palette.text-hi;
+                    font-size: Type.headline-md;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Set up a page the way you like it, then use Save this page as a preset in its settings. Your presets show here, in every theme.";
                     color: Palette.text-mid;
                     font-size: Type.body-md;
                     wrap: word-wrap;
+                    horizontal-alignment: center;
                 }
-                if Studio.page-presets.length > 0: ScrollView {
-                    height: min(Studio.page-presets.length * 72px, 320px);
-                    VerticalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        for p[i] in Studio.page-presets: PagePresetCard {
+            }
+            if Studio.preset-window == 2 && Studio.page-presets.length > 0: HorizontalLayout {
+                padding: 22px;
+                spacing: 22px;
+                VerticalLayout {
+                    spacing: 10px;
+                    horizontal-stretch: 1;
+                    Caption { text: "YOUR PAGE PRESETS"; }
+                    grid := ScrollView {
+                        property <int> cols: self.visible-width > 560px ? 3 : 2;
+                        property <length> gap: 12px;
+                        property <length> card-w: (self.visible-width - 10px - (self.cols - 1) * self.gap) / self.cols;
+                        property <length> card-h: (self.card-w - 16px) * 544 / 960 + 86px;
+                        min-height: min(self.card-h + 4px, 220px);
+                        preferred-height: min(ceil(Studio.page-presets.length / self.cols) * (self.card-h + self.gap), 440px);
+                        vertical-stretch: 1;
+                        content-height: ceil(Studio.page-presets.length / self.cols) * (self.card-h + self.gap);
+                        for p[i] in Studio.page-presets: PresetCard {
+                            x: mod(i, grid.cols) * (grid.card-w + grid.gap);
+                            y: floor(i / grid.cols) * (grid.card-h + grid.gap);
+                            width: grid.card-w;
+                            height: grid.card-h;
                             item: p;
                             picked: Studio.preset-pick == i;
                             pick => { Studio.preset-pick = i; }
@@ -1325,45 +1630,67 @@ component PresetWindow inherits Rectangle {
                         }
                     }
                 }
-                if Studio.page-presets.length > 0: HorizontalLayout {
+                Rectangle { width: 1px; background: Palette.outline; }
+                VerticalLayout {
+                    width: 300px;
                     spacing: 10px;
-                    Text {
-                        text: "Put it on";
-                        color: Palette.text-hi;
-                        font-size: Type.body-md;
-                        vertical-alignment: center;
-                    }
-                    Rectangle {
-                        height: 34px;
-                        border-radius: 8px;
-                        background: Palette.inset;
-                        HorizontalLayout {
-                            padding: 3px;
-                            spacing: 3px;
-                            Segment {
-                                text: "Page " + (Studio.page + 1);
-                                selected: !Studio.preset-all;
-                                clicked => { Studio.preset-all = false; }
-                            }
-                            Segment {
-                                text: "Every page";
-                                selected: Studio.preset-all;
-                                clicked => { Studio.preset-all = true; }
-                            }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Caption {
+                            text: "PUT IT ON";
+                            horizontal-stretch: 1;
+                        }
+                        LinkBtn {
+                            text: "Every page";
+                            clicked => { Studio.preset-targets-all(true); }
+                        }
+                        LinkBtn {
+                            text: "Just this one";
+                            clicked => { Studio.preset-targets-all(false); }
                         }
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                if Studio.page-presets.length > 0: Text {
-                    text: "What the preset has replaces the same kind of thing on the page: its effects replace the page's effects, its wave replaces the page's wave. Undo takes it back.";
-                    color: Palette.text-lo;
-                    font-size: Type.body-sm;
-                    wrap: word-wrap;
+                    targets := ScrollView {
+                        property <length> tw: (self.visible-width - 18px) / 2;
+                        property <length> th: self.tw * 544 / 960;
+                        min-height: min(2 * (self.th + 8px), 200px);
+                        preferred-height: min(ceil(Studio.pages.length / 2) * (self.th + 8px), 360px);
+                        vertical-stretch: 1;
+                        content-height: ceil(Studio.pages.length / 2) * (self.th + 8px);
+                        for pg[i] in Studio.pages: TargetPage {
+                            x: mod(i, 2) * (targets.tw + 8px);
+                            y: floor(i / 2) * (targets.th + 8px);
+                            width: targets.tw;
+                            height: targets.th;
+                            item: pg;
+                            current: i == Studio.page;
+                            checked: Studio.preset-targets[i];
+                            toggled => { Studio.toggle-preset-target(i); }
+                        }
+                    }
+                    Text {
+                        text: "What the preset holds replaces the same kind of thing on each page: its effects replace the page's effects, its wave the page's wave. Undo takes it back.";
+                        color: Palette.text-lo;
+                        font-size: Type.label-sm;
+                        wrap: word-wrap;
+                    }
                 }
             }
+
+            // footer
+            Rectangle { height: 1px; background: Palette.outline; }
             HorizontalLayout {
+                padding: 16px;
+                padding-left: 22px;
+                padding-right: 22px;
                 spacing: 10px;
-                alignment: end;
+                Text {
+                    text: Studio.preset-window == 1 ? "Saved presets are kept in the app, for every theme."
+                        : Studio.preset-target-count == 0 ? "Tick the pages it goes on." : "";
+                    color: Palette.text-lo;
+                    font-size: Type.label-md;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
                 Btn {
                     text: "Cancel";
                     kind: ButtonKind.secondary;
@@ -1371,15 +1698,17 @@ component PresetWindow inherits Rectangle {
                 }
                 if Studio.preset-window == 1: Btn {
                     text: "Save preset";
+                    icon: Icons.add;
+                    has-icon: true;
                     kind: ButtonKind.primary;
-                    enabled: Studio.preset-parts.length > 0;
+                    enabled: Studio.preset-summary != "";
                     clicked => { Studio.save-page-preset(Studio.preset-name); }
                 }
-                if Studio.preset-window == 2: Btn {
-                    text: "Apply";
+                if Studio.preset-window == 2 && Studio.page-presets.length > 0: Btn {
+                    text: Studio.preset-target-count == 1 ? "Apply to 1 page" : "Apply to " + Studio.preset-target-count + " pages";
                     kind: ButtonKind.primary;
-                    enabled: Studio.preset-pick >= 0 && Studio.preset-pick < Studio.page-presets.length;
-                    clicked => { Studio.apply-page-preset(Studio.preset-pick, Studio.preset-all); }
+                    enabled: Studio.preset-pick >= 0 && Studio.preset-pick < Studio.page-presets.length && Studio.preset-target-count > 0;
+                    clicked => { Studio.apply-page-preset(Studio.preset-pick); }
                 }
             }
         }
@@ -1568,6 +1897,19 @@ export component StudioPage inherits Rectangle {
                         property <float> k: self.cw / 960px;
                         property <length> top: max(0px, (self.height - self.cw * 544 / 960 - self.below) / 2);
                         canvas := Rectangle {
+                            // (where it is in the window, to picture the page for a preset)
+                            changed absolute-position => {
+                                Studio.stage-x = self.absolute-position.x;
+                                Studio.stage-y = self.absolute-position.y;
+                            }
+                            changed width => { Studio.stage-w = self.width; Studio.stage-x = self.absolute-position.x; Studio.stage-y = self.absolute-position.y; }
+                            changed height => { Studio.stage-h = self.height; }
+                            init => {
+                                Studio.stage-x = self.absolute-position.x;
+                                Studio.stage-y = self.absolute-position.y;
+                                Studio.stage-w = self.width;
+                                Studio.stage-h = self.height;
+                            }
                             x: (parent.width - parent.cw) / 2;
                             y: parent.top;
                             width: parent.cw;
