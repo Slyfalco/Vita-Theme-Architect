@@ -124,6 +124,25 @@ const fn choice(key: &'static str, label: &'static str, group: &'static str, opt
     Def { key, label, group, kind: 2, range: (0.0, 1.0, 1.0), unit: "", options, hint: "" }
 }
 
+/// The big sliders that change many values at once (kind 7: the ends' words in `options`).
+const QUICK: &str = "QUICK CHANGES";
+
+const fn quick(key: &'static str, label: &'static str, ends: &'static [&'static str], max: f32) -> Def {
+    Def { key, label, group: QUICK, kind: 7, range: (0.0, max, 0.01), unit: "", options: ends, hint: "" }
+}
+
+const EMITTER_QUICK: &[Def] = &[
+    quick("m.amount", "Amount", &["Fewer", "More"], 3.0),
+    quick("m.size", "Size", &["Smaller", "Bigger"], 3.0),
+    quick("m.speed", "Speed", &["Slower", "Faster"], 3.0),
+];
+
+const WAVE_QUICK: &[Def] = &[
+    quick("m.lively", "Movement", &["Calm", "Lively"], 3.0),
+    quick("m.bright", "Brightness", &["Dimmer", "Brighter"], 3.0),
+    swatch("m.color", "One colour", QUICK).tip("Gives every layer this colour, with lighter edges."),
+];
+
 const MAIN: &str = "PARTICLES";
 const MOTION: &str = "MOVEMENT";
 const WHERE: &str = "WHERE IT SHOWS";
@@ -448,6 +467,108 @@ fn layer_rows(w: &WaveView, layer: usize) -> Vec<StudioField> {
             Some(r)
         })
         .collect()
+}
+
+/// `now` over `was` (1 when there was nothing to compare with).
+fn ratio(now: f32, was: f32) -> f32 {
+    if was.abs() < 1e-4 { 1.0 } else { now / was }
+}
+
+/// Particles' quick sliders: how far each has been taken from how they were (`b`).
+fn emitter_quick(e: &Emitter, b: &Emitter) -> Vec<StudioField> {
+    EMITTER_QUICK
+        .iter()
+        .map(|d| {
+            let v = match d.key {
+                "m.amount" if b.rate > 0.0 => ratio(e.rate, b.rate),
+                "m.amount" => ratio(e.max as f32, b.max as f32),
+                "m.size" => ratio(e.size[0] + e.size[1], b.size[0] + b.size[1]),
+                _ => ratio(e.speed[0] + e.speed[1], b.speed[0] + b.speed[1]),
+            };
+            row(d, v, Color::default(), false, Vec::new())
+        })
+        .collect()
+}
+
+/// A wave render's quick sliders, against how it was (`b`).
+fn wave_quick(w: &WaveView, b: &WaveView) -> Vec<StudioField> {
+    let n = (w.fx.layers.max(0) as usize).min(b.fx.layers.max(0) as usize);
+    let sum = |v: &WaveView, f: &dyn Fn(&waverender::Layer) -> f32| v.fx.layer.iter().take(n).map(f).sum::<f32>();
+    let front = w.fx.layer[(w.fx.layers.max(1) as usize - 1).min(w.fx.layer.len() - 1)].color;
+    WAVE_QUICK
+        .iter()
+        .map(|d| match d.key {
+            "m.lively" => {
+                let (now, was) = (sum(w, &|l| l.speed.abs()), sum(b, &|l| l.speed.abs()));
+                let v = if was > 1e-4 { now / was } else { ratio(sum(w, &|l| l.height), sum(b, &|l| l.height)) };
+                row(d, v, Color::default(), false, Vec::new())
+            }
+            "m.bright" => row(d, ratio(sum(w, &|l| l.alpha + l.glow), sum(b, &|l| l.alpha + l.glow)), Color::default(), false, Vec::new()),
+            _ => row(d, 0.0, swatch_of(front), false, Vec::new()),
+        })
+        .collect()
+}
+
+/// The quick rows as they were: every slider at 1, the colour as it was.
+fn quick_base(rows: &[StudioField]) -> Vec<StudioField> {
+    rows.iter()
+        .cloned()
+        .map(|mut r| {
+            if r.kind == 7 {
+                r.value = 1.0;
+            }
+            r
+        })
+        .collect()
+}
+
+/// A quick slider moved to `v` (or a channel of the shared colour): the values it covers become
+/// how they were times `v`.
+fn set_quick(app: &AppWindow, key: &str, v: f32) {
+    let Some(id) = selected_effect_id(app) else { return };
+    let Some(was) = baseline(id) else { return };
+    if let Some(mut e) = selected_emitter(app) {
+        let Some(b) = Emitter::read(&was) else { return };
+        match key {
+            "m.amount" => {
+                e.max = (b.max as f32 * v).round().clamp(1.0, effects::MAX_SPRITES as f32) as u32;
+                e.rate = (b.rate * v).clamp(0.0, 200.0);
+            }
+            "m.size" => e.size = b.size.map(|s| (s * v).clamp(1.0, 256.0)),
+            "m.speed" => e.speed = b.speed.map(|s| s * v),
+            _ => return,
+        }
+        edit_emitter(app, &e);
+        return;
+    }
+    let (Some((_, w)), Some(b)) = (selected_wave(app), wave_view(&was)) else { return };
+    use waverender::Edit;
+    let num = |x: f32| effects::fmt_num(x);
+    let n = w.fx.layers.max(0) as usize;
+    let (name, i) = split_key(key);
+    edit_wave(app, id, |wr| {
+        for k in 0..n {
+            let lb = b.fx.layer.get(k).copied().filter(|_| k < b.fx.layers.max(0) as usize);
+            match (name, lb) {
+                ("m.lively", Some(lb)) => {
+                    waverender::edit(wr, Edit::Layer(k, "speed", num(lb.speed * v)));
+                    waverender::edit(wr, Edit::Layer(k, "height", num((lb.height * (0.5 + 0.5 * v)).clamp(0.0, 0.5))));
+                }
+                ("m.bright", Some(lb)) => {
+                    waverender::edit(wr, Edit::Layer(k, "alpha", num((lb.alpha * v).clamp(0.0, 1.0))));
+                    waverender::edit(wr, Edit::Layer(k, "glow", num((lb.glow * v).clamp(0.0, 1.0))));
+                }
+                // (one colour for every layer, from the front one's; edges a lighter shade of it)
+                ("m.color", _) => {
+                    let mut c = w.fx.layer[n - 1].color;
+                    c[i.min(2)] = v.clamp(0.0, 1.0);
+                    waverender::edit(wr, Edit::Layer(k, "color", waverender::color_text(c)));
+                    waverender::edit(wr, Edit::Layer(k, "edge", waverender::color_text(c.map(|x| x + (1.0 - x) * 0.6))));
+                }
+                _ => {}
+            }
+        }
+    });
 }
 
 /// Effect `id` as it was when it was added or first shown since the Studio opened.
@@ -913,6 +1034,7 @@ fn show_rows(app: &AppWindow, key: String, mut rows: Vec<StudioField>, base: Opt
         r.changed = match r.kind {
             3 => b.swatch != r.swatch,
             0 | 1 | 2 => (b.value - r.value).abs() > 1e-4,
+            7 => (b.value - r.value).abs() > 0.005,
             _ => false,
         };
     }
@@ -928,7 +1050,8 @@ fn show_rows(app: &AppWindow, key: String, mut rows: Vec<StudioField>, base: Opt
     let flipped = ST.with(|st| st.borrow().flipped.clone());
     let mut shown = Vec::new();
     for (gi, g) in groups.iter().enumerate() {
-        let open = !fold || ((gi == 0) != flipped.contains(&(ctx.clone(), g.to_string())));
+        let default_open = gi == 0 || (gi == 1 && groups[0] == QUICK);
+        let open = !fold || (default_open != flipped.contains(&(ctx.clone(), g.to_string())));
         let rs: Vec<StudioField> = rows.iter().filter(|r| &r.group == g).cloned().collect();
         if open {
             shown.extend(rs.into_iter().map(|mut r| {
@@ -1096,8 +1219,12 @@ fn refresh_inspector(app: &AppWindow) {
     s.set_fields(ModelRc::from(ST.with(|st| st.borrow().fields.clone())));
     s.set_show_area(false);
     if let Some(e) = selected_emitter(app) {
-        let base = baseline(e.id).as_ref().and_then(Emitter::read).map(|b| emitter_rows(&b));
-        show_rows(app, format!("emitter:{}", e.id), emitter_rows(&e), base);
+        let was = baseline(e.id).as_ref().and_then(Emitter::read);
+        let mut rows = was.as_ref().map(|b| emitter_quick(&e, b)).unwrap_or_default();
+        let mut base = quick_base(&rows);
+        rows.extend(emitter_rows(&e));
+        base.extend(was.as_ref().map(emitter_rows).unwrap_or_default());
+        show_rows(app, format!("emitter:{}", e.id), rows, Some(base));
         s.set_inspector_title("Particles".into());
         s.set_inspector_note(format!("Picture: {}.{}", e.image, memory_note(e.id)).into());
         s.set_show_area(true);
@@ -1118,8 +1245,15 @@ fn refresh_inspector(app: &AppWindow) {
         }
         let Some(layer) = selected_sub(app).filter(|&l| l < w.fx.layers.max(1) as usize) else {
             // the wave render itself: its sky, its layers, where it's drawn
-            let base = was.as_ref().map(wave_rows);
-            show_rows(app, format!("wave:{id}:{}:{}", w.sky.is_some(), w.fx.layers), wave_rows(&w), base);
+            let mut rows = was.as_ref().map(|b| wave_quick(&w, b)).unwrap_or_default();
+            let mut base = quick_base(&rows);
+            // (the shared colour as it was: the front layer's then)
+            if let (Some(b), Some(c)) = (&was, base.iter_mut().find(|r| r.key == "m.color")) {
+                c.swatch = swatch_of(b.fx.layer[(b.fx.layers.max(1) as usize - 1).min(b.fx.layer.len() - 1)].color);
+            }
+            rows.extend(wave_rows(&w));
+            base.extend(was.as_ref().map(wave_rows).unwrap_or_default());
+            show_rows(app, format!("wave:{id}:{}:{}", w.sky.is_some(), w.fx.layers), rows, Some(base));
             s.set_inspector_title("Wave render".into());
             let mut note = "Drawn by the plugin in place of the stock wave. Click one of its layers on the left to change how it looks.".to_string();
             note += &memory_note(id);
@@ -1356,6 +1490,11 @@ fn set_field(app: &AppWindow, key: &str, v: f32) {
     let page = ST.with(|st| st.borrow().page);
     if studio_settings::set(app, page_no(page), key, v) {
         refresh_all(app);
+        return;
+    }
+    if key.starts_with("m.") {
+        set_quick(app, key, v);
+        refresh_layers(app);
         return;
     }
     if let Some(mut e) = selected_emitter(app) {

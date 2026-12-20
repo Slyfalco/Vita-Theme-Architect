@@ -276,6 +276,66 @@ component NumberRow inherits VerticalLayout {
     }
 }
 
+// A big slider that changes many values at once: its name, how far it's taken ("As it was" at
+// 1), and what its two ends do.
+component QuickRow inherits VerticalLayout {
+    in property <StudioField> f;
+    property <float> value: root.f.value;
+    changed value => { slider.value = root.value; }
+    padding-top: 4px;
+    padding-bottom: 2px;
+    spacing: 0px;
+    HorizontalLayout {
+        spacing: 4px;
+        Text {
+            text: root.f.label;
+            color: Palette.text-hi;
+            font-size: Type.body-md;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if root.f.changed: VerticalLayout {
+            alignment: center;
+            IconBtn {
+                scale: 0.6;
+                icon: Icons.undo;
+                icon-size: 24px;
+                tint: Palette.accent;
+                tooltip: "Back to how it was";
+                clicked => { Studio.reset-field(root.f.key); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: abs(root.f.value - 1) < 0.03 ? "As it was" : "×" + round(root.f.value * 10) / 10;
+            color: abs(root.f.value - 1) < 0.03 ? Palette.text-lo : Palette.accent;
+            font-size: Type.label-md;
+            vertical-alignment: center;
+        }
+    }
+    slider := Slider {
+        height: 32px;
+        minimum: root.f.minimum;
+        maximum: root.f.maximum;
+        step: root.f.step;
+        value: root.f.value;
+        changed(v) => { Studio.set-field(root.f.key, v); }
+    }
+    HorizontalLayout {
+        Text {
+            text: root.f.options[0];
+            color: Palette.text-lo;
+            font-size: Type.label-sm;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.f.options[1];
+            color: Palette.text-lo;
+            font-size: Type.label-sm;
+        }
+    }
+}
+
 // The Studio preview's controls; `scale` shrinks them to fit a narrow window.
 component StudioControls inherits HorizontalLayout {
     in property <float> scale: 1.0;
@@ -365,6 +425,7 @@ component FieldRow inherits VerticalLayout {
             padding-top: root.f.first ? 8px : 3px;
             padding-bottom: root.f.last ? 8px : 3px;
             if root.f.kind == 0: NumberRow { f: root.f; }
+            if root.f.kind == 7: QuickRow { f: root.f; }
             // a folded group: what's in it, in a line; click to show it
             if root.f.kind == 6: Rectangle {
                 height: summary.preferred-height + 8px;
