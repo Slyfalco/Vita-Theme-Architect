@@ -1167,104 +1167,222 @@ component AddKindCard inherits Rectangle {
     }
 }
 
-// The Add picker: what to add, then Blank or an example to start from. Pointing at one shows
-// it on the page in the preview; clicking adds it.
-component AddPanel inherits VerticalLayout {
-    padding: 16px;
-    spacing: 12px;
-    HorizontalLayout {
-        spacing: 6px;
-        if Studio.add-kind != "": IconBtn {
-            icon: Icons.arrow-back;
-            tooltip: "Back";
-            clicked => { Studio.add-kind = ""; Studio.hover-option(""); }
-        }
-        Text {
-            text: Studio.add-kind == "" ? "Add to page " + (Studio.page + 1)
-                : Studio.add-kind == "particles" ? "Particles"
-                : Studio.add-kind == "render" ? "Wave render" : "Custom wave";
-            color: Palette.text-hi;
-            font-size: Type.headline-md;
-            font-weight: 600;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            overflow: elide;
-        }
-        IconBtn {
-            icon: Icons.close;
-            tooltip: "Close (nothing is added)";
-            clicked => { Studio.adding = false; Studio.hover-option(""); }
-        }
+// The Add picker, in its own window: what to add, then Blank or an example to start from.
+// A live copy of the page sits beside the choices: pointing at one shows it there, as it
+// would look; clicking adds it.
+component AddWindow inherits Rectangle {
+    background: #000000b0;
+    // (a click outside closes it; nothing is added)
+    TouchArea {
+        clicked => { Studio.adding = false; Studio.hover-option(""); }
     }
-    if Studio.add-kind == "": VerticalLayout {
-        spacing: 10px;
-        alignment: start;
-        vertical-stretch: 1;
-        for k in Studio.add-kinds: AddKindCard {
-            item: k;
-            picked(key) => { Studio.pick-kind(key); }
-        }
-        Text {
-            text: "A page shows either a custom wave or a wave render, not both.";
-            color: Palette.text-lo;
-            font-size: Type.label-md;
-            wrap: word-wrap;
-        }
-    }
-    if Studio.add-kind != "": Text {
-        text: "Point at one to see it on the page; click to add it.";
-        color: Palette.text-mid;
-        font-size: Type.body-sm;
-        wrap: word-wrap;
-    }
-    // (new particles and wave renders can take the page picture's own colours)
-    if Studio.add-kind != "" && Studio.add-kind != "custom" && Studio.page-colors.length > 0: Rectangle {
-        height: colours.preferred-height;
-        border-radius: 10px;
+    property <length> box-w: min(1120px, root.width - 48px);
+    Rectangle {
+        width: root.box-w;
+        height: min(Studio.add-kind == "" ? col.preferred-height : 720px, root.height - 48px);
+        border-radius: Palette.radius-card;
+        background: Palette.surface1;
         border-width: 1px;
-        border-color: Palette.outline;
-        background: Palette.surface2.transparentize(40%);
-        colours := VerticalLayout {
-            padding: 10px;
-            spacing: 8px;
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: "Use this page's colours";
-                    color: Palette.text-mid;
-                    font-size: Type.body-sm;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                Toggle {
-                    checked: Studio.use-page-colors;
-                    toggled(on) => { Studio.set-use-page-colors(on); }
+        border-color: #ffffff14;
+        drop-shadow-blur: 48px;
+        drop-shadow-color: #000000b0;
+        drop-shadow-offset-y: 24px;
+        clip: true;
+        // (clicks inside don't close it)
+        TouchArea { }
+        col := VerticalLayout {
+            // header
+            Rectangle {
+                height: head.preferred-height;
+                background: @linear-gradient(90deg, Palette.primary.transparentize(78%) 0%, transparent 70%);
+                head := HorizontalLayout {
+                    padding: 22px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+                    if Studio.add-kind != "": IconBtn {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.arrow-back;
+                        tooltip: "Back";
+                        clicked => { Studio.add-kind = ""; Studio.hover-option(""); }
+                    }
+                    Rectangle {
+                        width: 42px;
+                        height: 42px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 12px;
+                        background: Palette.primary.transparentize(70%);
+                        Icon {
+                            source: Studio.add-kind == "particles" ? Icons.auto-awesome : Studio.add-kind == "render" ? Icons.wave-render
+                                : Studio.add-kind == "custom" ? Icons.waves : Icons.add;
+                            size: 22px;
+                            tint: Palette.accent;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: Studio.add-kind == "" ? "Add to page " + (Studio.page + 1)
+                                : Studio.add-kind == "particles" ? "Particles: start from"
+                                : Studio.add-kind == "render" ? "Wave render: start from" : "Custom wave: start from";
+                            color: Palette.text-hi;
+                            font-size: Type.headline-md;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: Studio.add-kind == "" ? "Pick what to put on the page."
+                                : "Point at one to see it on the page beside; click to add it.";
+                            color: Palette.text-mid;
+                            font-size: Type.body-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                    IconBtn {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.close;
+                        tooltip: "Close (nothing is added)";
+                        clicked => { Studio.adding = false; Studio.hover-option(""); }
+                    }
                 }
             }
+            Rectangle { height: 1px; background: Palette.outline; }
             HorizontalLayout {
-                spacing: 6px;
-                for c in Studio.page-colors: Rectangle {
-                    height: 18px;
-                    horizontal-stretch: 1;
-                    border-radius: 4px;
-                    background: c;
-                    border-width: 1px;
-                    border-color: #ffffff22;
+                padding: 22px;
+                spacing: 22px;
+                vertical-stretch: 1;
+                // the page, live: what's pointed at shows on it
+                VerticalLayout {
+                    width: root.box-w * 0.42;
+                    spacing: 10px;
+                    alignment: start;
+                    Rectangle {
+                        height: self.width * 544 / 960;
+                        border-radius: 10px;
+                        clip: true;
+                        background: black;
+                        VitaStage {
+                            width: parent.width;
+                            height: parent.height;
+                            sim-id: 3;
+                            plugin-anims: true;
+                            app-anim: Creator.sim-app-anim;
+                            show-wave: Studio.show-wave;
+                            show-picture: Studio.show-picture && !Studio.hide-picture;
+                            show-icons: Studio.show-icons;
+                            page: Studio.page;
+                            locked: false;
+                            pages: Creator.sim-pages;
+                            font-colors: Creator.sim-font-colors;
+                            bubbles: Creator.sim-bubbles;
+                            lockpaper: Creator.sim-lockpaper;
+                            has-lockpaper: Creator.sim-has-lockpaper;
+                            lock-tint: Creator.sim-lock-tint;
+                            clock: Creator.sim-clock;
+                            ampm: Creator.sim-ampm;
+                            date: Creator.sim-date;
+                            bar-color: Creator.sim-bar-color;
+                            indicator-color: Creator.sim-indicator-color;
+                            date-color: Creator.sim-date-color;
+                            dot-current: Creator.sim-dot-current;
+                            dot-other: Creator.sim-dot-other;
+                            custom-dots: Creator.sim-custom-dots;
+                            folder-first: Creator.sim-folder-first;
+                            wave: Studio.wave;
+                            fx-on: true;
+                            fx-behind-picture: Studio.fx-behind-picture;
+                            fx-behind-icons: Studio.fx-behind-icons;
+                            fx-front: Studio.fx-front;
+                            depth-style: Creator.sim-depth-style;
+                            depth-strength: Creator.sim-depth-strength;
+                            paused: !Studio.playing;
+                        }
+                        // (a picture of the page here: it doesn't take swipes or taps)
+                        TouchArea { }
+                    }
+                    Text {
+                        text: "Page " + (Studio.page + 1) + ", live. Point at an option to see it here.";
+                        color: Palette.text-lo;
+                        font-size: Type.label-md;
+                        wrap: word-wrap;
+                    }
+                    // (new particles and wave renders can take the page picture's own colours)
+                    if Studio.add-kind != "" && Studio.add-kind != "custom" && Studio.page-colors.length > 0: Rectangle {
+                        height: colours.preferred-height;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Palette.outline;
+                        background: Palette.surface2.transparentize(40%);
+                        colours := VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "Use this page's colours";
+                                    color: Palette.text-mid;
+                                    font-size: Type.body-sm;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Toggle {
+                                    checked: Studio.use-page-colors;
+                                    toggled(on) => { Studio.set-use-page-colors(on); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for c in Studio.page-colors: Rectangle {
+                                    height: 18px;
+                                    horizontal-stretch: 1;
+                                    border-radius: 4px;
+                                    background: c;
+                                    border-width: 1px;
+                                    border-color: #ffffff22;
+                                }
+                            }
+                        }
+                    }
+                    if Studio.add-kind == "": Text {
+                        text: "A page shows either a custom wave or a wave render, not both.";
+                        color: Palette.text-lo;
+                        font-size: Type.label-md;
+                        wrap: word-wrap;
+                    }
                 }
-            }
-        }
-    }
-    if Studio.add-kind != "": ScrollView {
-        vertical-stretch: 1;
-        content-width: self.visible-width;
-        VerticalLayout {
-            alignment: start;
-            spacing: 8px;
-            padding-right: 10px;
-            for o in Studio.add-options: ExampleCard {
-                item: o;
-                wide: Studio.add-kind != "particles";
-                picked(k) => { Studio.add-option(k); }
+                // the choices
+                if Studio.add-kind == "": VerticalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    horizontal-stretch: 1;
+                    for k in Studio.add-kinds: AddKindCard {
+                        item: k;
+                        picked(key) => { Studio.pick-kind(key); }
+                    }
+                }
+                if Studio.add-kind != "": options := ScrollView {
+                    horizontal-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        alignment: start;
+                        grid := Rectangle {
+                            property <bool> wide: Studio.add-kind != "particles";
+                            property <int> cols: max(1, floor((options.visible-width - 12px + 12px) / (240px + 12px)));
+                            property <length> cw: (options.visible-width - 12px - (self.cols - 1) * 12px) / self.cols;
+                            property <length> ch: 84px;
+                            height: ceil(Studio.add-options.length / self.cols) * (self.ch + 12px);
+                            for o[i] in Studio.add-options: ExampleCard {
+                                x: mod(i, grid.cols) * (grid.cw + 12px);
+                                y: floor(i / grid.cols) * (grid.ch + 12px);
+                                width: grid.cw;
+                                item: o;
+                                wide: grid.wide;
+                                picked(k) => { Studio.add-option(k); }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2171,11 +2289,10 @@ export component StudioPage inherits Rectangle {
                     }
                 }
             }
-            // Inspector (the Add picker takes its place while it's open, so the preview stays in view)
+            // Inspector
             Panel {
                 width: Density.narrow ? 320px : 340px;
-                if Studio.adding: AddPanel { }
-                if !Studio.adding: VerticalLayout {
+                VerticalLayout {
                     padding: 16px;
                     spacing: 6px;
                     // what the inspector is about: the page (and its layers) or the whole theme
@@ -2263,6 +2380,12 @@ export component StudioPage inherits Rectangle {
                 }
             }
         }
+    }
+    if Studio.adding: AddWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
     if Studio.preset-window > 0: PresetWindow {
         x: 0;
