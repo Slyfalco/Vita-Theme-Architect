@@ -16,7 +16,9 @@ export struct StudioPageItem {
 }
 
 export struct StudioLayer {
-    // "icons", "effect", "picture", "wave" (stock) or "custom" (the page's custom wave)
+    // "icons", "effect", "picture", "wave" (stock) or "custom" (the page's custom wave); a wave
+    // render's parts are listed under it: "wrlayer" (sub = its number from 0, 0 at the back),
+    // "wrsky" (its sky) and "wradd" (adds a layer)
     kind: string,
     // what it is, for its icon: "icons", "particles", "render" (a wave render), "effect" (other
     // effects), "picture", "stock" or "custom"
@@ -28,6 +30,13 @@ export struct StudioLayer {
     removable: bool,
     // it won't show on the Vita (out of memory, or its picture can't be loaded): detail says why
     over: bool,
+    sub: int,
+    // a wave render: it has parts under it (folds), shown now (open)
+    folds: bool,
+    open: bool,
+    // it can move up (to the front) / down (to the back)
+    up: bool,
+    down: bool,
 }
 
 // One setting in the inspector. kind: 0 number (slider), 1 switch, 2 choice, 3 colour swatch,
@@ -50,6 +59,8 @@ export struct StudioField {
     // an icon card's picture (kind 5: the key is the icon's tag, the unit its format,
     // value 1 = a custom picture is set)
     thumb: image,
+    // what it does, in a line (shown under it; empty: none)
+    hint: string,
 }
 
 // Something the Add picker offers; `reason` says why it can't be added now.
@@ -75,6 +86,8 @@ export global Studio {
     // (in-out: swiping the preview changes it too)
     in-out property <int> page;
     in property <[StudioLayer]> layers;
+    // (how many of them are a wave render's own layers: their rows are shorter)
+    in property <int> sub-rows;
     in property <int> layer: -1;
     in property <int> effect-count;
     in property <int> effect-limit: 4;
@@ -129,6 +142,10 @@ export global Studio {
     callback pick-kind(string);
     callback add-option(string);
     callback toggle-layer(int);
+    // a wave render's parts shown / folded away (by row)
+    callback toggle-open(int);
+    // (by row) up: to the front
+    callback move-layer(int, bool);
     // (by row)
     callback remove-layer(int);
     callback change-picture();
@@ -343,6 +360,12 @@ component FieldRow inherits VerticalLayout {
                     clicked => { Studio.set-field(root.f.key, 1); }
                 }
             }
+            if root.f.hint != "": Text {
+                text: root.f.hint;
+                color: Palette.text-lo;
+                font-size: Type.label-sm;
+                wrap: word-wrap;
+            }
         }
     }
 }
@@ -394,12 +417,17 @@ component PageRow inherits Rectangle {
     }
 }
 
+// One row of the page's layers. A wave render's parts (its layers, its sky, "Add a layer") sit
+// under it, set in; it folds them away with its arrow. Move and remove show on the row under the
+// pointer and the picked one (the list stays calm otherwise).
 component LayerRow inherits Rectangle {
     in property <StudioLayer> item;
     in property <int> index;
     in property <bool> selected;
     callback clicked();
-    height: 46px;
+    property <bool> sub-row: root.item.kind == "wrlayer" || root.item.kind == "wrsky" || root.item.kind == "wradd";
+    property <bool> act: touch.has-hover || root.selected;
+    height: root.sub-row ? 38px : 46px;
     border-radius: 8px;
     background: root.selected ? Palette.primary.transparentize(78%) : touch.has-hover ? Palette.surface2 : transparent;
     border-width: root.selected ? 1px : 0;
@@ -409,41 +437,59 @@ component LayerRow inherits Rectangle {
         clicked => { root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: 4px;
-        padding-right: 4px;
-        spacing: 8px;
-        VerticalLayout {
+        padding-left: root.sub-row ? 22px : 0px;
+        padding-right: 2px;
+        spacing: 4px;
+        // (a parent's fold arrow; the others keep its room so the eyes line up)
+        if !root.sub-row: VerticalLayout {
+            alignment: center;
+            width: 20px;
+            if root.item.folds: IconBtn {
+                scale: 0.56;
+                icon-size: 22px;
+                icon: root.item.open ? Icons.expand-more : Icons.chevron-right;
+                tooltip: root.item.open ? "Hide its parts" : "Show its parts";
+                clicked => { Studio.toggle-open(root.index); }
+            }
+        }
+        if root.item.kind != "wradd": VerticalLayout {
             alignment: center;
             IconBtn {
+                scale: 0.7;
                 icon: root.item.shown ? Icons.visibility : Icons.visibility-off;
                 tint: root.item.shown ? Palette.text-mid : Palette.text-lo.transparentize(60%);
                 tooltip: root.item.shown ? "Hide in the preview" : "Show in the preview";
-                icon-size: 16px;
+                icon-size: 22px;
                 clicked => { Studio.toggle-layer(root.index); }
             }
         }
         VerticalLayout {
             alignment: center;
             Icon {
-                source: root.item.look == "stock" || root.item.look == "custom" ? Icons.waves
+                source: root.item.kind == "wradd" ? Icons.add
+                    : root.item.kind == "wrlayer" ? Icons.stacks
+                    : root.item.kind == "wrsky" ? Icons.wallpaper
+                    : root.item.look == "stock" || root.item.look == "custom" ? Icons.waves
                     : root.item.look == "render" ? Icons.wave-render
                     : root.item.look == "picture" ? Icons.wallpaper
                     : root.item.look == "icons" ? Icons.apps : Icons.auto-awesome;
-                size: 18px;
-                tint: root.item.kind == "effect" || root.item.kind == "custom" ? Palette.accent : Palette.text-mid;
+                size: root.sub-row ? 16px : 18px;
+                tint: root.item.kind == "effect" || root.item.kind == "custom" || root.item.kind == "wradd" ? Palette.accent : Palette.text-mid;
             }
         }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
+            padding-left: 2px;
             Text {
                 text: root.item.title;
-                color: root.item.kind == "effect" || root.item.kind == "custom" ? Palette.text-hi : Palette.text-mid;
+                color: root.item.kind == "wradd" ? Palette.accent
+                    : root.item.kind == "effect" || root.item.kind == "custom" ? Palette.text-hi : Palette.text-mid;
                 font-size: Type.body-sm;
                 font-weight: 600;
                 overflow: elide;
             }
-            Text {
+            if root.item.detail != "": Text {
                 text: root.item.detail;
                 color: root.item.over ? Palette.danger : Palette.text-lo;
                 font-size: Type.label-sm;
@@ -454,12 +500,33 @@ component LayerRow inherits Rectangle {
             alignment: center;
             Icon { source: Icons.warning; size: 16px; tint: Palette.danger; }
         }
-        if root.item.removable: VerticalLayout {
+        if root.act && root.item.up: VerticalLayout {
             alignment: center;
             IconBtn {
+                scale: 0.7;
+                icon: Icons.arrow-upward;
+                icon-size: 22px;
+                tooltip: "Move to the front (up the list)";
+                clicked => { Studio.move-layer(root.index, true); }
+            }
+        }
+        if root.act && root.item.down: VerticalLayout {
+            alignment: center;
+            IconBtn {
+                scale: 0.7;
+                icon: Icons.arrow-downward;
+                icon-size: 22px;
+                tooltip: "Move to the back (down the list)";
+                clicked => { Studio.move-layer(root.index, false); }
+            }
+        }
+        if root.act && root.item.removable: VerticalLayout {
+            alignment: center;
+            IconBtn {
+                scale: 0.7;
                 icon: Icons.delete;
-                tooltip: "Remove from this page";
-                icon-size: 16px;
+                icon-size: 22px;
+                tooltip: root.item.kind == "wrlayer" ? "Remove this layer" : root.item.kind == "wrsky" ? "Remove the sky" : "Remove from this page";
                 clicked => { Studio.remove-layer(root.index); }
             }
         }
@@ -568,20 +635,25 @@ component ExampleCard inherits Rectangle {
                 }
             }
         }
+        // (always inside the card: the name on one line, the description on two at most)
         VerticalLayout {
             alignment: center;
             spacing: 2px;
+            horizontal-stretch: 1;
             Text {
                 text: root.item.name;
                 color: Palette.text-hi;
                 font-size: Type.body-sm;
                 font-weight: 600;
+                overflow: elide;
             }
             if root.item.about != "": Text {
                 text: root.item.about;
                 color: Palette.text-lo;
                 font-size: Type.label-sm;
                 wrap: word-wrap;
+                overflow: elide;
+                max-height: 2.6 * Type.label-sm * 1.25;
             }
         }
     }
@@ -733,7 +805,7 @@ export component StudioPage inherits Rectangle {
                     // (tall enough for all the page's layers; the pages get the rest)
                     Rectangle {
                         vertical-stretch: 0;
-                        height: Studio.layers.length * 49px + 9px;
+                        height: Studio.layers.length * 49px + 9px - Studio.sub-rows * 8px + (Studio.effect-count == 0 ? 52px : 0);
                         border-radius: 10px;
                         border-width: 1px;
                         border-color: Palette.outline;
@@ -751,6 +823,16 @@ export component StudioPage inherits Rectangle {
                                     index: i;
                                     selected: i == Studio.layer;
                                     clicked => { Studio.select-layer(i); }
+                                }
+                                // (no effects yet: what can go here, right where they would show)
+                                if Studio.effect-count == 0: Text {
+                                    text: "No effects on this page yet. Add particles or a drawn wave with the button below.";
+                                    color: Palette.text-lo;
+                                    font-size: Type.label-sm;
+                                    wrap: word-wrap;
+                                    height: 49px;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
                                 }
                             }
                         }

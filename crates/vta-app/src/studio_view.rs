@@ -31,9 +31,11 @@ struct State {
     stage_key: (usize, u64, u64),
     /// Effects hidden in the preview (by id), and a count of visibility changes.
     hidden: BTreeSet<i32>,
+    /// A wave render's parts hidden in the preview: (effect id, layer number; SKY_PART its sky).
+    hidden_parts: BTreeSet<(i32, i32)>,
+    /// Wave renders whose parts are folded away in the list.
+    folded: BTreeSet<i32>,
     vis_gen: u64,
-    /// The drawn wave's layer being edited.
-    wave_layer: usize,
     /// What the inspector shows (its rows are rebuilt when this changes).
     inspector_key: String,
     fields: Rc<VecModel<StudioField>>,
@@ -52,8 +54,9 @@ thread_local! {
         switch: None,
         stage_key: (usize::MAX, 0, 0),
         hidden: BTreeSet::new(),
+        hidden_parts: BTreeSet::new(),
+        folded: BTreeSet::new(),
         vis_gen: 0,
-        wave_layer: 0,
         inspector_key: String::new(),
         fields: Rc::new(VecModel::default()),
         pictures: HashMap::new(),
@@ -68,6 +71,7 @@ thread_local! {
 
 /// kind: 0 number, 1 switch, 2 choice, 3 colour (clicked: the colour picker; set through its
 /// `<key>.0..2` parts), 4 button.
+/// `hint`: a line under it saying what it does.
 struct Def {
     key: &'static str,
     label: &'static str,
@@ -76,22 +80,27 @@ struct Def {
     range: (f32, f32, f32),
     unit: &'static str,
     options: &'static [&'static str],
+    hint: &'static str,
+}
+
+impl Def {
+    const fn tip(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
 }
 
 const fn num(key: &'static str, label: &'static str, group: &'static str, lo: f32, hi: f32, step: f32, unit: &'static str) -> Def {
-    Def { key, label, group, kind: 0, range: (lo, hi, step), unit, options: &[] }
+    Def { key, label, group, kind: 0, range: (lo, hi, step), unit, options: &[], hint: "" }
 }
 const fn switch(key: &'static str, label: &'static str, group: &'static str) -> Def {
-    Def { key, label, group, kind: 1, range: (0.0, 1.0, 1.0), unit: "", options: &[] }
+    Def { key, label, group, kind: 1, range: (0.0, 1.0, 1.0), unit: "", options: &[], hint: "" }
 }
 const fn swatch(key: &'static str, label: &'static str, group: &'static str) -> Def {
-    Def { key, label, group, kind: 3, range: (0.0, 1.0, 1.0), unit: "", options: &[] }
+    Def { key, label, group, kind: 3, range: (0.0, 1.0, 1.0), unit: "", options: &[], hint: "" }
 }
 const fn choice(key: &'static str, label: &'static str, group: &'static str, options: &'static [&'static str]) -> Def {
-    Def { key, label, group, kind: 2, range: (0.0, 1.0, 1.0), unit: "", options }
-}
-const fn button(key: &'static str, label: &'static str, group: &'static str) -> Def {
-    Def { key, label, group, kind: 4, range: (0.0, 1.0, 1.0), unit: "", options: &[] }
+    Def { key, label, group, kind: 2, range: (0.0, 1.0, 1.0), unit: "", options, hint: "" }
 }
 
 const WHERE: &str = "WHERE IT SHOWS";
@@ -101,12 +110,13 @@ const MOTION: &str = "MOTION";
 const LOOK: &str = "LOOK";
 
 const EMITTER_DEFS: &[Def] = &[
-    choice("attach", "Drawn on", WHERE, &["Page", "Wave layer", "Behind"]),
+    choice("attach", "Drawn on", WHERE, &["Page", "Wave layer", "Behind"])
+        .tip("Page: moves with the page. Wave layer: stays still behind the page, like the wave."),
     switch("front", "In front of the icons", WHERE),
     switch("hide_wave", "Replaces the wave", WHERE),
     num("max", "Max particles", SPAWN, 1.0, 32.0, 1.0, ""),
-    num("rate", "New particles", SPAWN, 0.0, 60.0, 0.1, "/s"),
-    num("area.x", "Start area left", SPAWN, -300.0, 1260.0, 1.0, "px"),
+    num("rate", "New particles", SPAWN, 0.0, 60.0, 0.1, "/s").tip("How many start each second."),
+    num("area.x", "Start area left", SPAWN, -300.0, 1260.0, 1.0, "px").tip("Or drag the box on the preview."),
     num("area.y", "Start area top", SPAWN, -300.0, 844.0, 1.0, "px"),
     num("area.w", "Start area width", SPAWN, 0.0, 1500.0, 1.0, "px"),
     num("area.h", "Start area height", SPAWN, 0.0, 1000.0, 1.0, "px"),
@@ -117,7 +127,7 @@ const EMITTER_DEFS: &[Def] = &[
     switch("after_fade", "Waits for the page to fade in", LIFE),
     num("speed.0", "Speed from", MOTION, 0.0, 500.0, 1.0, "px/s"),
     num("speed.1", "Speed to", MOTION, 0.0, 500.0, 1.0, "px/s"),
-    num("angle.0", "Direction from", MOTION, -360.0, 360.0, 1.0, "°"),
+    num("angle.0", "Direction from", MOTION, -360.0, 360.0, 1.0, "°").tip("0 is right, 90 down, 180 left, 270 up."),
     num("angle.1", "Direction to", MOTION, -360.0, 360.0, 1.0, "°"),
     num("gravity.0", "Pull sideways", MOTION, -300.0, 300.0, 1.0, "px/s²"),
     num("gravity.1", "Pull down", MOTION, -300.0, 300.0, 1.0, "px/s²"),
@@ -125,7 +135,7 @@ const EMITTER_DEFS: &[Def] = &[
     num("spin.1", "Spin to", MOTION, -720.0, 720.0, 1.0, "°/s"),
     num("size.0", "Size from", LOOK, 1.0, 256.0, 1.0, "px"),
     num("size.1", "Size to", LOOK, 1.0, 256.0, 1.0, "px"),
-    num("grow", "Size at the end", LOOK, 0.0, 5.0, 0.05, "×"),
+    num("grow", "Size at the end", LOOK, 0.0, 5.0, 0.05, "×").tip("1 keeps its size; 2 doubles it as it ages."),
     num("alpha.0", "Opacity at birth", LOOK, 0.0, 1.0, 0.01, ""),
     num("alpha.1", "Opacity at the end", LOOK, 0.0, 1.0, 0.01, ""),
     swatch("color", "Tint", LOOK),
@@ -134,44 +144,71 @@ const EMITTER_DEFS: &[Def] = &[
 const PLACE: &str = "WHERE IT'S DRAWN";
 const SKY: &str = "SKY BEHIND IT";
 const LAYERS: &str = "LAYERS";
-const LAYER: &str = "THIS LAYER";
-const LCOL: &str = "THIS LAYER'S COLOURS";
-const LMOVE: &str = "THIS LAYER'S SHAPE AND MOTION";
+const LAYER: &str = "STYLE";
+const LCOL: &str = "COLOURS";
+const LMOVE: &str = "SHAPE AND MOTION";
 
+/// The styles and curves as the inspector names them (waverender's STYLES / SHAPES order).
+const STYLE_NAMES: &[&str] = &["Ribbon", "Line", "Fill below", "Fill above", "Dots", "Bars", "Sheet", "Sparkle", "Surface (3D)", "Crest, light below", "Crest, light above"];
+const SHAPE_NAMES: &[&str] = &["Sine", "Saw", "Square", "Triangle", "Noise", "Flat", "Spectrum", "Spectrum (middle)"];
+
+/// The whole wave render (its layers are listed under it on the left, each with LAYER_DEFS).
 const WAVE_DEFS: &[Def] = &[
-    num("wr.area.0", "Left", PLACE, 0.0, 896.0, 1.0, "px"),
+    switch("sky.on", "A sky behind the wave", SKY).tip("A colour gradient behind it, listed as Sky under it on the left."),
+    switch("wr.add", "Light adds up where layers cross", LAYERS).tip("Where layers overlap they get brighter, like light."),
+    num("wr.area.0", "Left", PLACE, 0.0, 896.0, 1.0, "px").tip("The part of the screen it's drawn in."),
     num("wr.area.1", "Top", PLACE, 0.0, 512.0, 1.0, "px"),
     num("wr.area.2", "Width", PLACE, 64.0, 960.0, 1.0, "px"),
     num("wr.area.3", "Height", PLACE, 32.0, 544.0, 1.0, "px"),
-    switch("wr.add", "Light adds up where layers cross", PLACE),
-    switch("sky.on", "A sky behind the wave", SKY),
+];
+
+/// A wave render's sky (its own row under it).
+const SKY_DEFS: &[Def] = &[
     swatch("sky.top", "Top", SKY),
     swatch("sky.horizon", "Horizon", SKY),
     swatch("sky.bottom", "Bottom", SKY),
-    num("sky.at", "Horizon height", SKY, 0.01, 0.99, 0.01, ""),
-    // (the layer picker's options are the wave's own layers: filled in when shown)
-    choice("wave.layer", "Edit layer", LAYERS, &[]),
-    button("wave.add", "Add a layer", LAYERS),
-    button("wave.remove", "Remove this layer", LAYERS),
-    choice("l.style", "Style", LAYER, &["Ribbon", "Line", "Fill below", "Fill above", "Dots", "Bars", "Sheet", "Sparkle", "Surface (3D)", "Crest, light below", "Crest, light above"]),
-    choice("l.shape", "Curve", LAYER, &["Sine", "Saw", "Square", "Triangle", "Noise", "Flat", "Spectrum", "Spectrum (middle)"]),
+    num("sky.at", "Horizon height", SKY, 0.01, 0.99, 0.01, "").tip("Where the horizon colour is: 0 the top of the screen, 1 the bottom."),
+];
+
+/// One layer of a wave render (some only for some styles: see `layer_label`).
+const LAYER_DEFS: &[Def] = &[
+    choice("l.style", "Style", LAYER, STYLE_NAMES).tip("How this layer is drawn."),
+    choice("l.shape", "Curve", LAYER, SHAPE_NAMES).tip("Spectrum follows the music."),
     switch("l.mirror", "Mirrored copy", LAYER),
     num("l.count", "Dots or bars across", LAYER, 2.0, 64.0, 1.0, ""),
-    num("l.twist", "Folds (sheet)", LAYER, 0.0, 8.0, 0.05, ""),
-    num("l.strands", "Light strands (sheet)", LAYER, 0.0, 32.0, 1.0, ""),
-    swatch("l.color", "Body", LCOL),
+    num("l.twist", "Folds", LAYER, 0.0, 8.0, 0.05, ""),
+    num("l.strands", "Light strands", LAYER, 0.0, 32.0, 1.0, ""),
+    swatch("l.color", "Colour", LCOL),
     swatch("l.edge", "Edge glow", LCOL),
     num("l.alpha", "Body opacity", LCOL, 0.0, 1.0, 0.01, ""),
     num("l.glow", "Glow opacity", LCOL, 0.0, 1.0, 0.01, ""),
-    num("l.y", "Height on the area", LMOVE, 0.0, 1.0, 0.01, ""),
-    num("l.height", "Swing", LMOVE, 0.0, 0.5, 0.01, ""),
+    num("l.y", "Height", LMOVE, 0.0, 1.0, 0.01, "").tip("Where it sits: 0 the top of its area, 1 the bottom."),
+    num("l.height", "Swing", LMOVE, 0.0, 0.5, 0.01, "").tip("How far it moves up and down."),
     num("l.thickness", "Thickness", LMOVE, 0.01, 0.5, 0.005, ""),
+    num("l.speed", "Speed", LMOVE, -10.0, 10.0, 0.05, "").tip("Below 0 it moves the other way."),
     num("l.waves", "Waves across", LMOVE, 0.1, 8.0, 0.05, ""),
-    num("l.speed", "Speed", LMOVE, -10.0, 10.0, 0.05, ""),
-    num("l.phase", "Phase", LMOVE, -10.0, 10.0, 0.05, ""),
+    num("l.phase", "Phase", LMOVE, -10.0, 10.0, 0.05, "").tip("Shifts it along, so layers don't line up."),
     num("l.tilt", "Perspective", LMOVE, -1.0, 1.0, 0.01, ""),
     num("l.rise", "Slant", LMOVE, -1.0, 1.0, 0.01, ""),
 ];
+
+/// What a layer setting is called for `style` (a STYLES word), or None when that style doesn't
+/// use it (it isn't shown).
+fn layer_label(d: &Def, style: &str) -> Option<&'static str> {
+    Some(match (d.key, style) {
+        ("l.count", "dots" | "bars") => d.label,
+        ("l.count", "sparkle") => "Specks",
+        ("l.count", "surface") => "Strips deep",
+        ("l.count", _) => return None,
+        ("l.twist" | "l.strands", "sheet") => d.label,
+        ("l.twist" | "l.strands", _) => return None,
+        ("l.thickness", "sparkle") => "Speck size",
+        ("l.thickness", "surface") => "Fold softness",
+        ("l.thickness", "crest" | "crestUp") => "Light depth",
+        ("l.tilt", "surface") => "Rocking",
+        _ => d.label,
+    })
+}
 
 fn b(v: bool) -> f32 {
     if v {
@@ -275,7 +312,6 @@ fn wave_get(w: &WaveView, layer: usize, key: &str) -> f32 {
         "wr.add" => return b(w.fx.add != 0),
         "sky.on" => return b(w.sky.is_some()),
         "sky.at" => return sky.at,
-        "wave.layer" => return layer as f32,
         "l.style" => return l.style as f32,
         "l.shape" => return l.shape as f32,
         "l.mirror" => return b(l.mirror != 0),
@@ -330,6 +366,7 @@ fn row(d: &Def, value: f32, swatch: Color, first: bool, options: Vec<SharedStrin
         })),
         swatch,
         thumb: Default::default(),
+        hint: d.hint.into(),
     }
 }
 
@@ -339,80 +376,95 @@ fn page_no(page: usize) -> u32 {
     page as u32 + 1
 }
 
-/// What page `page` shows, top first: the icons, its effects, its picture, its wave.
+/// A wave render's sky as a part (`StudioLayer::sub`, `State::hidden_parts`).
+const SKY_PART: i32 = -2;
+
+/// A row of the layer list (the rest of its fields plain).
+fn item(kind: &str, look: &str, shown: bool, id: i32, title: &str, detail: &str) -> StudioLayer {
+    StudioLayer {
+        kind: kind.into(),
+        look: look.into(),
+        shown,
+        id,
+        title: title.into(),
+        detail: detail.into(),
+        removable: false,
+        over: false,
+        sub: -1,
+        folds: false,
+        open: false,
+        up: false,
+        down: false,
+    }
+}
+
+/// What page `page` shows, front first: the icons, its effects (the last added in front; a wave
+/// render with its parts under it, its front layer first, its sky last), its picture, its wave.
 fn layers(app: &AppWindow, page: usize) -> Vec<StudioLayer> {
     let s = app.global::<Studio>();
     let pages = creator::home_pages();
     let Some((n, src, wave)) = pages.get(page).cloned() else { return Vec::new() };
-    let hidden = ST.with(|st| st.borrow().hidden.clone());
-    let mut out = vec![StudioLayer {
-        kind: "icons".into(),
-        look: "icons".into(),
-        shown: s.get_show_icons(),
-        id: 0,
-        title: "Icons".into(),
-        detail: "Bubbles and page dots".into(),
-        removable: false,
-        over: false,
-    }];
+    let (hidden, parts, folded) = ST.with(|st| {
+        let st = st.borrow();
+        (st.hidden.clone(), st.hidden_parts.clone(), st.folded.clone())
+    });
+    let mut out = vec![item("icons", "icons", s.get_show_icons(), 0, "Icons", "Bubbles and page dots")];
     let mut replaced = false;
     let custom = creator::plugin(|p| {
-        for id in effects::page_effects(p, n) {
+        let ids = effects::page_effects(p, n);
+        for (at, &id) in ids.iter().enumerate().rev() {
             let Some(node) = effects::effect(p, id) else { continue };
             let (title, detail, look) = describe(node);
             replaced |= effects::replaces_wave(node);
-            out.push(StudioLayer {
-                kind: "effect".into(),
-                look: look.into(),
-                shown: !hidden.contains(&id),
-                id,
-                title: title.into(),
-                detail: detail.into(),
-                removable: true,
-                over: false,
-            });
+            let fx = effects::child_element(node, "WaveRender").and_then(waverender::read);
+            let mut row = item("effect", look, !hidden.contains(&id), id, &title, &detail);
+            row.removable = true;
+            row.up = at + 1 < ids.len();
+            row.down = at > 0;
+            row.folds = fx.is_some();
+            row.open = row.folds && !folded.contains(&id);
+            let open = row.open;
+            out.push(row);
+            // a wave render's parts, under it: click one to change it
+            let (Some(fx), true) = (fx, open) else { continue };
+            let count = fx.layers.max(0) as usize;
+            for i in (0..count).rev() {
+                let style = STYLE_NAMES.get(fx.layer[i].style as usize).copied().unwrap_or("Ribbon");
+                let mut r = item("wrlayer", "render", !parts.contains(&(id, i as i32)), id, &format!("Layer {}", i + 1), style);
+                r.sub = i as i32;
+                r.removable = count > 1;
+                r.up = i + 1 < count;
+                r.down = i > 0;
+                out.push(r);
+            }
+            if effects::child_element(node, "WaveRender").and_then(waverender::read_sky).is_some() {
+                let mut r = item("wrsky", "render", !parts.contains(&(id, SKY_PART)), id, "Sky", "Behind the wave");
+                r.sub = SKY_PART;
+                r.removable = true;
+                out.push(r);
+            }
+            if count < waverender::LAYERS {
+                out.push(item("wradd", "render", true, id, "Add a layer", ""));
+            }
         }
         let id = custom_waves::page_wave(p, n)?;
         let node = custom_waves::find(p, id)?;
         Some((id, wave_name(node, id)))
     });
     let file = std::path::Path::new(&src).file_name().map(|f| f.to_string_lossy().into_owned());
-    out.push(StudioLayer {
-        kind: "picture".into(),
-        look: "picture".into(),
-        shown: s.get_show_picture(),
-        id: 0,
-        title: "Page picture".into(),
-        detail: match file {
-            Some(f) if creator::plugin(|p| ps::hides_image(p, n)) => format!("{f} · hidden"),
-            Some(f) => f,
-            None => "None (the wave shows)".into(),
-        }
-        .into(),
-        removable: false,
-        over: false,
-    });
+    let detail = match file {
+        Some(f) if creator::plugin(|p| ps::hides_image(p, n)) => format!("{f} · hidden"),
+        Some(f) => f,
+        None => "None (the wave shows)".into(),
+    };
+    out.push(item("picture", "picture", s.get_show_picture(), 0, "Page picture", &detail));
     out.push(match custom {
-        Some((id, name)) if !replaced => StudioLayer {
-            kind: "custom".into(),
-            look: "custom".into(),
-            shown: s.get_show_wave(),
-            id,
-            title: "Custom wave".into(),
-            detail: name.into(),
-            removable: true,
-            over: false,
-        },
-        _ => StudioLayer {
-            kind: "wave".into(),
-            look: "stock".into(),
-            shown: s.get_show_wave(),
-            id: 0,
-            title: if replaced { "Stock wave (off)".into() } else { "Stock wave".into() },
-            detail: format!("Wave {wave}").into(),
-            removable: false,
-            over: false,
-        },
+        Some((id, name)) if !replaced => {
+            let mut r = item("custom", "custom", s.get_show_wave(), id, "Custom wave", &name);
+            r.removable = true;
+            r
+        }
+        _ => item("wave", "stock", s.get_show_wave(), 0, if replaced { "Stock wave (off)" } else { "Stock wave" }, &format!("Wave {wave}")),
     });
     out
 }
@@ -485,10 +537,42 @@ fn picture(src: &str) -> Image {
 }
 
 /// The selected layer, if it's an effect: its id.
-fn selected_effect_id(app: &AppWindow) -> Option<i32> {
+fn selected_row(app: &AppWindow) -> Option<StudioLayer> {
     let s = app.global::<Studio>();
-    let l = s.get_layers().row_data(usize::try_from(s.get_layer()).ok()?)?;
-    (l.kind == "effect").then_some(l.id)
+    s.get_layers().row_data(usize::try_from(s.get_layer()).ok()?)
+}
+
+/// The effect picked on the left (or one of its wave layers).
+fn selected_effect_id(app: &AppWindow) -> Option<i32> {
+    let l = selected_row(app)?;
+    matches!(l.kind.as_str(), "effect" | "wrlayer" | "wrsky").then_some(l.id)
+}
+
+/// The wave render's layer picked on the left (None: the wave render itself).
+fn selected_sub(app: &AppWindow) -> Option<usize> {
+    let l = selected_row(app)?;
+    (l.kind == "wrlayer").then_some(l.sub.max(0) as usize)
+}
+
+/// The wave render's sky row is picked.
+fn sky_selected(app: &AppWindow) -> bool {
+    selected_row(app).is_some_and(|l| l.kind == "wrsky")
+}
+
+/// Picks the row showing effect `id` (with `sub`: that wave layer of it).
+fn select_row(app: &AppWindow, id: i32, sub: Option<usize>) {
+    let s = app.global::<Studio>();
+    let ls = s.get_layers();
+    let at = (0..ls.row_count()).find(|&i| {
+        let l = ls.row_data(i).unwrap();
+        l.id == id
+            && match sub {
+                Some(n) => l.kind == "wrlayer" && l.sub == n as i32,
+                None => l.kind == "effect",
+            }
+    });
+    s.set_layer(at.map_or(-1, |i| i as i32));
+    refresh_inspector(app);
 }
 
 fn selected_emitter(app: &AppWindow) -> Option<Emitter> {
@@ -523,9 +607,14 @@ fn refresh_layers(app: &AppWindow) {
         }
     }
     refresh_memory(app, page, &mem);
-    if s.get_layer() >= ls.len() as i32 {
-        s.set_layer(-1);
-    }
+    // the same thing stays picked when rows come and go (a part folded away: its wave render)
+    let picked = selected_row(app);
+    let find = |kind: &str, id: i32, sub: i32| ls.iter().position(|l| l.kind == kind && l.id == id && l.sub == sub);
+    let at = picked.and_then(|p| {
+        find(&p.kind, p.id, p.sub).or_else(|| matches!(p.kind.as_str(), "wrlayer" | "wrsky").then(|| find("effect", p.id, -1)).flatten())
+    });
+    s.set_layer(at.map_or(-1, |i| i as i32));
+    s.set_sub_rows(ls.iter().filter(|l| matches!(l.kind.as_str(), "wrlayer" | "wrsky" | "wradd")).count() as i32);
     s.set_layers(ModelRc::new(VecModel::from(ls)));
     s.set_effect_count(effects as i32);
     s.set_hide_picture(creator::plugin(|p| vta_core::plugin_settings::hides_image(p, page_no(page))));
@@ -668,37 +757,68 @@ fn refresh_inspector(app: &AppWindow) {
         return;
     }
     if let Some((id, w)) = selected_wave(app) {
-        let layer = ST.with(|st| {
-            let mut st = st.borrow_mut();
-            st.wave_layer = st.wave_layer.min(w.fx.layers.max(1) as usize - 1);
-            st.wave_layer
-        });
-        let l = w.fx.layer[layer];
         let sky = w.sky.map(|s| s.0).unwrap_or_default();
-        let layer_names: Vec<SharedString> = (1..=w.fx.layers).map(|i| format!("Layer {i}").into()).collect();
+        if sky_selected(app) && w.sky.is_some() {
+            let mut group = "";
+            let rows = SKY_DEFS
+                .iter()
+                .map(|d| {
+                    let first = d.group != group;
+                    group = d.group;
+                    let sw = match d.key {
+                        "sky.top" => swatch_of(sky.top),
+                        "sky.horizon" => swatch_of(sky.horizon),
+                        "sky.bottom" => swatch_of(sky.bottom),
+                        _ => Color::default(),
+                    };
+                    row(d, wave_get(&w, 0, d.key), sw, first, Vec::new())
+                })
+                .collect();
+            show_rows(format!("wavesky:{id}"), rows);
+            s.set_inspector_title("Wave render · sky".into());
+            s.set_inspector_note("A colour gradient behind the wave: the top, the horizon and the bottom.".into());
+            return;
+        }
+        let Some(layer) = selected_sub(app).filter(|&l| l < w.fx.layers.max(1) as usize) else {
+            // the wave render itself: its sky, its layers, where it's drawn
+            let mut group = "";
+            let rows = WAVE_DEFS
+                .iter()
+                .map(|d| {
+                    let first = d.group != group;
+                    group = d.group;
+                    row(d, wave_get(&w, 0, d.key), Color::default(), first, Vec::new())
+                })
+                .collect();
+            show_rows(format!("wave:{id}:{}:{}", w.sky.is_some(), w.fx.layers), rows);
+            s.set_inspector_title("Wave render".into());
+            let mut note = "Drawn by the plugin in place of the stock wave. Click one of its layers on the left to change how it looks.".to_string();
+            note += &memory_note(id);
+            s.set_inspector_note(note.into());
+            return;
+        };
+        // one of its layers: only what its style uses, named for that style
+        let l = w.fx.layer[layer];
+        let style = STYLES.get(l.style as usize).copied().unwrap_or("ribbon");
         let mut group = "";
-        let rows = WAVE_DEFS
+        let rows = LAYER_DEFS
             .iter()
-            .filter(|d| !(d.key.starts_with("sky.") && d.key != "sky.on" && w.sky.is_none()))
-            .filter(|d| !(d.key == "wave.add" && w.fx.layers as usize >= waverender::LAYERS))
-            .filter(|d| !(d.key == "wave.remove" && w.fx.layers <= 1))
-            .map(|d| {
+            .filter_map(|d| {
+                let label = layer_label(d, style)?;
                 let first = d.group != group;
                 group = d.group;
                 let sw = match d.key {
-                    "sky.top" => swatch_of(sky.top),
-                    "sky.horizon" => swatch_of(sky.horizon),
-                    "sky.bottom" => swatch_of(sky.bottom),
                     "l.color" => swatch_of(l.color),
                     "l.edge" => swatch_of(l.edge),
                     _ => Color::default(),
                 };
-                let opts = if d.key == "wave.layer" { layer_names.clone() } else { Vec::new() };
-                row(d, wave_get(&w, layer, d.key), sw, first, opts)
+                let mut r = row(d, wave_get(&w, layer, d.key), sw, first, Vec::new());
+                r.label = label.into();
+                Some(r)
             })
             .collect();
-        show_rows(format!("wave:{id}:{}:{}", w.sky.is_some(), w.fx.layers), rows);
-        s.set_inspector_title("Wave render".into());
+        show_rows(format!("wavelayer:{id}:{layer}:{style}"), rows);
+        s.set_inspector_title(format!("Wave render · layer {}", layer + 1).into());
         let music: Vec<String> = [
             (l.amp_band, "swing"),
             (l.glow_band, "glow"),
@@ -710,11 +830,10 @@ fn refresh_inspector(app: &AppWindow) {
         .filter(|(band, _)| *band > 0)
         .map(|(band, what)| format!("{what} ({})", band_name(*band)))
         .collect();
-        let mut note = "Drawn by the plugin in place of the stock wave.".to_string();
+        let mut note = "Layers are drawn back to front: layer 1 is at the back.".to_string();
         if !music.is_empty() {
-            note += &format!(" Layer {} follows the music: {}.", layer + 1, music.join(", "));
+            note += &format!(" Follows the music: {}.", music.join(", "));
         }
-        note += &memory_note(id);
         s.set_inspector_note(note.into());
         return;
     }
@@ -817,14 +936,20 @@ pub fn open(app: &AppWindow) {
     s.set_adding(false);
     let page = ST.with(|st| st.borrow().page);
     s.set_page(page as i32);
-    s.set_layer(first_effect(app, page));
+    s.set_layer(-1);
     refresh_all(app);
+    pick_first_effect(app);
     app.global::<Shell>().set_page(crate::Page::Studio);
 }
 
-/// The first effect's row on the page (-1 when it has none).
-fn first_effect(app: &AppWindow, page: usize) -> i32 {
-    layers(app, page).iter().position(|l| l.kind == "effect").map(|i| i as i32).unwrap_or(-1)
+/// Picks the page's first effect (front first), if it has one (the list is the page's already).
+fn pick_first_effect(app: &AppWindow) {
+    let s = app.global::<Studio>();
+    let ls = s.get_layers();
+    if let Some(i) = (0..ls.row_count()).find(|&i| ls.row_data(i).is_some_and(|l| l.kind == "effect")) {
+        s.set_layer(i as i32);
+        refresh_inspector(app);
+    }
 }
 
 /// An example's picture, tinted the way the effect shows it.
@@ -876,14 +1001,13 @@ fn select_page(app: &AppWindow, i: i32) {
     ST.with(|st| {
         let mut st = st.borrow_mut();
         st.page = i.max(0) as usize;
-        st.wave_layer = 0;
     });
     let s = app.global::<Studio>();
     // (picking a page shows its settings: the page's, the theme's and the system icons)
     s.set_layer(-1);
     s.set_page(i);
-    s.set_layer(first_effect(app, i.max(0) as usize));
     refresh_layers(app);
+    pick_first_effect(app);
 }
 
 fn edit_emitter(app: &AppWindow, e: &Emitter) {
@@ -919,7 +1043,7 @@ fn set_field(app: &AppWindow, key: &str, v: f32) {
     }
     let Some((id, w)) = selected_wave(app) else { return };
     use waverender::Edit;
-    let layer = ST.with(|st| st.borrow().wave_layer);
+    let layer = selected_sub(app).unwrap_or(0).min(waverender::LAYERS - 1);
     let l = w.fx.layer[layer];
     let (name, i) = split_key(key);
     let num = |x: f32| effects::fmt_num(x);
@@ -929,25 +1053,12 @@ fn set_field(app: &AppWindow, key: &str, v: f32) {
     };
     let sky = w.sky.map(|s| s.0).unwrap_or_default();
     match key {
-        "wave.layer" => {
-            ST.with(|st| st.borrow_mut().wave_layer = v.round().max(0.0) as usize);
-            refresh_inspector(app);
-            return;
-        }
-        "wave.add" => {
-            edit_wave(app, id, |wr| waverender::edit(wr, Edit::AddLayer));
-            ST.with(|st| st.borrow_mut().wave_layer = w.fx.layers as usize);
-        }
-        "wave.remove" => {
-            edit_wave(app, id, |wr| waverender::edit(wr, Edit::RemoveLayer(layer)));
-            ST.with(|st| st.borrow_mut().wave_layer = layer.saturating_sub(1));
-        }
         "wr.add" => edit_wave(app, id, |wr| waverender::edit(wr, Edit::Add(v > 0.5))),
         "sky.on" => edit_wave(app, id, |wr| {
             if v > 0.5 {
                 waverender::edit(wr, Edit::Sky("at", "0.6".into()));
-            } else if let XmlNode::Element { children, .. } = wr {
-                children.retain(|c| !matches!(c, XmlNode::Element { name, .. } if name == "Sky"));
+            } else {
+                remove_sky(wr);
             }
         }),
         "sky.at" => edit_wave(app, id, |wr| waverender::edit(wr, Edit::Sky("at", num(v.clamp(0.01, 0.99))))),
@@ -1049,7 +1160,6 @@ fn add_particles(app: &AppWindow, ex: &Example) {
 
 fn add_wave_render(app: &AppWindow, node: XmlNode) {
     let page = page_no(ST.with(|s| s.borrow().page));
-    ST.with(|st| st.borrow_mut().wave_layer = 0);
     let added = creator::edit_plugin(app, |p, _| effects::add_effect(p, page, node));
     after_add(app, added);
 }
@@ -1247,16 +1357,24 @@ fn after_add(app: &AppWindow, added: Result<i32, String>) {
     match added {
         Ok(id) => {
             refresh_pages(app);
-            let page = ST.with(|s| s.borrow().page);
-            let i = layers(app, page).iter().position(|l| l.kind == "effect" && l.id == id).map(|i| i as i32).unwrap_or(-1);
-            app.global::<Studio>().set_layer(i);
             refresh_layers(app);
+            select_row(app, id, None);
         }
         Err(e) => crate::show_toast(app, &e, true),
     }
 }
 
-/// Takes layer row `i` off the page (an effect, or the page's custom wave).
+/// Adds a layer to wave render `id` (it has `layers`) and picks it.
+fn add_wave_layer(app: &AppWindow, id: i32, layers: i32) {
+    if layers as usize >= waverender::LAYERS {
+        return;
+    }
+    edit_wave(app, id, |wr| waverender::edit(wr, waverender::Edit::AddLayer));
+    refresh_layers(app);
+    select_row(app, id, Some(layers.max(0) as usize));
+}
+
+/// Takes layer row `i` off the page (an effect, the page's custom wave, a wave render's layer or sky).
 fn remove_layer(app: &AppWindow, i: i32) {
     let s = app.global::<Studio>();
     let Some(l) = usize::try_from(i).ok().and_then(|i| s.get_layers().row_data(i)) else { return };
@@ -1267,10 +1385,98 @@ fn remove_layer(app: &AppWindow, i: i32) {
             ST.with(|st| st.borrow_mut().hidden.remove(&l.id));
         }
         "custom" => creator::edit_plugin(app, |p, _| ps::remove_page_wave(p, page)),
+        "wrlayer" | "wrsky" => {
+            // (a wave render keeps at least one layer; then its own row is picked)
+            if l.kind == "wrsky" {
+                edit_wave(app, l.id, remove_sky);
+            } else {
+                edit_wave(app, l.id, |wr| waverender::edit(wr, waverender::Edit::RemoveLayer(l.sub.max(0) as usize)));
+            }
+            forget_parts(l.id);
+            refresh_all(app);
+            select_row(app, l.id, None);
+            return;
+        }
         _ => return,
     }
     s.set_layer(-1);
     refresh_all(app);
+}
+
+/// A wave render's sky taken out.
+fn remove_sky(wr: &mut XmlNode) {
+    if let XmlNode::Element { children, .. } = wr {
+        children.retain(|c| !matches!(c, XmlNode::Element { name, .. } if name == "Sky"));
+    }
+}
+
+/// Its parts' preview-only hiding is dropped (they were renumbered).
+fn forget_parts(id: i32) {
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.hidden_parts.retain(|(i, _)| *i != id);
+        st.vis_gen += 1;
+    });
+}
+
+/// A wave render's parts shown or folded away in the list.
+fn toggle_open(app: &AppWindow, i: i32) {
+    let s = app.global::<Studio>();
+    let Some(l) = usize::try_from(i).ok().and_then(|i| s.get_layers().row_data(i)) else { return };
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        if !st.folded.remove(&l.id) {
+            st.folded.insert(l.id);
+        }
+    });
+    refresh_layers(app);
+}
+
+/// Moves a row one place to the front (`up`) or the back: an effect among the page's effects, or a
+/// wave render's layer among its layers. It stays picked.
+fn move_layer(app: &AppWindow, i: i32, up: bool) {
+    let s = app.global::<Studio>();
+    let Some(l) = usize::try_from(i).ok().and_then(|i| s.get_layers().row_data(i)) else { return };
+    let page = page_no(ST.with(|s| s.borrow().page));
+    match l.kind.as_str() {
+        "effect" => {
+            creator::edit_plugin(app, |p, _| {
+                let mut ids = effects::page_effects(p, page);
+                let Some(at) = ids.iter().position(|&x| x == l.id) else { return };
+                // (the list shows the last one first: up = later in the theme's list)
+                let to = if up { at + 1 } else { at.wrapping_sub(1) };
+                if to < ids.len() {
+                    ids.swap(at, to);
+                    effects::set_page_effects(p, page, &ids);
+                }
+            });
+            refresh_all(app);
+            select_row(app, l.id, None);
+        }
+        "wrlayer" => {
+            let a = l.sub.max(0) as usize;
+            let b = if up { a + 1 } else { a.wrapping_sub(1) };
+            if b >= waverender::LAYERS {
+                return;
+            }
+            edit_wave(app, l.id, |wr| waverender::edit(wr, waverender::Edit::SwapLayers(a, b)));
+            ST.with(|st| {
+                // (their preview-only hiding goes with them)
+                let mut st = st.borrow_mut();
+                let (ha, hb) = (st.hidden_parts.remove(&(l.id, a as i32)), st.hidden_parts.remove(&(l.id, b as i32)));
+                if ha {
+                    st.hidden_parts.insert((l.id, b as i32));
+                }
+                if hb {
+                    st.hidden_parts.insert((l.id, a as i32));
+                }
+                st.vis_gen += 1;
+            });
+            refresh_all(app);
+            select_row(app, l.id, Some(b));
+        }
+        _ => {}
+    }
 }
 
 /// Shows or hides a layer in the preview (only here; the theme doesn't change).
@@ -1281,6 +1487,14 @@ fn toggle_layer(app: &AppWindow, i: i32) {
         "icons" => s.set_show_icons(!s.get_show_icons()),
         "picture" => s.set_show_picture(!s.get_show_picture()),
         "wave" | "custom" => s.set_show_wave(!s.get_show_wave()),
+        "wradd" => return,
+        "wrlayer" | "wrsky" => ST.with(|st| {
+            let mut st = st.borrow_mut();
+            if !st.hidden_parts.remove(&(l.id, l.sub)) {
+                st.hidden_parts.insert((l.id, l.sub));
+            }
+            st.vis_gen += 1;
+        }),
         _ => ST.with(|st| {
             let mut st = st.borrow_mut();
             if !st.hidden.remove(&l.id) {
@@ -1353,6 +1567,21 @@ fn dev_frame_log(secs: f32) {
     });
 }
 
+/// The wave renders' parts hidden in the preview left out (a layer drawn with no light, no sky).
+fn hide_parts(fx: &mut [crate::fx_render::StageFx], parts: &BTreeSet<(i32, i32)>) {
+    for f in fx {
+        let crate::fx_render::StageFx::Wave { id, fx, sky } = f else { continue };
+        if parts.contains(&(*id, SKY_PART)) {
+            *sky = None;
+        }
+        for (i, l) in fx.layer.iter_mut().enumerate() {
+            if parts.contains(&(*id, i as i32)) {
+                (l.alpha, l.glow) = (0.0, 0.0);
+            }
+        }
+    }
+}
+
 fn tick_frame(app: &AppWindow) {
     let s = app.global::<Studio>();
     let pages = creator::home_pages();
@@ -1376,7 +1605,8 @@ fn tick_frame(app: &AppWindow) {
                 // "Page comes into view"
                 st.stage.replay();
             }
-            let fx = creator::page_effects_preview(page_no(key.0), &st.hidden);
+            let mut fx = creator::page_effects_preview(page_no(key.0), &st.hidden);
+            hide_parts(&mut fx, &st.hidden_parts);
             let short = restart && st.stage_key.0 != usize::MAX && creator::swipe_short(page_no(st.stage_key.0), page_no(key.0));
             st.stage.set(key.0 as i32, fx, restart, short);
             st.stage_key = key;
@@ -1452,8 +1682,16 @@ pub fn wire(app: &AppWindow) {
         if let Some(app) = a.upgrade() {
             // (the selected layer clicked again goes back to the page's settings)
             let s = app.global::<Studio>();
+            let row = usize::try_from(i).ok().and_then(|r| s.get_layers().row_data(r));
+            if let Some(l) = row.filter(|l| l.kind == "wradd") {
+                // (the row after a wave render's layers: a new one, picked)
+                let n = creator::plugin(|p| {
+                    effects::effect(p, l.id).and_then(|e| effects::child_element(e, "WaveRender")).and_then(waverender::read).map(|f| f.layers)
+                });
+                add_wave_layer(&app, l.id, n.unwrap_or(waverender::LAYERS as i32));
+                return;
+            }
             s.set_layer(if s.get_layer() == i { -1 } else { i });
-            ST.with(|st| st.borrow_mut().wave_layer = 0);
             refresh_inspector(&app);
         }
     });
@@ -1502,6 +1740,18 @@ pub fn wire(app: &AppWindow) {
     s.on_toggle_layer(move |i| {
         if let Some(app) = a.upgrade() {
             toggle_layer(&app, i);
+        }
+    });
+    let a = app.as_weak();
+    s.on_toggle_open(move |i| {
+        if let Some(app) = a.upgrade() {
+            toggle_open(&app, i);
+        }
+    });
+    let a = app.as_weak();
+    s.on_move_layer(move |i, up| {
+        if let Some(app) = a.upgrade() {
+            move_layer(&app, i, up);
         }
     });
     let a = app.as_weak();

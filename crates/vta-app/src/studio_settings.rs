@@ -78,6 +78,7 @@ const PICK: &str = "WAVE";
 const COLOURS: &str = "COLOURS";
 const MOTION: &str = "MOTION";
 
+/// The rows of one inspector (`hint` after a row puts a line under it saying what it does).
 #[derive(Default)]
 struct Rows {
     out: Vec<StudioField>,
@@ -85,6 +86,12 @@ struct Rows {
 }
 
 impl Rows {
+    /// A line under the row just added, saying what it does.
+    fn hint(&mut self, text: &str) {
+        if let Some(f) = self.out.last_mut() {
+            f.hint = text.into();
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     fn push(&mut self, key: String, label: &str, group: &str, kind: i32, value: f32, range: (f32, f32, f32), unit: &str, options: &[&str], swatch: Color) {
         let first = self.group != group;
@@ -104,6 +111,7 @@ impl Rows {
             options: ModelRc::new(VecModel::from(options.iter().map(|o| SharedString::from(*o)).collect::<Vec<_>>())),
             swatch,
             thumb: Default::default(),
+            hint: Default::default(),
         });
     }
     fn switch(&mut self, key: &str, label: &str, group: &str, on: bool) {
@@ -166,6 +174,7 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
     creator::plugin(|p| {
         let mut r = Rows::default();
         r.switch("pg.hide", "Hide page picture", PAGE, ps::hides_image(p, page));
+        r.hint("Shows what's behind it instead, such as the wave.");
         let mut scroll = vec!["Theme default", "Stock"];
         scroll.extend(SCROLL_NAMES);
         let at = match ps::page_scroll(p, page) {
@@ -174,6 +183,7 @@ pub fn page_rows(page: u32) -> Vec<StudioField> {
             Some(id) => ps::scroll_effect(p, id).map(|e| 2 + pos(&SCROLL_EFFECTS, &e.as_str())).unwrap_or(0),
         };
         r.choice("pg.scroll", "Scroll", PAGE, &scroll, at);
+        r.hint("How the icons move as you swipe to and from this page.");
         r.button("reset.page", &format!("Reset page {page} to stock"), RESET);
         r.out
     })
@@ -188,17 +198,21 @@ pub fn theme_rows() -> Vec<StudioField> {
         let d = ps::default_scroll(p);
         let at = if d == 0 { 0 } else { ps::scroll_effect(p, d).map(|e| 1 + pos(&SCROLL_EFFECTS, &e.as_str())).unwrap_or(0) };
         r.choice("th.scroll", "Default scroll", THEME, &def, at);
+        r.hint("How the icons move as you swipe between pages.");
         let app = ps::setting(p, "AppPageAnimation", "effects").unwrap_or_default();
         let at = APP_PAGE_EFFECTS.iter().position(|e| *e == app).map(|i| i + 1).unwrap_or(0);
         r.choice("th.app", "LiveArea swipe", THEME, &["Stock", "Cube in", "Shrink"], at);
+        r.hint("How opened apps' pages slide in.");
         let depth = ps::setting(p, "MotionDepth", "style");
         // (the element without a style is Float, as the plugin reads it)
         let present = ps::setting(p, "MotionDepth", "strength").is_some();
         r.choice("th.depth", "Tilt motion", THEME, &DEPTH, depth.map(|s| pos(&DEPTH_KEYS, &s.as_str())).unwrap_or(if present { 1 } else { 0 }));
+        r.hint("The icons lean as you tilt the Vita.");
         let st = ps::setting(p, "MotionDepth", "strength").map(|s| pos(&STRENGTH_KEYS, &s.as_str())).unwrap_or(1);
         r.choice("th.depth_strength", "Tilt strength", THEME, &STRENGTHS, st);
         let lay = ps::setting(p, "IconLayout", "layout").map(|s| pos(&LAYOUT_KEYS, &s.as_str())).unwrap_or(0);
         r.choice("th.layout", "Icon layout", THEME, &LAYOUTS, lay);
+        r.hint("Arranges the icons on a curved page.");
         let st = ps::setting(p, "IconLayout", "strength").map(|s| pos(&STRENGTH_KEYS, &s.as_str())).unwrap_or(1);
         r.choice("th.layout_strength", "Layout strength", THEME, &STRENGTHS, st);
         let fl = ps::setting(p, "IconLayout", "folders").map(|s| pos(&LAYOUT_KEYS, &s.as_str())).unwrap_or(0);
@@ -218,6 +232,7 @@ pub fn theme_rows() -> Vec<StudioField> {
         // Screen shake: its own switch, then what it follows and how hard
         let shake = ps::music_ui(p, "screenShake");
         r.switch("sh.on", "Screen shake", SHAKE, shake.is_some());
+        r.hint("The icons shake together with the music.");
         if let Some((band, nums)) = &shake {
             let at = ps::MUSIC_BANDS.iter().position(|n| n == band).unwrap_or(0);
             r.choice("sh.band", "Follows", SHAKE, &BAND_NAMES[1..], at);
@@ -258,6 +273,7 @@ pub fn wave_rows(page: u32) -> Vec<StudioField> {
         let names: Vec<&str> = presets.iter().map(String::as_str).collect();
         // (loading one replaces every value)
         r.choice("cw.base", "Preset", PICK, &names, custom_waves::based_on(node));
+        r.hint("Starts from one of the Vita's own waves (replaces every value).");
         let v = custom_waves::values(node);
 
         for (i, f) in WAVE_FIELDS.iter().enumerate() {

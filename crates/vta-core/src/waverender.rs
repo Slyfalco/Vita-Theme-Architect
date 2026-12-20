@@ -487,6 +487,8 @@ pub enum Edit<'a> {
     Sky(&'a str, String),
     AddLayer,
     RemoveLayer(usize),
+    /// Two layers trade places (layer 0 is drawn at the back).
+    SwapLayers(usize, usize),
 }
 
 /// Changes a `<WaveRender>` element; everything else in it (music, comments) stays.
@@ -552,6 +554,19 @@ pub fn edit(wr: &mut XmlNode, e: Edit) {
                 keep
             });
         }
+        Edit::SwapLayers(a, b) => {
+            materialize_layers(wr);
+            let XmlNode::Element { children, .. } = wr else { return };
+            let at: Vec<usize> = children
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| matches!(c, XmlNode::Element { name, .. } if name == "Layer"))
+                .map(|(k, _)| k)
+                .collect();
+            if let (Some(&x), Some(&y)) = (at.get(a), at.get(b)) {
+                children.swap(x, y);
+            }
+        }
     }
 }
 
@@ -574,13 +589,13 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         key: "ps3",
         name: "PS3 style",
-        about: "The PS3 wave as the console draws it: one soft glowing sheet that slowly rocks and folds, with fine specks drifting off it. Colours from the PS3's December evening.",
+        about: "A soft glowing sheet that rocks and folds, with glinting specks, like the PS3.",
         xml: r#"<WaveRender area="0 40 960 480" blend="add" speedMusic="level 0.4" color="1 0.92 0.9" edge="1 0.92 0.9"><Sky top="0.34 0.23 0.22" horizon="0.37 0.26 0.25" bottom="0.40 0.30 0.29" at="0.55" glow="0.15 1.4 1.0 0.24 0.23 0.22" glow2="1.0 0.25 0.55 0.13 0.12 0.12"/><Layer style="surface" count="48" thickness="0.035" tilt="0.13" height="0.26" y="0.63" alpha="0.65" glow="0.42" speed="2" waves="1.1" phase="5"/><Layer style="sparkle" count="64" thickness="0.016" height="0.12" y="0.5" waves="1.1" speed="2" alpha="1" glow="0.3"/></WaveRender>"#,
     },
     Preset {
         key: "psp",
         name: "PSP style",
-        about: "The PSP wave: its start-up after a boot or theme change, then one long wave drifting slowly right with soft glowing sheets riding on it, warm light fading below, on the PSP's December red.",
+        about: "The PSP's long drifting wave and glowing sky, with its start-up after a boot.",
         xml: r#"<WaveRender area="0 40 960 480" blend="add" intro="psp" color="1 0.6 0.35" edge="1 0.75 0.62"><Sky top="0.72 0.08 0.06" horizon="0.82 0.09 0.02" bottom="0.95 0.26 0.08" at="0.62" glow="0 0 0.7 -0.16 -0.02 -0.02"/><Layer style="crest" thickness="0.08" height="0.14" y="0.645" waves="0.2" speed="0.75" alpha="0.14" glow="0.3"/><Layer style="crest" thickness="0.068" height="0.12" y="0.71" waves="0.18" speed="0.7" phase="0.6" alpha="0.12" glow="0.28"/><Layer style="crest" thickness="0.057" height="0.06" y="0.88" waves="0.25" speed="0.6" phase="2" alpha="0.07" glow="0.18"/></WaveRender>"#,
     },
     Preset {
@@ -802,6 +817,22 @@ mod designer_tests {
         assert_eq!(l.style, 4);
         assert_eq!(l.color, [0.2, 1.0, 0.0]);
         println!("edge {:?} alpha {} glow {}", l.edge, l.alpha, l.glow);
+    }
+
+    /// Moving a layer to the front: the two trade places, everything else stays.
+    #[test]
+    fn layers_trade_places() {
+        let p = PRESETS.iter().find(|p| p.key == "ps3").unwrap();
+        let XmlNode::Element { mut children, .. } = p.effect() else { panic!() };
+        let wr = &mut children[0];
+        let before = read(wr).unwrap();
+        edit(wr, Edit::SwapLayers(0, 1));
+        let after = read(wr).unwrap();
+        assert_eq!(after.layers, before.layers);
+        assert_eq!(after.layer[0].style, before.layer[1].style);
+        assert_eq!(after.layer[1].style, before.layer[0].style);
+        assert_eq!(after.layer[0].color, before.layer[1].color);
+        assert!(read_sky(wr).is_some(), "the sky stays");
     }
 }
 
