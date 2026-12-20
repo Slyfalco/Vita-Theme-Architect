@@ -1119,13 +1119,14 @@ component ExampleCard inherits Rectangle {
 component AddKindCard inherits Rectangle {
     in property <StudioAddKind> item;
     callback picked(string);
-    height: 76px;
+    // (as tall as its text needs, so nothing spills out in a narrow panel)
+    height: max(76px, row.preferred-height);
     border-radius: 10px;
     background: touch.has-hover && root.item.enabled ? Palette.surface3 : Palette.surface2;
     border-width: 1px;
     border-color: touch.has-hover && root.item.enabled ? Palette.accent.transparentize(30%) : Palette.outline.transparentize(50%);
     opacity: root.item.enabled ? 1 : 0.6;
-    HorizontalLayout {
+    row := HorizontalLayout {
         padding: 14px;
         spacing: 14px;
         VerticalLayout {
