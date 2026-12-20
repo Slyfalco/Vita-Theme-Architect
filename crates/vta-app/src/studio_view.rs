@@ -2985,7 +2985,7 @@ fn tick_frame(app: &AppWindow) {
         if st.stage_key != key {
             let restart = st.stage_key.0 != key.0;
             if st.stage_key.0 == usize::MAX {
-                // "Page comes into view"
+                // "Replay page entrance"
                 st.stage.replay();
             }
             let mut fx = creator::page_effects_preview(page_no(key.0), &st.hidden);
