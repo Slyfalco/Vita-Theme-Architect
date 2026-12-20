@@ -70,6 +70,8 @@ pub struct WaveFx {
     pub layers: i32,
     /// `blend="add"`.
     pub add: i32,
+    /// `intro="psp"`: the PSP's start-up, once after a boot or theme change (INTRO_*).
+    pub intro: i32,
     pub layer: [Layer; LAYERS],
 }
 
@@ -86,7 +88,11 @@ pub struct Sky {
     pub amt: f32,
     /// glow / glow2 = "x y radius r g b": a soft round light added (radius 0 = none)
     pub glow: [[f32; 6]; 2],
+    /// Its WaveRender's `intro` (the start-up starts when the sky shows, if first).
+    pub intro: i32,
 }
+
+pub const INTRO_PSP: i32 = 1;
 
 extern "C" {
     fn vta_app_wr_layout(o: *mut i32);
@@ -96,6 +102,60 @@ extern "C" {
     fn vta_app_wr_music(playing: i32, level: f32, bass: f32, mid: f32, treble: f32, beat: f32, peak: f32, bars: *const f32);
     fn vta_app_wr_frame(v: *mut std::ffi::c_void, f: i32, rgba: *mut u8);
     fn vta_app_wr_free(v: *mut std::ffi::c_void);
+    fn vta_app_wr_intro(kind: i32, e: f32);
+    fn vta_app_wr_stars(out: *mut f32);
+}
+
+/// How many sharp specks a WaveRender's first sparkle layer hands to sprites (the plugin's VTA_STARS).
+pub const STARS: usize = 60;
+
+/// The frame drawn last's sharp specks as the plugin's sprites draw them on the 960x544 screen: each
+/// pixel they touch with its colour and strength (0..1, times the wave's own `alpha`).
+pub fn for_each_star_pixel(g: &WaveFx, alpha: f32, mut put: impl FnMut(usize, usize, [f32; 3], f32)) {
+    let Some(l) = g.layer[..g.layers as usize].iter().find(|l| STYLES.get(l.style as usize) == Some(&"sparkle")) else { return };
+    let mut s = [0f32; STARS * 5];
+    unsafe { vta_app_wr_stars(s.as_mut_ptr()) };
+    let col = l.color.map(|c| 0.55 + 0.45 * c);
+    let [ax, ay, aw, ah] = g.area;
+    const TINT: [[f32; 3]; 3] = [[1.0, 0.86, 0.55], [0.78, 0.88, 1.0], [1.0, 0.8, 0.9]];
+    for st in s.chunks(5) {
+        let a = (st[2] * alpha).min(1.0);
+        if a < 0.01 {
+            continue;
+        }
+        // the plugin's dot: 8x8 drawn 8 pixels wide on whole pixels (a 2x2 core, a soft glow); a
+        // glint tinted like the flake (gold / pale blue / pink)
+        let tn = TINT[(st[3] * 2.999) as usize];
+        let c: [f32; 3] = std::array::from_fn(|i| col[i] + (tn[i] - col[i]) * st[4]);
+        // drawn 8 + 8 x glint pixels wide (its glare grows as it flashes): the texture scaled
+        let (cx, cy) = ((ax + st[0] * aw + 0.5).floor(), (ay + st[1] * ah + 0.5).floor());
+        let s = (8.0 + 8.0 * st[4]) / 8.0;
+        let r = (4.0 * s).ceil() as i32;
+        for py in -r..r {
+            for px in -r..r {
+                // the texel under this pixel's centre (bilinear like the GPU is close enough at these sizes)
+                let (dx, dy) = ((px as f32 + 0.5) / s, (py as f32 + 0.5) / s);
+                let d = (dx * dx + dy * dy).sqrt();
+                let h = if d < 0.8 { 1.0 } else if d > 4.0 { 0.0 } else { 0.5 * (1.0 - (d - 0.7) / 3.3).powi(2) };
+                let (x, y) = (cx as i32 + px, cy as i32 + py);
+                if h > 0.0 && (0..960).contains(&x) && (0..544).contains(&y) {
+                    put(x as usize, y as usize, c, a * h);
+                }
+            }
+        }
+    }
+}
+
+/// Where the drawing code's start-up clock is (`e` < 0: none): the app's stand-in for the plugin's.
+pub fn set_intro_time(kind: i32, e: f32) {
+    unsafe { vta_app_wr_intro(kind, e) }
+}
+
+fn intro_word(a: &[(String, String)]) -> i32 {
+    match attr(a, "intro").map(str::trim) {
+        Some("psp") => INTRO_PSP,
+        _ => 0,
+    }
 }
 
 /// Whether these Rust structs match the compiled C ones.
@@ -271,6 +331,7 @@ pub fn read(wr: &XmlNode) -> Option<WaveFx> {
     let mut d = default_layer();
     read_layer(a, &mut d);
     g.add = (attr(a, "blend").map(str::trim) == Some("add")) as i32;
+    g.intro = intro_word(a);
     for la in layer_elements(children).take(LAYERS) {
         let l = &mut g.layer[g.layers as usize];
         *l = d;
@@ -299,7 +360,7 @@ pub fn read(wr: &XmlNode) -> Option<WaveFx> {
 
 /// The `<Sky>` inside a WaveRender, and its area (the whole screen unless set).
 pub fn read_sky(wr: &XmlNode) -> Option<(Sky, [f32; 4])> {
-    let XmlNode::Element { children, .. } = wr else { return None };
+    let XmlNode::Element { children, attrs: wa, .. } = wr else { return None };
     let XmlNode::Element { attrs: a, .. } =
         children.iter().find(|c| matches!(c, XmlNode::Element { name, .. } if name == "Sky"))?
     else {
@@ -325,6 +386,7 @@ pub fn read_sky(wr: &XmlNode) -> Option<(Sky, [f32; 4])> {
     if let Some((b, m)) = band_attr(a, "music") {
         (y.band, y.amt) = (b, m);
     }
+    y.intro = intro_word(wa);
     let mut area = [0.0, 0.0, 960.0, 544.0];
     if let Some(v) = attr(a, "area").map(floats) {
         for (i, x) in v.into_iter().take(4).enumerate() {
@@ -518,8 +580,8 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         key: "psp",
         name: "PSP style",
-        about: "The PSP wave: two or three nearly flat sheets that slowly rise, fall and tilt together, each edge a soft glow with warm light fading below it, on the PSP's December red.",
-        xml: r#"<WaveRender area="0 40 960 480" blend="add" color="1 0.6 0.35" edge="1 0.75 0.62"><Sky top="0.72 0.08 0.06" horizon="0.82 0.09 0.02" bottom="0.95 0.26 0.08" at="0.62" glow="0 0 0.7 -0.16 -0.02 -0.02"/><Layer style="crest" thickness="0.08" height="0.14" y="0.645" waves="0.2" speed="0.75" alpha="0.14" glow="0.3"/><Layer style="crest" thickness="0.068" height="0.12" y="0.71" waves="0.18" speed="0.7" phase="0.6" alpha="0.12" glow="0.28"/><Layer style="crest" thickness="0.057" height="0.06" y="0.88" waves="0.25" speed="0.6" phase="2" alpha="0.07" glow="0.18"/></WaveRender>"#,
+        about: "The PSP wave: its start-up after a boot or theme change, then one long wave drifting slowly right with soft glowing sheets riding on it, warm light fading below, on the PSP's December red.",
+        xml: r#"<WaveRender area="0 40 960 480" blend="add" intro="psp" color="1 0.6 0.35" edge="1 0.75 0.62"><Sky top="0.72 0.08 0.06" horizon="0.82 0.09 0.02" bottom="0.95 0.26 0.08" at="0.62" glow="0 0 0.7 -0.16 -0.02 -0.02"/><Layer style="crest" thickness="0.08" height="0.14" y="0.645" waves="0.2" speed="0.75" alpha="0.14" glow="0.3"/><Layer style="crest" thickness="0.068" height="0.12" y="0.71" waves="0.18" speed="0.7" phase="0.6" alpha="0.12" glow="0.28"/><Layer style="crest" thickness="0.057" height="0.06" y="0.88" waves="0.25" speed="0.6" phase="2" alpha="0.07" glow="0.18"/></WaveRender>"#,
     },
     Preset {
         key: "vita",
@@ -804,19 +866,28 @@ mod looks {
         let node = crate::theme::node_from_xml(doc.root_element());
         let g = read(&node).unwrap();
         let sky = read_sky(&node);
+        let intro = std::env::var_os("VTA_LOOKS_INTRO").is_some() && g.intro != 0;
         let mut sim = WaveSim::new(&g).unwrap();
         let steps = (gap / 0.05).round() as usize;
+        let mut e = 0.0f32;
         for k in 0..frames {
-            for _ in 0..if k == 0 { 40 } else { steps } {
+            for _ in 0..if k == 0 { if intro { 0 } else { 40 } } else { steps } {
                 sim.step(0.05);
+                e += 0.05;
+                if intro {
+                    set_intro_time(g.intro, e);
+                }
                 let _ = sim.draw();
+            }
+            if intro {
+                set_intro_time(g.intro, e);
             }
             let (w, h, px) = sim.draw();
             let mut im = image::RgbImage::new(960, 544);
             for y in 0..544u32 {
                 for x in 0..960u32 {
                     let bg = sky.as_ref().map(|(s, _)| sky_at(s, x as f32 / 959.0, y as f32 / 543.0)).unwrap_or([0.0, 0.0, 0.0]);
-                    let mut c = [bg[0] * 255.0, bg[1] * 255.0, bg[2] * 255.0];
+                    let mut c = [bg[0].clamp(0.0, 1.0) * 255.0, bg[1].clamp(0.0, 1.0) * 255.0, bg[2].clamp(0.0, 1.0) * 255.0];
                     let (fx, fy) = ((x as f32 - g.area[0]) / g.area[2], (y as f32 - g.area[1]) / g.area[3]);
                     if (0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy) {
                         let i = ((((fy * h as f32) as u32) * w + (fx * w as f32) as u32) * 4) as usize;
@@ -828,8 +899,74 @@ mod looks {
                     im.put_pixel(x, y, image::Rgb([c[0].min(255.0) as u8, c[1].min(255.0) as u8, c[2].min(255.0) as u8]));
                 }
             }
+            for_each_star_pixel(&g, 1.0, |x, y, col, a| {
+                let p = im.get_pixel_mut(x as u32, y as u32);
+                for ch in 0..3 {
+                    p.0[ch] = (p.0[ch] as f32 * (1.0 - a) + col[ch] * 255.0 * a).min(255.0) as u8;
+                }
+            });
             im.save(std::path::Path::new(&out).join(format!("seq{k}.png"))).unwrap();
         }
+        set_intro_time(0, -1.0);
+    }
+
+    /// VTA_LOOKS_SEQ + VTA_LOOKS_XML (two lines: from, to): the swipe from one to the other (a
+    /// morph over SWITCH secs) and, if the second has an intro, its start-up once the morph is done.
+    /// seqN.png every 0.1 s; prints how far the picture changed each frame (motion).
+    #[test]
+    #[ignore]
+    fn render_morph_intro() {
+        let (Some(out), Some(f)) = (std::env::var_os("VTA_LOOKS_SEQ"), std::env::var_os("VTA_LOOKS_XML")) else { return };
+        let text = std::fs::read_to_string(f).unwrap();
+        let fx: Vec<(WaveFx, Option<(Sky, [f32; 4])>)> = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with('<'))
+            .map(|l| {
+                let doc = roxmltree::Document::parse(l).unwrap();
+                let n = crate::theme::node_from_xml(doc.root_element());
+                (read(&n).unwrap(), read_sky(&n))
+            })
+            .collect();
+        let (a, b) = (&fx[0], &fx[1]);
+        let mut sim = WaveSim::new(&a.0).unwrap();
+        for _ in 0..40 {
+            sim.step(0.05);
+            let _ = sim.draw();
+        }
+        let secs = 1.1f32;
+        sim.morph(&b.0, secs);
+        let mut prev: Option<Vec<u8>> = None;
+        for k in 0..45 {
+            let t = k as f32 * 0.1;
+            set_intro_time(b.0.intro, if t < secs { 0.0 } else { t - secs });
+            sim.step(0.1);
+            let (w, h, px) = sim.draw();
+            let sky = if t < secs { &a.1 } else { &b.1 };
+            let mut im = image::RgbImage::new(480, 272);
+            for y in 0..272u32 {
+                for x in 0..480u32 {
+                    let bg = sky.as_ref().map(|(s, _)| sky_at(s, x as f32 / 479.0, y as f32 / 271.0)).unwrap_or([0.0; 3]);
+                    let mut c = bg.map(|v| v * 255.0);
+                    let g = &b.0;
+                    let (fx, fy) = ((x as f32 * 2.0 - g.area[0]) / g.area[2], (y as f32 * 2.0 - g.area[1]) / g.area[3]);
+                    if (0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy) {
+                        let i = ((((fy * h as f32) as u32) * w + (fx * w as f32) as u32) * 4) as usize;
+                        let al = px[i + 3] as f32 / 255.0;
+                        for ch in 0..3 {
+                            c[ch] += px[i + ch] as f32 * al;
+                        }
+                    }
+                    im.put_pixel(x, y, image::Rgb(c.map(|v| v.min(255.0) as u8)));
+                }
+            }
+            let motion = prev.as_ref().map_or(0.0, |p| {
+                p.iter().zip(px.iter()).map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as f64).sum::<f64>() / px.len() as f64
+            });
+            println!("t {t:.1} motion {motion:.2}");
+            prev = Some(px);
+            im.save(std::path::Path::new(&out).join(format!("seq{k}.png"))).unwrap();
+        }
+        set_intro_time(0, -1.0);
     }
 
     #[test]

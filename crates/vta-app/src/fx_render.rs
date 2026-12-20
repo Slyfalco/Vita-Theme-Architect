@@ -550,6 +550,14 @@ impl FxStage {
                             let area = sim.fx().area;
                             let (w, h, raw) = sim.draw();
                             draw_picture(&mut px, &raw, w as usize, h as usize, area);
+                            // its sharp specks: sprites at the screen's resolution, as on the Vita
+                            waverender::for_each_star_pixel(sim.fx(), 1.0, |x, y, col, a| {
+                                let d = &mut px[y * W as usize + x];
+                                let (sa, inv) = ((a * 255.0) as u32, 255 - (a * 255.0) as u32);
+                                let mix = |o: u8, c: f32| ((o as u32 * inv + (c * 255.0) as u32 * sa) / 255) as u8;
+                                (d.r, d.g, d.b) = (mix(d.r, col[0]), mix(d.g, col[1]), mix(d.b, col[2]));
+                                d.a = (d.a as u32 + ((255 - d.a as u32) * sa) / 255) as u8;
+                            });
                             *cache = Some((frame, px));
                         }
                         let src = &cache.as_ref().unwrap().1;

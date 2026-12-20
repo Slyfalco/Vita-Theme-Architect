@@ -1091,7 +1091,7 @@ fn music_ui(p: &PluginData, bands: &crate::music::Bands) -> (f32, [f32; 3], [f32
     (scale, tint("iconTint"), tint("statusTint"))
 }
 
-/// The theme's MusicUI screenShake at `t` seconds, as the plugin moves the pages: (x, y) in Vita
+/// The theme's MusicUI screenShake at `t` seconds, as the plugin moves the icons: (x, y) in Vita
 /// screen pixels. The plugin's rumble: four sines, up to 16 px at full music and sensitivity 1.
 fn screen_shake(p: &PluginData, bands: &crate::music::Bands, t: f32) -> (f32, f32) {
     use vta_core::plugin_settings as ps;

@@ -1508,8 +1508,8 @@ export component VitaStage inherits Rectangle {
     property <bool> strip-turns: root.app-anim && root.la-index >= 0 && root.la-index < root.bubbles.length
         && root.card-in >= 1 && root.la-close-at < 0 && root.la-strip > -0.999 && root.la-strip < -0.001;
     Image {
-        x: root.home-x + root.sx;
-        y: root.sy;
+        x: root.home-x; // the picture stays still in a shake (only the icons shake, as on the Vita)
+        y: 0;
         width: root.width;
         height: root.height;
         source: root.wall-from < root.pages.length ? root.pages[root.wall-from] : @image-url("");
@@ -1518,8 +1518,8 @@ export component VitaStage inherits Rectangle {
         opacity: 1 - clamp((root.t - root.wall-at) / 200, 0, 1);
     }
     Image {
-        x: root.home-x + root.sx;
-        y: root.sy;
+        x: root.home-x; // the picture stays still in a shake (only the icons shake, as on the Vita)
+        y: 0;
         width: root.width;
         height: root.height;
         source: root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url("");

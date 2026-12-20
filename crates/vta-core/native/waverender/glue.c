@@ -29,6 +29,7 @@ typedef struct vta_video {
 	vta_wavefx mo_from, mo_to, mo_req;
 	float mo_t0, mo_secs, mo_req_secs;
 	int morphing;
+	float psp_off;
 	volatile unsigned mo_seq, mo_seen;
 } vta_video;
 
@@ -52,6 +53,31 @@ float music_band(const vta_music *m, int band) {
 int vta_music_on(int what) {
 	(void)what;
 	return 1;
+}
+
+/* the start-up clock: the app sets where it is (the plugin's runs from when the wave shows) */
+static int intro_kind_now;
+static float intro_e_now = -1.0f;
+float vta_intro_time(int kind) {
+	return kind && kind == intro_kind_now ? intro_e_now : -1.0f;
+}
+void vta_intro_hold(int kind) {
+	(void)kind; /* the app sets the clock itself */
+}
+void vta_app_wr_intro(int kind, float e) {
+	intro_kind_now = kind, intro_e_now = e;
+}
+
+/* the sharp specks of the frame drawn last (the plugin keeps a list per picture) */
+static vta_star app_stars[VTA_STARS];
+static vta_star *wr_stars_for(vta_video *v, const unsigned char *pix) {
+	(void)v, (void)pix;
+	return app_stars;
+}
+void vta_app_wr_stars(float *out) {
+	for (int i = 0; i < VTA_STARS; i++)
+		out[5 * i] = app_stars[i].x, out[5 * i + 1] = app_stars[i].y, out[5 * i + 2] = app_stars[i].a,
+		              out[5 * i + 3] = app_stars[i].r, out[5 * i + 4] = app_stars[i].g;
 }
 
 #include "wr_extract.c"
