@@ -95,6 +95,8 @@ export struct StudioExample {
     name: string,
     about: string,
     thumb: image,
+    // one of the user's own presets: it can be deleted
+    mine: bool,
 }
 
 export global Studio {
@@ -127,6 +129,12 @@ export global Studio {
     in property <string> inspector-note;
     // something shown in the inspector differs from how it was: "Reset all" shows
     in property <bool> any-changed;
+    // an effect itself is picked: it can be varied or saved as the user's own preset
+    in property <bool> effect-tools;
+    callback vary();
+    callback save-preset();
+    // a preset of the user's deleted (by its picker key)
+    callback delete-preset(string);
     // an inspector group folded away / shown (by name)
     callback toggle-group(string);
     // a value back to how it was / every value shown back to how it was
@@ -137,6 +145,12 @@ export global Studio {
     in property <[StudioAddKind]> add-kinds;
     in property <string> add-kind;
     in property <[StudioExample]> add-options;
+    // an option pointed at in the picker (""), shown on the page in the preview
+    callback hover-option(string);
+    // the page picture's main colours, and whether new things take them
+    in property <[color]> page-colors;
+    in property <bool> use-page-colors;
+    callback set-use-page-colors(bool);
     // the canvas
     in property <image> wave;
     in property <image> picture;
@@ -941,6 +955,16 @@ component ExampleCard inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.picked(root.item.key); }
+        // (pointed at: it shows on the page in the preview, as it would look)
+        changed has-hover => { Studio.hover-option(self.has-hover ? root.item.key : ""); }
+    }
+    if root.item.mine: IconBtn {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        scale: 0.75;
+        icon: Icons.delete;
+        tooltip: "Delete this preset";
+        clicked => { Studio.delete-preset(root.item.key); }
     }
 }
 
@@ -991,6 +1015,109 @@ component AddKindCard inherits Rectangle {
         mouse-cursor: root.item.enabled ? pointer : default;
         clicked => {
             if root.item.enabled { root.picked(root.item.key); }
+        }
+    }
+}
+
+// The Add picker: what to add, then Blank or an example to start from. Pointing at one shows
+// it on the page in the preview; clicking adds it.
+component AddPanel inherits VerticalLayout {
+    padding: 16px;
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 6px;
+        if Studio.add-kind != "": IconBtn {
+            icon: Icons.arrow-back;
+            tooltip: "Back";
+            clicked => { Studio.add-kind = ""; Studio.hover-option(""); }
+        }
+        Text {
+            text: Studio.add-kind == "" ? "Add to page " + (Studio.page + 1)
+                : Studio.add-kind == "particles" ? "Particles"
+                : Studio.add-kind == "render" ? "Wave render" : "Custom wave";
+            color: Palette.text-hi;
+            font-size: Type.headline-md;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        IconBtn {
+            icon: Icons.close;
+            tooltip: "Close (nothing is added)";
+            clicked => { Studio.adding = false; Studio.hover-option(""); }
+        }
+    }
+    if Studio.add-kind == "": VerticalLayout {
+        spacing: 10px;
+        alignment: start;
+        vertical-stretch: 1;
+        for k in Studio.add-kinds: AddKindCard {
+            item: k;
+            picked(key) => { Studio.pick-kind(key); }
+        }
+        Text {
+            text: "A page shows either a custom wave or a wave render, not both.";
+            color: Palette.text-lo;
+            font-size: Type.label-md;
+            wrap: word-wrap;
+        }
+    }
+    if Studio.add-kind != "": Text {
+        text: "Point at one to see it on the page; click to add it.";
+        color: Palette.text-mid;
+        font-size: Type.body-sm;
+        wrap: word-wrap;
+    }
+    // (new particles and wave renders can take the page picture's own colours)
+    if Studio.add-kind != "" && Studio.add-kind != "custom" && Studio.page-colors.length > 0: Rectangle {
+        height: colours.preferred-height;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Palette.outline;
+        background: Palette.surface2.transparentize(40%);
+        colours := VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Use this page's colours";
+                    color: Palette.text-mid;
+                    font-size: Type.body-sm;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Toggle {
+                    checked: Studio.use-page-colors;
+                    toggled(on) => { Studio.set-use-page-colors(on); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                for c in Studio.page-colors: Rectangle {
+                    height: 18px;
+                    horizontal-stretch: 1;
+                    border-radius: 4px;
+                    background: c;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+                }
+            }
+        }
+    }
+    if Studio.add-kind != "": ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        VerticalLayout {
+            alignment: start;
+            spacing: 8px;
+            padding-right: 10px;
+            for o in Studio.add-options: ExampleCard {
+                item: o;
+                wide: Studio.add-kind != "particles";
+                picked(k) => { Studio.add-option(k); }
+            }
         }
     }
 }
@@ -1302,10 +1429,11 @@ export component StudioPage inherits Rectangle {
                 }
                     }
             }
-            // Inspector
+            // Inspector (the Add picker takes its place while it's open, so the preview stays in view)
             Panel {
                 width: Density.narrow ? 330px : 360px;
-                VerticalLayout {
+                if Studio.adding: AddPanel { }
+                if !Studio.adding: VerticalLayout {
                     padding: 16px;
                     spacing: 6px;
                     // what the inspector is about: the page (and its layers) or the whole theme
@@ -1346,6 +1474,26 @@ export component StudioPage inherits Rectangle {
                         font-size: Type.body-sm;
                         wrap: word-wrap;
                     }
+                    if Studio.effect-tools: HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        Btn {
+                            text: "Variation";
+                            icon: Icons.sync;
+                            has-icon: true;
+                            compact: true;
+                            kind: ButtonKind.secondary;
+                            clicked => { Studio.vary(); }
+                        }
+                        Btn {
+                            text: "Save preset";
+                            icon: Icons.add;
+                            has-icon: true;
+                            compact: true;
+                            kind: ButtonKind.secondary;
+                            clicked => { Studio.save-preset(); }
+                        }
+                    }
                     if Studio.any-changed: HorizontalLayout {
                         alignment: start;
                         Btn {
@@ -1368,84 +1516,6 @@ export component StudioPage inherits Rectangle {
                             spacing: 0px;
                             alignment: start;
                             for f in Studio.fields: FieldRow { f: f; }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // The Add picker: what to add, then Blank or an example to start from
-    if Studio.adding: Rectangle {
-        background: #000000a8;
-        TouchArea {
-            clicked => { Studio.adding = false; }
-        }
-        Panel {
-            raised: true;
-            width: min(parent.width - 96px, 900px);
-            height: min(parent.height - 96px, Studio.add-kind == "" ? 380px : 640px);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            // (clicks inside don't close it)
-            TouchArea { }
-            VerticalLayout {
-                padding: 20px;
-                spacing: 14px;
-                HorizontalLayout {
-                    spacing: 10px;
-                    if Studio.add-kind != "": IconBtn {
-                        icon: Icons.arrow-back;
-                        tooltip: "Back";
-                        clicked => { Studio.add-kind = ""; }
-                    }
-                    Text {
-                        text: Studio.add-kind == "" ? "Add to page " + (Studio.page + 1)
-                            : Studio.add-kind == "particles" ? "Particles: start from"
-                            : Studio.add-kind == "render" ? "Wave render: start from" : "Custom wave: start from";
-                        color: Palette.text-hi;
-                        font-size: Type.headline-md;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                    IconBtn {
-                        icon: Icons.close;
-                        tooltip: "Close";
-                        clicked => { Studio.adding = false; }
-                    }
-                }
-                if Studio.add-kind == "": VerticalLayout {
-                    spacing: 10px;
-                    alignment: start;
-                    for k in Studio.add-kinds: AddKindCard {
-                        item: k;
-                        picked(key) => { Studio.pick-kind(key); }
-                    }
-                    Text {
-                        text: "A page shows either a custom wave or a wave render, not both.";
-                        color: Palette.text-lo;
-                        font-size: Type.label-md;
-                    }
-                }
-                if Studio.add-kind != "": options := ScrollView {
-                    vertical-stretch: 1;
-                    content-width: self.visible-width;
-                    VerticalLayout {
-                        alignment: start;
-                        grid := Rectangle {
-                            property <bool> wide: Studio.add-kind != "particles";
-                            property <length> cw: self.wide ? 270px : 250px;
-                            property <length> ch: 84px;
-                            property <int> cols: max(1, floor((options.visible-width - 12px + 12px) / (self.cw + 12px)));
-                            height: ceil(Studio.add-options.length / self.cols) * (self.ch + 12px);
-                            for o[i] in Studio.add-options: ExampleCard {
-                                x: mod(i, grid.cols) * (grid.cw + 12px);
-                                y: floor(i / grid.cols) * (grid.ch + 12px);
-                                width: grid.cw;
-                                item: o;
-                                wide: grid.wide;
-                                picked(k) => { Studio.add-option(k); }
-                            }
                         }
                     }
                 }

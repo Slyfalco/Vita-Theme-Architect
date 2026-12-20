@@ -53,6 +53,12 @@ struct State {
     /// The last change's kind and time: more of the same straight after (a slider being dragged,
     /// a number being typed) joins it as one step.
     last_step: Option<(String, Instant)>,
+    /// The picker's option being pointed at: shown on the page in the preview (the effect, and
+    /// its picture for particles).
+    trial: Option<(XmlNode, Option<std::path::PathBuf>)>,
+    /// Page pictures' main colours (by picture), and whether new things take them.
+    palettes: HashMap<String, Vec<[f32; 3]>>,
+    use_colours: bool,
     pictures: HashMap<String, Image>,
     last: Instant,
     /// The preview's clock (it stops while paused), and what a paused frame last showed.
@@ -80,6 +86,9 @@ thread_local! {
         undo: Vec::new(),
         redo: Vec::new(),
         last_step: None,
+        trial: None,
+        palettes: HashMap::new(),
+        use_colours: false,
         pictures: HashMap::new(),
         last: Instant::now(),
         clock: 0.0,
@@ -1218,6 +1227,7 @@ fn refresh_inspector(app: &AppWindow) {
     }
     s.set_fields(ModelRc::from(ST.with(|st| st.borrow().fields.clone())));
     s.set_show_area(false);
+    s.set_effect_tools(selected_emitter(app).is_some() || (selected_wave(app).is_some() && selected_sub(app).is_none() && !sky_selected(app)));
     if let Some(e) = selected_emitter(app) {
         let was = baseline(e.id).as_ref().and_then(Emitter::read);
         let mut rows = was.as_ref().map(|b| emitter_quick(&e, b)).unwrap_or_default();
@@ -1602,7 +1612,7 @@ fn example_picture(ex: &effects::Example) -> Result<String, String> {
     unreachable!()
 }
 
-fn add_particles(app: &AppWindow, ex: &Example) {
+fn add_particles(app: &AppWindow, ex: &Example, coloured: bool) {
     let page = page_no(ST.with(|s| s.borrow().page));
     let name = match example_picture(ex) {
         Ok(n) => n,
@@ -1611,9 +1621,36 @@ fn add_particles(app: &AppWindow, ex: &Example) {
     let ours = std::env::temp_dir().join("vta_studio").join(format!("{}.png", ex.key));
     let known = creator::plugin_file(&name).is_some();
     let added = creator::edit_plugin(app, |p, files| {
-        let r = effects::add_effect(p, page, ex.node(&name));
+        let mut node = ex.node(&name);
+        if coloured {
+            recolour(&mut node, &page_palette());
+        }
+        let r = effects::add_effect(p, page, node);
         if r.is_ok() && !known {
             files.insert(name.clone(), ours.to_string_lossy().into_owned());
+        }
+        r
+    });
+    after_add(app, added);
+}
+
+/// The user's preset `key` added to the page (particles bring their picture).
+fn add_my_preset(app: &AppWindow, kind: &str, key: &str) {
+    let Some((mut node, pic)) = option_effect(kind, key) else { return };
+    if kind == "render" {
+        return add_wave_render(app, node);
+    }
+    let (Some(mut e), Some(pic)) = (Emitter::read(&node), pic) else { return };
+    let want = e.image.rsplit_once('_').filter(|(t, _)| t.chars().all(|c| c.is_ascii_digit())).map_or(e.image.clone(), |(_, n)| n.to_string());
+    let name = theme_picture_name(&want, &pic);
+    e.image = name.clone();
+    e.write(&mut node);
+    let page = page_no(ST.with(|s| s.borrow().page));
+    let known = creator::plugin_file(&name).is_some();
+    let added = creator::edit_plugin(app, |p, files| {
+        let r = effects::add_effect(p, page, node);
+        if r.is_ok() && !known {
+            files.insert(name.clone(), pic.to_string_lossy().into_owned());
         }
         r
     });
@@ -1716,20 +1753,36 @@ fn stock_thumb(n: usize) -> Image {
 }
 
 fn option(key: String, name: String, about: String, thumb: Image) -> StudioExample {
-    StudioExample { key: key.into(), name: name.into(), about: about.into(), thumb }
+    StudioExample { key: key.into(), name: name.into(), about: about.into(), thumb, mine: false }
 }
 
 /// The starting points for `kind`: Blank first, then the examples.
 fn add_options(page: usize, kind: &str) -> Vec<StudioExample> {
     match kind {
-        "particles" => std::iter::once(&BLANK)
-            .chain(EXAMPLES.iter())
-            .map(|ex| option(ex.key.into(), ex.name.into(), ex.about.into(), png_image(&ex.picture_png(), (ex.emitter)().color)))
-            .collect(),
+        "particles" => {
+            let mut out = my_options("particles");
+            let tint = |ex: &Example| {
+                option_effect("particles", ex.key).and_then(|(n, _)| Emitter::read(&n)).map_or((ex.emitter)().color, |e| e.color)
+            };
+            out.extend(
+                std::iter::once(&BLANK)
+                    .chain(EXAMPLES.iter())
+                    .map(|ex| option(ex.key.into(), ex.name.into(), ex.about.into(), png_image(&ex.picture_png(), tint(ex)))),
+            );
+            out
+        }
         "render" => {
-            let blank = effects::blank_wave_render();
-            let mut out = vec![option("blank".into(), "Blank".into(), "One plain wave layer to build up.".into(), effect_thumb(&blank))];
-            out.extend(PRESETS.iter().map(|p| option(p.key.into(), p.name.into(), p.about.into(), preset_thumb(p))));
+            let coloured = ST.with(|st| st.borrow().use_colours);
+            let blank = option_effect("render", "blank").map(|n| n.0).unwrap_or_else(effects::blank_wave_render);
+            let mut out = my_options("render");
+            out.push(option("blank".into(), "Blank".into(), "One plain wave layer to build up.".into(), effect_thumb(&blank)));
+            out.extend(PRESETS.iter().map(|p| {
+                let thumb = match option_effect("render", p.key) {
+                    Some((n, _)) if coloured => effect_thumb(&n),
+                    _ => preset_thumb(p),
+                };
+                option(p.key.into(), p.name.into(), p.about.into(), thumb)
+            }));
             out
         }
         "custom" => {
@@ -1763,6 +1816,26 @@ fn add_options(page: usize, kind: &str) -> Vec<StudioExample> {
     }
 }
 
+/// The user's presets of `kind` as picker options ("my:<n>"), drawn as they'd be added.
+fn my_options(kind: &str) -> Vec<StudioExample> {
+    my_presets()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.kind == kind)
+        .filter_map(|(i, p)| {
+            let key = format!("my:{i}");
+            let (node, pic) = option_effect(kind, &key)?;
+            let thumb = match (Emitter::read(&node), pic) {
+                (Some(e), Some(f)) => std::fs::read(f).map(|b| png_image(&b, e.color)).unwrap_or_default(),
+                _ => effect_thumb(&node),
+            };
+            let mut o = option(key, p.name.clone(), "Your preset".into(), thumb);
+            o.mine = true;
+            Some(o)
+        })
+        .collect()
+}
+
 fn values_thumb(v: WaveValues) -> Image {
     let mut w = VitaWave::new(v);
     w.advance(0.13);
@@ -1775,9 +1848,356 @@ fn values_thumb(v: WaveValues) -> Image {
     Image::from_rgba8(buf)
 }
 
+/// A page picture's main colours, darkest first (at most five, each clearly different).
+fn palette_of(src: &str) -> Vec<[f32; 3]> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    if let Some(p) = ST.with(|st| st.borrow().palettes.get(src).cloned()) {
+        return p;
+    }
+    let found = (|| {
+        let img = image::open(src).ok()?.thumbnail(64, 36).to_rgb8();
+        // (colours counted in coarse boxes; each box's average is its colour)
+        let mut boxes: HashMap<(u8, u8, u8), ([f32; 3], u32)> = HashMap::new();
+        for px in img.pixels() {
+            let [r, g, b] = px.0;
+            let e = boxes.entry((r >> 5, g >> 5, b >> 5)).or_insert(([0.0; 3], 0));
+            for (k, v) in [r, g, b].into_iter().enumerate() {
+                e.0[k] += v as f32 / 255.0;
+            }
+            e.1 += 1;
+        }
+        let mut list: Vec<([f32; 3], u32)> = boxes.into_values().map(|(sum, n)| (sum.map(|v| v / n as f32), n)).collect();
+        // (how much of the picture, weighted up for colourful parts: a small bright logo counts)
+        let weight = |b: &([f32; 3], u32)| b.1 as f32 * (0.2 + 2.0 * chroma(b.0));
+        list.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
+        let mut out: Vec<[f32; 3]> = Vec::new();
+        for (c, _) in list {
+            let far = out.iter().all(|o| o.iter().zip(&c).map(|(a, b)| (a - b).abs()).sum::<f32>() > 0.35);
+            if far {
+                out.push(c);
+            }
+            if out.len() == 5 {
+                break;
+            }
+        }
+        out.sort_by(|a, b| luma(*a).total_cmp(&luma(*b)));
+        Some(out)
+    })()
+    .unwrap_or_default();
+    ST.with(|st| st.borrow_mut().palettes.insert(src.to_string(), found.clone()));
+    found
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// How colourful a colour is (0 grey .. 1 full colour).
+fn chroma(c: [f32; 3]) -> f32 {
+    let (hi, lo) = (c.iter().copied().fold(0.0, f32::max), c.iter().copied().fold(1.0, f32::min));
+    hi - lo
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t)
+}
+
+/// The page shown's picture's colours (empty: no picture).
+fn page_palette() -> Vec<[f32; 3]> {
+    let page = ST.with(|st| st.borrow().page);
+    creator::home_pages().get(page).map(|p| palette_of(&p.1)).unwrap_or_default()
+}
+
+/// A new effect given the page's colours: the most colourful one leads (particles' tint, the
+/// front layer), the others follow; a sky goes from the darkest to the lead.
+fn recolour(node: &mut XmlNode, pal: &[[f32; 3]]) {
+    if pal.is_empty() {
+        return;
+    }
+    // (most colourful first: saturation, but not from colours too dark to show it)
+    let vivid = |c: &[f32; 3]| {
+        let hi = c.iter().copied().fold(0.0, f32::max);
+        if hi <= 0.0 { 0.0 } else { chroma(*c) / hi * (hi * 2.0).min(1.0) }
+    };
+    let mut by_colour = pal.to_vec();
+    by_colour.sort_by(|a, b| vivid(b).total_cmp(&vivid(a)));
+    let lead = by_colour[0];
+    let dark = pal[0];
+    if let Some(mut e) = Emitter::read(node) {
+        e.color = mix(lead, [1.0; 3], 0.3);
+        e.write(node);
+        return;
+    }
+    let Some(wr) = effects::child_element_mut(node, "WaveRender") else { return };
+    let Some(fx) = waverender::read(wr) else { return };
+    use waverender::Edit;
+    let n = fx.layers.max(1) as usize;
+    for k in 0..n {
+        // (front layer: the lead; further back: the next colours, a little darker)
+        let c = by_colour.get(n - 1 - k).copied().unwrap_or(lead);
+        let c = if k + 1 == n { lead } else { mix(c, dark, 0.15) };
+        waverender::edit(wr, Edit::Layer(k, "color", waverender::color_text(c)));
+        waverender::edit(wr, Edit::Layer(k, "edge", waverender::color_text(mix(c, [1.0; 3], 0.6))));
+    }
+    if waverender::read_sky(wr).is_some() {
+        waverender::edit(wr, Edit::Sky("top", waverender::color_text(mix(dark, [0.0; 3], 0.3))));
+        waverender::edit(wr, Edit::Sky("horizon", waverender::color_text(mix(dark, lead, 0.45))));
+        waverender::edit(wr, Edit::Sky("bottom", waverender::color_text(mix(dark, [0.0; 3], 0.5))));
+    }
+}
+
+/// The effect option `key` of `kind` would add, as it would be added (the page's colours when
+/// they're on), with its picture for particles.
+fn option_effect(kind: &str, key: &str) -> Option<(XmlNode, Option<std::path::PathBuf>)> {
+    let mine = key.strip_prefix("my:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| my_presets().get(i).cloned());
+    let (mut node, pic) = match kind {
+        _ if mine.is_some() => {
+            let p = mine?;
+            (p.node, p.picture.and_then(|f| Some(presets_dir()?.join(f))))
+        }
+        "particles" => {
+            let ex = std::iter::once(&BLANK).chain(EXAMPLES.iter()).find(|e| e.key == key)?;
+            let name = example_picture(ex).ok()?;
+            let pic = std::env::temp_dir().join("vta_studio").join(format!("{}.png", ex.key));
+            (ex.node(&name), Some(pic))
+        }
+        "render" if key == "blank" => (effects::blank_wave_render(), None),
+        "render" => (PRESETS.iter().find(|p| p.key == key)?.effect(), None),
+        _ => return None,
+    };
+    if ST.with(|st| st.borrow().use_colours) {
+        recolour(&mut node, &page_palette());
+    }
+    Some((node, pic))
+}
+
+/// The preview's version of a picker option (not on the page: its own id).
+fn trial_fx(node: &XmlNode, pic: Option<&std::path::PathBuf>) -> Option<crate::fx_render::StageFx> {
+    use crate::fx_render::StageFx;
+    if let Some(mut e) = Emitter::read(node) {
+        e.id = TRIAL_ID;
+        return pic.map(|f| StageFx::Particles(e, f.clone()));
+    }
+    let wr = effects::child_element(node, "WaveRender")?;
+    Some(StageFx::Wave { id: TRIAL_ID, fx: waverender::read(wr)?, sky: waverender::read_sky(wr) })
+}
+
+// ------------------------------------------------------------------ the user's own presets
+
+/// An effect the user saved to start from again (in any theme): what it is, and for particles
+/// its picture (a file beside the list).
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct MyPreset {
+    name: String,
+    kind: String,
+    node: XmlNode,
+    picture: Option<String>,
+}
+
+/// Where the user's presets are kept: shared by every install of the app.
+fn presets_dir() -> Option<std::path::PathBuf> {
+    crate::DATA_DIRS.with(|d| d.borrow().as_ref().map(|d| d.base_support.join("studio_presets")))
+}
+
+fn my_presets() -> Vec<MyPreset> {
+    presets_dir()
+        .and_then(|d| std::fs::read(d.join("presets.json")).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_my_presets(list: &[MyPreset]) -> Result<(), String> {
+    let dir = presets_dir().ok_or("The app's data folder isn't known yet.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("presets.json"), text).map_err(|e| e.to_string())
+}
+
+/// The picked effect saved as a preset called `name` (its picture copied with it).
+fn save_preset(app: &AppWindow, name: &str) {
+    let Some(id) = selected_effect_id(app) else { return };
+    let Some(node) = creator::plugin(|p| effects::effect(p, id).cloned()) else { return };
+    let (kind, picture) = match Emitter::read(&node) {
+        Some(e) => {
+            let Some(src) = creator::plugin_file(&e.image) else {
+                return crate::show_toast(app, "Couldn't find the particles' picture to save with it.", true);
+            };
+            let Some(dir) = presets_dir() else { return };
+            let _ = std::fs::create_dir_all(&dir);
+            let file = format!("{}_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()), e.image);
+            if let Err(err) = std::fs::copy(&src, dir.join(&file)) {
+                return crate::show_toast(app, &format!("Couldn't save the picture: {err}"), true);
+            }
+            ("particles", Some(file))
+        }
+        None => ("render", None),
+    };
+    let mut list = my_presets();
+    list.push(MyPreset { name: name.trim().to_string(), kind: kind.into(), node, picture });
+    match save_my_presets(&list) {
+        Ok(()) => crate::show_toast(app, &format!("Saved \"{}\": it's in Add, at the top of the list.", name.trim()), false),
+        Err(e) => crate::show_toast(app, &format!("Couldn't save the preset: {e}"), true),
+    }
+}
+
+/// Debug builds: saves the picked effect as a preset with no questions (for screenshots).
+#[cfg(debug_assertions)]
+pub(crate) fn dev_save_preset(app: &AppWindow, name: &str) {
+    save_preset(app, name);
+}
+
+/// Asks for a name, then saves the picked effect as a preset.
+fn ask_save_preset(app: &AppWindow) {
+    use crate::dialogs::{ask_text, Kind};
+    ask_text(
+        app,
+        crate::DialogIcon::Question,
+        "Save as my preset",
+        "A name for it. It shows at the top of Add, in every theme.",
+        "My preset",
+        false,
+        &[("Cancel", Kind::Secondary), ("Save", Kind::Primary)],
+        |app, i, text| {
+            if i == 1 {
+                let name = if text.trim().is_empty() { "My preset".to_string() } else { text };
+                save_preset(app, &name);
+            }
+        },
+    );
+}
+
+/// A preset deleted (after asking).
+fn delete_preset(app: &AppWindow, key: &str) {
+    let Some(i) = key.strip_prefix("my:").and_then(|i| i.parse::<usize>().ok()) else { return };
+    let list = my_presets();
+    let Some(p) = list.get(i).cloned() else { return };
+    crate::dialogs::confirm(app, crate::DialogIcon::Warning, "Delete preset", &format!("Delete your preset \"{}\"? Effects already added stay.", p.name), "Delete", true, move |app| {
+        let mut list = my_presets();
+        if i < list.len() {
+            let gone = list.remove(i);
+            if let (Some(dir), Some(f)) = (presets_dir(), gone.picture) {
+                let _ = std::fs::remove_file(dir.join(f));
+            }
+            if let Err(e) = save_my_presets(&list) {
+                crate::show_toast(app, &format!("Couldn't delete it: {e}"), true);
+            }
+        }
+        let kind = app.global::<Studio>().get_add_kind().to_string();
+        pick_kind(app, &kind);
+    });
+}
+
+/// A picture for the theme from `src`, under a name the theme doesn't use for another picture
+/// (`want` if it's free or the same picture).
+fn theme_picture_name(want: &str, src: &std::path::Path) -> String {
+    let (stem, ext) = want.rsplit_once('.').unwrap_or((want, "png"));
+    let bytes = std::fs::read(src).ok();
+    for k in 1.. {
+        let name = if k == 1 { want.to_string() } else { format!("{stem}_{k}.{ext}") };
+        match creator::plugin_file(&name) {
+            None => return name,
+            Some(p) if p == src || std::fs::read(&p).ok() == bytes => return name,
+            Some(_) => continue,
+        }
+    }
+    unreachable!()
+}
+
+// ------------------------------------------------------------------ variations
+
+/// A small random source for variations (seeded from the clock).
+struct Rng(u64);
+
+impl Rng {
+    fn new() -> Rng {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+        Rng(t | 1)
+    }
+    /// A number from `lo` to `hi`.
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        lo + (hi - lo) * ((self.0 >> 40) as f32 / (1u64 << 24) as f32)
+    }
+}
+
+/// The picked effect made a little different from how it was: its motion, sizes and timing
+/// (its look, colours and place stay).
+fn vary(app: &AppWindow) {
+    let Some(id) = selected_effect_id(app) else { return };
+    let Some(was) = baseline(id) else { return };
+    let mut r = Rng::new();
+    if let Some(mut e) = selected_emitter(app) {
+        let Some(b) = Emitter::read(&was) else { return };
+        let k = r.range(0.6, 1.6);
+        e.rate = (b.rate * k).clamp(0.0, 200.0);
+        let k = r.range(0.7, 1.4);
+        e.size = b.size.map(|v| (v * k).clamp(1.0, 256.0));
+        let k = r.range(0.6, 1.6);
+        e.speed = b.speed.map(|v| v * k);
+        let turn = r.range(-25.0, 25.0);
+        e.angle = b.angle.map(|v| v + turn);
+        let k = r.range(0.5, 1.8);
+        e.spin = b.spin.map(|v| v * k);
+        let k = r.range(0.8, 1.3);
+        e.life = b.life.map(|v| (v * k).clamp(0.1, 30.0));
+        edit_emitter(app, &e);
+        return;
+    }
+    let (Some((_, w)), Some(b)) = (selected_wave(app), wave_view(&was)) else { return };
+    use waverender::Edit;
+    let num = |x: f32| effects::fmt_num(x);
+    let n = (w.fx.layers.max(0) as usize).min(b.fx.layers.max(0) as usize);
+    let mut edits = Vec::new();
+    for k in 0..n {
+        let l = b.fx.layer[k];
+        edits.push((k, "speed", num(l.speed * r.range(0.6, 1.6))));
+        edits.push((k, "height", num((l.height * r.range(0.7, 1.35)).clamp(0.0, 0.5))));
+        edits.push((k, "waves", num((l.freq * r.range(0.75, 1.35)).clamp(0.1, 8.0))));
+        edits.push((k, "phase", num(r.range(-3.0, 3.0))));
+        edits.push((k, "thickness", num((l.thick * r.range(0.8, 1.25)).clamp(0.01, 0.5))));
+    }
+    edit_wave(app, id, |wr| {
+        for (k, attr, v) in edits {
+            waverender::edit(wr, Edit::Layer(k, attr, v));
+        }
+    });
+}
+
+/// The id the preview gives the option being pointed at (effects' own ids are 1 and up).
+const TRIAL_ID: i32 = -100;
+
+/// An option pointed at ("" none): it shows on the page in the preview.
+fn hover_option(app: &AppWindow, key: &str) {
+    let kind = app.global::<Studio>().get_add_kind().to_string();
+    let trial = if key.is_empty() { None } else { option_effect(&kind, key) };
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.trial = trial;
+        st.vis_gen += 1;
+    });
+}
+
+/// The page's colours used for what's added (or not): the options are shown that way.
+fn set_use_colours(app: &AppWindow, on: bool) {
+    ST.with(|st| st.borrow_mut().use_colours = on);
+    let s = app.global::<Studio>();
+    s.set_use_page_colors(on);
+    let kind = s.get_add_kind().to_string();
+    if !kind.is_empty() {
+        pick_kind(app, &kind);
+    }
+}
+
 fn open_add(app: &AppWindow) {
     let s = app.global::<Studio>();
     let page = ST.with(|st| st.borrow().page);
+    let pal: Vec<Color> = page_palette().into_iter().map(swatch_of).collect();
+    s.set_page_colors(ModelRc::new(VecModel::from(pal)));
+    s.set_use_page_colors(ST.with(|st| st.borrow().use_colours));
     s.set_add_kinds(ModelRc::new(VecModel::from(add_kinds(page_no(page)))));
     s.set_add_kind("".into());
     s.set_add_options(ModelRc::new(VecModel::from(Vec::<StudioExample>::new())));
@@ -1795,16 +2215,25 @@ fn add_option(app: &AppWindow, key: &str) {
     let s = app.global::<Studio>();
     let kind = s.get_add_kind().to_string();
     s.set_adding(false);
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.trial = None;
+        st.vis_gen += 1;
+    });
+    let coloured = ST.with(|st| st.borrow().use_colours);
+    if key.starts_with("my:") {
+        add_my_preset(app, &kind, key);
+        return;
+    }
     match kind.as_str() {
         "particles" => {
             if let Some(ex) = std::iter::once(&BLANK).chain(EXAMPLES.iter()).find(|e| e.key == key) {
-                add_particles(app, ex);
+                add_particles(app, ex, coloured);
             }
         }
-        "render" if key == "blank" => add_wave_render(app, effects::blank_wave_render()),
         "render" => {
-            if let Some(p) = PRESETS.iter().find(|p| p.key == key) {
-                add_wave_render(app, p.effect());
+            if let Some((node, _)) = option_effect("render", key) {
+                add_wave_render(app, node);
             }
         }
         "custom" => {
@@ -2077,6 +2506,7 @@ fn tick_frame(app: &AppWindow) {
             }
             let mut fx = creator::page_effects_preview(page_no(key.0), &st.hidden);
             hide_parts(&mut fx, &st.hidden_parts);
+            fx.extend(st.trial.as_ref().and_then(|(n, pic)| trial_fx(n, pic.as_ref())));
             let short = restart && st.stage_key.0 != usize::MAX && creator::swipe_short(page_no(st.stage_key.0), page_no(key.0));
             st.stage.set(key.0 as i32, fx, restart, short);
             st.stage_key = key;
@@ -2242,6 +2672,36 @@ pub fn wire(app: &AppWindow) {
     s.on_reset_all(move || {
         if let Some(app) = a.upgrade() {
             recorded(&app, "Reset all".into(), None, || reset_all(&app));
+        }
+    });
+    let a = app.as_weak();
+    s.on_vary(move || {
+        if let Some(app) = a.upgrade() {
+            recorded(&app, "Try a variation".into(), None, || vary(&app));
+        }
+    });
+    let a = app.as_weak();
+    s.on_save_preset(move || {
+        if let Some(app) = a.upgrade() {
+            ask_save_preset(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_delete_preset(move |k| {
+        if let Some(app) = a.upgrade() {
+            delete_preset(&app, &k);
+        }
+    });
+    let a = app.as_weak();
+    s.on_hover_option(move |k| {
+        if let Some(app) = a.upgrade() {
+            hover_option(&app, &k);
+        }
+    });
+    let a = app.as_weak();
+    s.on_set_use_page_colors(move |on| {
+        if let Some(app) = a.upgrade() {
+            set_use_colours(&app, on);
         }
     });
     let a = app.as_weak();

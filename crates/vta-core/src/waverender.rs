@@ -601,7 +601,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         key: "vita",
         name: "Modern Vita style",
-        about: "A blue sheet and two glowing lines that swing with the bass.",
+        about: "A sheet and two glowing lines that swing with the bass.",
         xml: r#"<WaveRender area="0 120 960 330" blend="add" color="0.35 0.55 1" edge="0.9 0.95 1" tilt="0.4" music="bass 0.4"><Sky top="0.01 0.02 0.08" horizon="0.05 0.10 0.25" bottom="0.01 0.02 0.07" at="0.55"/><Layer style="sheet" thickness="0.2" height="0.18" twist="1.3" alpha="0.3" glow="0.55"/><Layer style="line" thickness="0.03" glow="0.7" height="0.2" phase="1.2"/><Layer style="line" thickness="0.02" glow="0.5" height="0.22" phase="2.6" waves="1.3"/></WaveRender>"#,
     },
     Preset {
@@ -625,7 +625,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         key: "fireflies",
         name: "Noise ribbon and fireflies",
-        about: "A wandering green ribbon with glowing dots.",
+        about: "A wandering ribbon with glowing dots.",
         xml: r#"<WaveRender area="0 150 960 320"><Sky top="0.01 0.04 0.05" horizon="0.05 0.22 0.20" bottom="0.01 0.04 0.05" at="0.55"/><Layer shape="noise" alpha="0.25" color="0.1 0.5 0.4" edge="0.5 1 0.8" colorEnd="0.6 0.25 0.05" edgeEnd="1 0.85 0.4" music="mid 0.6"/><Layer style="dots" count="20" thickness="0.035" y="0.45" phase="1" edge="0.3 1 0.6" edgeEnd="1 0.4 0.3" glowMusic="treble 0.8"/></WaveRender>"#,
     },
     Preset {

@@ -458,6 +458,10 @@ fn dev_preselect(app: &App) {
                     }
                     ("music", _) => st.set_music(true),
                     ("undo", _) => st.invoke_undo(),
+                    ("hover", _) => st.invoke_hover_option(v.into()),
+                    ("vary", _) => st.invoke_vary(),
+                    ("savepreset", _) => studio_view::dev_save_preset(&app.window, v),
+                    ("colours", _) => st.invoke_set_use_page_colors(v.trim() == "1"),
                     ("redo", _) => st.invoke_redo(),
                     ("pause", _) => st.set_playing(false),
                     (k, Ok(v)) => st.invoke_set_field(k.into(), v),
