@@ -785,6 +785,7 @@ fn dev_studio_steps(app: &AppWindow, steps: &str) {
                 ("applypage", _) => st.invoke_apply_page_preset(0),
                 ("targets", Ok(v)) => st.invoke_preset_targets_all(v != 0.0),
                 ("page", Ok(v)) => st.invoke_select_page(v as i32),
+                ("intro", _) => st.invoke_play_intro(),
                 ("pause", _) => st.set_playing(false),
                 (k, Ok(v)) => st.invoke_set_field(k.into(), v),
                 _ => {}

@@ -68,6 +68,10 @@ struct State {
     preset_parts: Vec<(page_presets::Part, bool)>,
     preset_shot: Option<image::RgbaImage>,
     preset_targets: Vec<bool>,
+    /// The page's wave render's start-up (its kind, 0 none), and when the preview's clock
+    /// started playing it.
+    intro: i32,
+    intro_at: Option<f32>,
     pictures: HashMap<String, Image>,
     last: Instant,
     /// The preview's clock (it stops while paused), and what a paused frame last showed.
@@ -102,6 +106,8 @@ thread_local! {
         preset_parts: Vec::new(),
         preset_shot: None,
         preset_targets: Vec::new(),
+        intro: 0,
+        intro_at: None,
         pictures: HashMap::new(),
         last: Instant::now(),
         clock: 0.0,
@@ -2960,6 +2966,7 @@ fn hide_parts(fx: &mut [crate::fx_render::StageFx], parts: &BTreeSet<(i32, i32)>
 
 fn tick_frame(app: &AppWindow) {
     let s = app.global::<Studio>();
+    show_music(app);
     let pages = creator::home_pages();
     let (mx, my) = crate::wave::motion(crate::wave::Sim::Studio);
     s.set_motion_x(mx);
@@ -2984,6 +2991,18 @@ fn tick_frame(app: &AppWindow) {
             let mut fx = creator::page_effects_preview(page_no(key.0), &st.hidden);
             hide_parts(&mut fx, &st.hidden_parts);
             fx.extend(st.trial.as_ref().and_then(|(n, pic)| trial_fx(n, pic.as_ref())));
+            let intro = fx
+                .iter()
+                .find_map(|f| match f {
+                    crate::fx_render::StageFx::Wave { fx, .. } if fx.intro != 0 => Some(fx.intro),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            if intro != st.intro {
+                st.intro = intro;
+                st.intro_at = None;
+            }
+            s.set_has_intro(intro != 0);
             let short = restart && st.stage_key.0 != usize::MAX && creator::swipe_short(page_no(st.stage_key.0), page_no(key.0));
             st.stage.set(key.0 as i32, fx, restart, short);
             st.stage_key = key;
@@ -3017,6 +3036,11 @@ fn tick_frame(app: &AppWindow) {
         if !playing {
             st.stage.settle();
         }
+        // (the start-up plays from when it was asked for; the drawing code reads its clock)
+        if st.intro_at.is_some_and(|at| st.clock - at > INTRO_SECS) {
+            st.intro_at = None;
+        }
+        waverender::set_intro_time(st.intro, st.intro_at.map_or(-1.0, |at| st.clock - at));
         let f = st.stage.render(gate);
         crate::wave::set_music(crate::wave::Sim::Studio, creator::plugin(|p| vta_core::custom_waves::page_music(p, page_no(st.page))));
         s.set_wave(if shown { crate::wave::frame_values(crate::wave::Sim::Studio, now, st.clock) } else { Image::default() });
@@ -3024,6 +3048,30 @@ fn tick_frame(app: &AppWindow) {
         s.set_fx_behind_icons(f.behind_icons);
         s.set_fx_front(f.front);
     });
+}
+
+/// How long the preview keeps the start-up's clock running (it's over well before).
+const INTRO_SECS: f32 = 30.0;
+
+/// The music panel: the music now, as the plugin hears it (live while Sound plays).
+fn show_music(app: &AppWindow) {
+    let s = app.global::<Studio>();
+    let b = if s.get_music() { crate::music::bands() } else { crate::music::Bands::default() };
+    s.set_music_live(b.playing);
+    let put = |m: ModelRc<f32>, vals: &[f32], set: &dyn Fn(ModelRc<f32>)| {
+        if m.row_count() == vals.len() {
+            for (i, v) in vals.iter().enumerate() {
+                if m.row_data(i).is_none_or(|o| (o - v).abs() > 0.004) {
+                    m.set_row_data(i, *v);
+                }
+            }
+        } else {
+            set(ModelRc::new(VecModel::from(vals.to_vec())));
+        }
+    };
+    put(s.get_music_bars(), &b.bars, &|m| s.set_music_bars(m));
+    let bands = [b.level, b.bass, b.mid, b.treble, b.beat, b.peak].map(|v| v.clamp(0.0, 1.0));
+    put(s.get_music_bands(), &bands, &|m| s.set_music_bands(m));
 }
 
 pub fn wire(app: &AppWindow) {
@@ -3043,6 +3091,9 @@ pub fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_close(move || {
         if let Some(app) = a.upgrade() {
+            // (the start-up's clock is the drawing code's own: the creator's preview runs without it)
+            ST.with(|st| st.borrow_mut().intro_at = None);
+            waverender::set_intro_time(0, -1.0);
             app.global::<Shell>().set_page(crate::Page::Creator);
         }
     });
@@ -3195,6 +3246,18 @@ pub fn wire(app: &AppWindow) {
     s.on_preset_targets_all(move |all| {
         if let Some(app) = a.upgrade() {
             preset_targets_all(&app, all);
+        }
+    });
+    let a = app.as_weak();
+    s.on_play_intro(move || {
+        if let Some(app) = a.upgrade() {
+            ST.with(|st| {
+                let mut st = st.borrow_mut();
+                st.intro_at = Some(st.clock);
+                st.still = None;
+            });
+            // (it plays: a paused preview starts)
+            app.global::<Studio>().set_playing(true);
         }
     });
     let a = app.as_weak();

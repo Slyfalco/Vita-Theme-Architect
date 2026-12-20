@@ -221,6 +221,14 @@ export global Studio {
     callback undo();
     callback redo();
     in property <string> undo-name;
+    // the page's wave render has a start-up (as after the Vita boots): it can be played
+    in property <bool> has-intro;
+    callback play-intro();
+    // the music now, as the plugin hears it: its 16 bars, and level bass mid treble beat peak
+    // (0..1); live while Sound plays
+    in property <[float]> music-bars;
+    in property <[float]> music-bands;
+    in property <bool> music-live;
     in property <string> redo-name;
     callback select-page(int);
     callback select-layer(int);
@@ -418,16 +426,15 @@ component StudioControls inherits HorizontalLayout {
         kind: ButtonKind.secondary;
         clicked => { Studio.restart(); }
     }
-    Btn {
-        // (lit while the theme's music and the home screen's sounds play: the preview
-        // follows the music)
-        text: "Sound";
-        icon: Icons.music-note;
+    if Studio.has-intro: Btn {
+        // (the page's wave render starts with a start-up, as after the Vita boots)
+        text: "Start-up";
+        icon: Icons.play-arrow;
         has-icon: true;
         compact: true;
         scale: root.scale;
-        kind: Studio.music ? ButtonKind.primary : ButtonKind.secondary;
-        clicked => { Studio.music = !Studio.music; }
+        kind: ButtonKind.secondary;
+        clicked => { Studio.play-intro(); }
     }
     Rectangle { horizontal-stretch: 1; }
 }
@@ -802,6 +809,10 @@ component LayerRow inherits Rectangle {
                 }
             }
             if root.item.kind == "wradd": Rectangle { horizontal-stretch: 1; }
+            // (room for move and remove while they show, so the name ends before them)
+            if root.act && root.item.kind != "wradd": Rectangle {
+                width: ((root.item.up ? 1 : 0) + (root.item.down ? 1 : 0) + (root.item.removable ? 1 : 0)) * 27px;
+            }
             if root.item.over: VerticalLayout {
                 alignment: center;
                 Icon { source: Icons.warning; size: 16px; tint: Palette.danger; }
@@ -825,11 +836,6 @@ component LayerRow inherits Rectangle {
             x: parent.width - self.width - (root.item.kind == "wradd" ? 4px : 32px);
             width: tools.preferred-width + 18px;
             height: parent.height;
-            Rectangle {
-                x: 0;
-                width: 18px;
-                background: @linear-gradient(90deg, root.fill.transparentize(100%) 0%, root.fill 100%);
-            }
             Rectangle {
                 x: 18px;
                 width: parent.width - 18px;
@@ -907,6 +913,92 @@ component MeterBar inherits Rectangle {
 
 // What the page takes of the Vita's memory (the home screen's: the plugin's pictures and video,
 // and the small-picture pool), and what that means on the console.
+// The music as the plugin hears it, live while Sound plays: its spectrum (16 bars) and the bands
+// a theme's music settings can follow.
+component MusicMeter inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+    property <[string]> names: ["Level", "Bass", "Mids", "Treble", "Beat", "Peaks"];
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Caption { text: "MUSIC"; }
+        }
+        Text {
+            text: Studio.music ? "What the page's music settings follow, now." : "Sound plays the theme's music (or the simulator's) and the home screen's sounds; the preview follows the music.";
+            color: Palette.text-lo;
+            font-size: Type.label-md;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                // (lit while the theme's music and the home screen's sounds play)
+                text: "Sound";
+                icon: Icons.music-note;
+                has-icon: true;
+                compact: true;
+                kind: Studio.music ? ButtonKind.primary : ButtonKind.secondary;
+                clicked => { Studio.music = !Studio.music; }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        min-height: 72px;
+        vertical-stretch: 1;
+        // the spectrum: low notes on the left
+        Rectangle {
+            horizontal-stretch: 3;
+            border-radius: 8px;
+            background: Palette.inset;
+            property <length> bw: (self.width - 16px - 15 * 3px) / 16;
+            for b[i] in Studio.music-bars: Rectangle {
+                x: 8px + i * (parent.bw + 3px);
+                width: parent.bw;
+                height: max(2px, (parent.height - 16px) * min(1, b));
+                y: parent.height - 8px - self.height;
+                border-radius: 2px;
+                background: @linear-gradient(0deg, Palette.primary 0%, Palette.accent 100%);
+                opacity: Studio.music-live ? 1 : 0.25;
+                animate height { duration: 60ms; }
+            }
+        }
+        // the bands, as meters
+        VerticalLayout {
+            horizontal-stretch: 2;
+            spacing: 3px;
+            alignment: center;
+            for v[i] in Studio.music-bands: HorizontalLayout {
+                spacing: 8px;
+                height: 11px;
+                Text {
+                    width: 44px;
+                    text: root.names[i];
+                    color: Palette.text-mid;
+                    font-size: Type.label-sm;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    border-radius: 3px;
+                    background: Palette.inset;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * min(1, v);
+                        border-radius: 3px;
+                        background: i == 4 || i == 5 ? Palette.warning : Palette.accent;
+                        opacity: Studio.music-live ? 1 : 0.25;
+                        animate width { duration: 60ms; }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component MemoryMeter inherits VerticalLayout {
     spacing: 6px;
     alignment: start;
@@ -1749,11 +1841,13 @@ export component StudioPage inherits Rectangle {
                     overflow: elide;
                 }
             }
-            // undo / redo, named for the change they take back or put back
-            VerticalLayout {
-                alignment: center;
-                spacing: 4px;
-                HorizontalLayout {
+            // undo / redo, named for the change they take back or put back (that line sits under
+            // them, so it never pushes anything about), and back to the creator
+            Rectangle {
+                width: tools.preferred-width;
+                tools := HorizontalLayout {
+                    y: (parent.height - self.preferred-height) / 2;
+                    height: self.preferred-height;
                     spacing: 8px;
                     Btn {
                         text: "Undo";
@@ -1775,24 +1869,25 @@ export component StudioPage inherits Rectangle {
                         kind: ButtonKind.secondary;
                         clicked => { Studio.redo(); }
                     }
+                    Rectangle { width: 4px; }
+                    Btn {
+                        text: "Back to Creator";
+                        icon: Icons.palette;
+                        has-icon: true;
+                        hotkey: "Esc";
+                        compact: true;
+                        kind: ButtonKind.secondary;
+                        clicked => { Studio.close(); }
+                    }
                 }
                 Text {
-                    text: Studio.undo-name != "" ? "Undo: " + Studio.undo-name : "Nothing to undo yet";
+                    x: 0;
+                    y: tools.y + tools.height + 5px;
+                    width: tools.preferred-width - 150px;
+                    text: Studio.undo-name != "" ? "Undo: " + Studio.undo-name : "";
                     color: Palette.text-lo;
-                    font-size: Type.label-sm;
-                    horizontal-alignment: right;
+                    font-size: Type.label-md;
                     overflow: elide;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                Btn {
-                    text: "Back to Creator";
-                    icon: Icons.palette;
-                    has-icon: true;
-                    hotkey: "Esc";
-                    kind: ButtonKind.secondary;
-                    clicked => { Studio.close(); }
                 }
             }
         }
@@ -1807,8 +1902,10 @@ export component StudioPage inherits Rectangle {
                     spacing: 8px;
                     Caption { text: "HOME PAGES"; }
                     Rectangle {
+                        // (two pages at least; the rest of the room the layers don't need)
                         vertical-stretch: 1;
-                        min-height: 80px;
+                        min-height: 2 * 58px + 4px + 12px;
+                        preferred-height: self.min-height;
                         border-radius: 10px;
                         border-width: 1px;
                         border-color: Palette.outline;
@@ -1838,10 +1935,14 @@ export component StudioPage inherits Rectangle {
                             font-size: Type.label-md;
                         }
                     }
-                    // (tall enough for all the page's layers; the pages get the rest)
+                    // (tall enough for all the page's layers when there's room, scrolling when
+                    // there isn't; the pages get the rest)
                     Rectangle {
-                        vertical-stretch: 0;
-                        height: (Studio.layers.length - Studio.sub-rows) * 50px + Studio.sub-rows * 38px + Studio.dividers * 9px + 10px + (Studio.effect-count == 0 ? 52px : 0);
+                        property <length> all: (Studio.layers.length - Studio.sub-rows) * 50px + Studio.sub-rows * 38px + Studio.dividers * 9px + 14px + (Studio.effect-count == 0 ? 52px : 0);
+                        vertical-stretch: 100;
+                        preferred-height: self.all;
+                        max-height: self.all;
+                        min-height: min(self.all, 3 * 50px + 14px);
                         border-radius: 10px;
                         border-width: 1px;
                         border-color: Palette.outline;
@@ -1882,20 +1983,29 @@ export component StudioPage inherits Rectangle {
                     }
                 }
             }
-            // The canvas, with its controls (and the hint while there's a box to drag) just
-            // under it, the lot centred in the panel
-            Panel {
+            // The middle: three boxes. The preview (with its controls, and the hint while there's a
+            // box to drag) at the top, then the Vita's memory, then the music in the room left.
+            mid := Rectangle {
                 horizontal-stretch: 1;
+                property <length> gap: 16px;
+                property <length> mem-h: memory.preferred-height + 28px;
+                property <length> music-min: 150px;
+                preview := Panel {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: fit.used + 28px;
                     fit := Rectangle {
                         x: 14px;
                         y: 14px;
                         width: parent.width - 28px;
-                        height: parent.height - 28px;
+                        height: mid.height - mid.mem-h - mid.music-min - 2 * mid.gap - 28px;
                         // (room kept under the canvas: the controls' row, and the hint's line)
-                        property <length> below: 12px + 32px + (Studio.show-area ? 26px : 0px) + 16px + 110px; // (the meter: a fixed height, its note wraps to two lines at most)
-                        property <length> cw: min(self.width, (self.height - self.below) * 960 / 544);
+                        property <length> below: 12px + 32px + (Studio.show-area ? 26px : 0px);
+                        property <length> cw: max(160px, min(self.width, (self.height - self.below) * 960 / 544));
                         property <float> k: self.cw / 960px;
-                        property <length> top: max(0px, (self.height - self.cw * 544 / 960 - self.below) / 2);
+                        property <length> top: 0px;
+                        property <length> used: self.cw * 544 / 960 + self.below;
                         canvas := Rectangle {
                             // (where it is in the window, to picture the page for a preset)
                             changed absolute-position => {
@@ -2027,13 +2137,34 @@ export component StudioPage inherits Rectangle {
                     font-size: Type.label-md;
                     overflow: elide;
                 }
-                meter := MemoryMeter {
-                    x: canvas.x;
-                    y: controls.y + 32px + (Studio.show-area ? 26px : 0px) + 16px;
-                    width: canvas.width;
-                    height: 110px;
-                }
                     }
+                }
+                Panel {
+                    x: 0;
+                    y: preview.height + mid.gap;
+                    width: parent.width;
+                    height: mid.mem-h;
+                    memory := MemoryMeter {
+                        x: 18px;
+                        y: 14px;
+                        width: parent.width - 36px;
+                        height: parent.height - 28px;
+                    }
+                }
+                // what the music is doing now: what the page's music settings follow
+                Panel {
+                    x: 0;
+                    y: preview.height + mid.mem-h + 2 * mid.gap;
+                    width: parent.width;
+                    height: max(0px, mid.height - self.y);
+                    visible: self.height >= 110px;
+                    MusicMeter {
+                        x: 18px;
+                        y: 14px;
+                        width: parent.width - 36px;
+                        height: parent.height - 28px;
+                    }
+                }
             }
             // Inspector (the Add picker takes its place while it's open, so the preview stays in view)
             Panel {
