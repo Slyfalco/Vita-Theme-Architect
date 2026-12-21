@@ -778,7 +778,9 @@ fn main() -> Result<(), slint::PlatformError> {
 }
 
 /// Debug builds: one VTA_DEV_DEMO command: "say <text>" (a caption), "add <kind>:<option>",
-/// "pick <kind>" (the Add window on that kind), "hover <option>", "endadd", "mute", or Studio steps.
+/// "pick <kind>" (the Add window on that kind), "hover <option>", "endadd", "mute", "name <preset
+/// name>", "tick <part>", "target <page>", "closepreset", "sysicon <tag> <picture>",
+/// or Studio steps.
 #[cfg(debug_assertions)]
 fn dev_demo_line(app: &AppWindow, cmd: &str) {
     let st = app.global::<Studio>();
@@ -798,6 +800,15 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
         }
         "hover" => st.invoke_hover_option(rest.into()),
         "mute" => st.set_music(false),
+        "name" => st.set_preset_name(rest.into()),
+        "closepreset" => st.set_preset_window(0),
+        "tick" => st.invoke_toggle_preset_part(rest.parse().unwrap_or(0)),
+        "target" => st.invoke_toggle_preset_target(rest.parse().unwrap_or(0)),
+        "sysicon" => {
+            if let Some((tag, file)) = rest.split_once(' ') {
+                crate::studio_settings::system_icon_from(app, tag, file);
+            }
+        }
         "endadd" => {
             st.invoke_hover_option("".into());
             st.set_adding(false);

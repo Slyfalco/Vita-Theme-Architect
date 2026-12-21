@@ -375,11 +375,16 @@ fn page_custom(p: &PluginData, page: u32) -> Option<i32> {
 /// A picture for a system icon, made the way the Vita takes it (128 x 128, 8-bit indexed PNG).
 fn system_icon_file(app: &AppWindow, tag: &str) -> Option<String> {
     let src = creator::pick_image("Choose the icon picture")?;
+    system_icon_from(app, tag, &src)
+}
+
+/// Gives a system app `src` (made 128x128 like the theme's other icons) as its icon.
+pub fn system_icon_from(app: &AppWindow, tag: &str, src: &str) -> Option<String> {
     let dir = std::env::temp_dir().join("vta_studio");
     let name = format!("sysicon_{}.png", tag.trim_start_matches("m_"));
     let out = std::fs::create_dir_all(&dir)
         .map_err(|e| e.to_string())
-        .and_then(|_| vta_core::build::convert_image(std::path::Path::new(&src), &dir.join(&name), (128, 128)).map(|_| dir.join(&name)));
+        .and_then(|_| vta_core::build::convert_image(std::path::Path::new(src), &dir.join(&name), (128, 128)).map(|_| dir.join(&name)));
     match out {
         Ok(path) => {
             creator::edit_plugin(app, |p, files| {
