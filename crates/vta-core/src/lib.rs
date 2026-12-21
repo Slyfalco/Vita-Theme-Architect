@@ -24,6 +24,7 @@ pub mod vita_wave;
 pub mod home_anim;
 pub mod vita_wave_stock;
 pub mod waverender;
+mod xml_util;
 pub mod vita;
 
 /// The app version (the v2 `CURRENT_VERSION`): must match the release tag and the

@@ -148,15 +148,10 @@ impl Default for PageKey {
     }
 }
 
-fn kids(n: &crate::theme::XmlNode) -> &[crate::theme::XmlNode] {
-    match n {
-        crate::theme::XmlNode::Element { children, .. } => children,
-        _ => &[],
-    }
-}
+use crate::xml_util::kids;
 
 fn named<'a>(n: &'a crate::theme::XmlNode, name: &str) -> Option<&'a crate::theme::XmlNode> {
-    kids(n).iter().find(|c| matches!(c, crate::theme::XmlNode::Element { name: m, .. } if m == name))
+    crate::xml_util::child(kids(n), name)
 }
 
 /// <Leaving>/<Arriving> keys, as page_track reads them: keys go forward, a key only sets
@@ -830,25 +825,30 @@ impl Home {
             }
         }
 
+        // the swipe's effects (one picked at random when it says so), the same for every page
+        // and icon it moves, so worked out once per frame
+        let swipe_fx: Vec<usize> = match swipe_anim {
+            Some(a) if a.random && !a.fx.is_empty() => {
+                let i = h.anims.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0);
+                vec![a.fx[self.random_pick.get(i).copied().unwrap_or(0) % a.fx.len()]]
+            }
+            Some(a) => a.fx.clone(),
+            None => Vec::new(),
+        };
+        let swipe_ifx: Vec<usize> = swipe_fx.iter().copied().filter(|f| !page_follows(*f)).collect();
+
         self.place.resize(icons.len(), None);
         let mut out_pages = Vec::with_capacity(pages);
         for k in 0..pages {
             let d = d_of(k);
             let on_screen = d.abs() > REST_EPSILON && d.abs() < PAGE_H - REST_EPSILON;
             let a = if moving && on_screen { swipe_anim } else { None };
-            let fx: Vec<usize> = match a {
-                Some(a) if a.random && !a.fx.is_empty() => {
-                    let i = h.anims.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0);
-                    vec![a.fx[self.random_pick.get(i).copied().unwrap_or(0) % a.fx.len()]]
-                }
-                Some(a) => a.fx.clone(),
-                None => Vec::new(),
-            };
+            let fx: &[usize] = if a.is_some() { &swipe_fx } else { &[] };
             let fading = a.is_some_and(|a| a.fade_out != 0) && Some(k) == self.origin;
             let arriving = a.is_some_and(|a| a.fade_in != 0) && self.origin.is_some() && Some(k) != self.origin;
             let page_mode = a.is_some() && (fading || arriving || fx.iter().any(|f| page_follows(*f) || *f == FX_SCATTER));
             let card = match a {
-                Some(a) if page_mode => page_xform(a, &fx, fading, arriving, d),
+                Some(a) if page_mode => page_xform(a, fx, fading, arriving, d),
                 _ => Xform::IDENTITY,
             };
             out_pages.push(PageOut { d, card });
@@ -867,15 +867,7 @@ impl Home {
             let on_screen = d.abs() > REST_EPSILON && d.abs() < PAGE_H - REST_EPSILON;
             let near = d.abs() < PAGE_H - REST_EPSILON;
             let a = if moving && on_screen { swipe_anim } else { None };
-            let fx: Vec<usize> = match a {
-                Some(a) if a.random && !a.fx.is_empty() => {
-                    let j = h.anims.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0);
-                    vec![a.fx[self.random_pick.get(j).copied().unwrap_or(0) % a.fx.len()]]
-                }
-                Some(a) => a.fx.clone(),
-                None => Vec::new(),
-            };
-            let ifx: Vec<usize> = fx.iter().copied().filter(|f| !page_follows(*f)).collect();
+            let ifx: &[usize] = if a.is_some() { &swipe_ifx } else { &[] };
             let scrolling = a.is_some() && !ifx.is_empty();
             let tilting = depth_moving && near;
             let placing = place_run && near;

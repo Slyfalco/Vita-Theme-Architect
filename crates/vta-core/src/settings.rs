@@ -65,7 +65,7 @@ impl Settings {
         // Written beside it and renamed over it, so the app being killed mid-save
         // never leaves a half-written file (which would load as empty settings).
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, to_python_json(&Value::Object(self.values.clone())))?;
+        std::fs::write(&tmp, to_python_json(&self.values))?;
         std::fs::rename(&tmp, &self.path).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
@@ -74,24 +74,8 @@ impl Settings {
 
 /// `json.dumps(value, indent=4)` (ensure_ascii on): pretty JSON, 4 spaces, non-ASCII
 /// as `\uXXXX` escapes.
-pub fn to_python_json(value: &Value) -> String {
-    let mut buf = Vec::new();
-    let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");
-    let mut ser = serde_json::Serializer::with_formatter(&mut buf, fmt);
-    serde::Serialize::serialize(value, &mut ser).expect("serialising JSON to memory");
-    let text = String::from_utf8(buf).expect("serde_json writes UTF-8");
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let mut units = [0u16; 2];
-            for u in c.encode_utf16(&mut units) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
+pub fn to_python_json<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    crate::iconai::py::dumps_indent(value, 4)
 }
 
 #[cfg(test)]

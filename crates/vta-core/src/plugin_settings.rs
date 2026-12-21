@@ -6,28 +6,8 @@
 use crate::custom_waves;
 use crate::theme::{PluginData, XmlNode, PLUGIN_HOME_TAG};
 use crate::vita_wave::WaveValues;
-
-fn element(name: &str, attrs: Vec<(String, String)>, text: &str) -> XmlNode {
-    XmlNode::Element { name: name.into(), attrs, text: text.into(), children: Vec::new() }
-}
-
-fn is(n: &XmlNode, want: &str) -> bool {
-    matches!(n, XmlNode::Element { name, .. } if name == want)
-}
-
-fn kids_mut(n: &mut XmlNode) -> Option<&mut Vec<XmlNode>> {
-    match n {
-        XmlNode::Element { children, .. } => Some(children),
-        XmlNode::Comment(_) => None,
-    }
-}
-
-fn attr_of<'a>(n: &'a XmlNode, key: &str) -> Option<&'a str> {
-    match n {
-        XmlNode::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()),
-        XmlNode::Comment(_) => None,
-    }
-}
+use crate::custom_waves::num_text;
+use crate::xml_util::{child, element, is, kids_mut, node_attr as attr_of};
 
 fn set_attr(n: &mut XmlNode, key: &str, value: Option<&str>) {
     let XmlNode::Element { attrs, .. } = n else { return };
@@ -50,10 +30,6 @@ fn child_mut<'a>(list: &'a mut Vec<XmlNode>, name: &str) -> &'a mut XmlNode {
         }
     };
     &mut list[i]
-}
-
-fn child<'a>(list: &'a [XmlNode], name: &str) -> Option<&'a XmlNode> {
-    list.iter().find(|c| is(c, name))
 }
 
 fn ext_kids(p: &PluginData) -> &[XmlNode] {
@@ -274,11 +250,6 @@ pub const WAVE_FIELDS: &[WaveField] = &[
     WaveField { section: "Fog", field: "d_offset", offset: 0xF4, count: 1, color: false },
     WaveField { section: "Fog", field: "d_scale", offset: 0xF0, count: 1, color: false },
 ];
-
-/// A wave value as text: the shortest that reads back as the same number.
-fn num_text(v: f32) -> String {
-    if v == 0.0 { "0".into() } else { format!("{v}") }
-}
 
 /// Sets component `i` of a studio wave value.
 pub fn set_wave_value(p: &mut PluginData, id: i32, f: &WaveField, i: usize, v: f32) {

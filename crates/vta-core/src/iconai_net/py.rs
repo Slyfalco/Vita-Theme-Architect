@@ -38,15 +38,14 @@ pub fn type_name(v: &Value) -> &'static str {
     }
 }
 
-/// Python truthiness of a JSON-decoded value.
-pub fn truthy(v: Option<&Value>) -> bool {
+/// Python's truthiness of a JSON value.
+pub use crate::iconai::py::truthy;
+
+/// `d.get(key)` on a JSON value: an AttributeError when it isn't a dict.
+pub fn dict_get<'a>(v: &'a Value, key: &str) -> Result<Option<&'a Value>, PyError> {
     match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Object(o)) => !o.is_empty(),
+        Value::Object(m) => Ok(m.get(key)),
+        other => Err(PyError::new("AttributeError", format!("'{}' object has no attribute 'get'", type_name(other)))),
     }
 }
 

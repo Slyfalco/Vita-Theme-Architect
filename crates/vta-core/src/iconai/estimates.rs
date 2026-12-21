@@ -323,7 +323,9 @@ pub fn measure_speed(url: &str) -> Result<Option<f64>, String> {
 
 /// v2 `_version_key(name)`: the `torch-X.Y.Z` version as integers.
 pub fn version_key(name: &str) -> Result<Vec<i64>, String> {
-    let re = regex::Regex::new(r"torch-([0-9.]+)").expect("valid regex");
+    // (compiled once: this runs for every wheel on an index page)
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"torch-([0-9.]+)").expect("valid regex"));
     match re.captures(name) {
         None => Ok(Vec::new()),
         Some(c) => c[1].trim_matches('.').split('.').map(|x| x.parse::<i64>().map_err(|e| format!("ValueError: {e}"))).collect(),

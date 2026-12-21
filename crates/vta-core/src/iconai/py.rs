@@ -241,7 +241,7 @@ fn write_str(s: &str, out: &mut String) {
 
 /// `json.dump(value, f, indent=N)` (ensure_ascii on): pretty JSON with Python's
 /// `", "`-free item separator and `": "` key separator.
-pub fn dumps_indent(v: &Value, indent: usize) -> String {
+pub fn dumps_indent<T: serde::Serialize + ?Sized>(v: &T, indent: usize) -> String {
     let pad = " ".repeat(indent);
     let mut buf = Vec::new();
     let fmt = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());

@@ -6,6 +6,7 @@
 //! degrees, 0 = right, 90 = up; ranges are "min max" (one number = both).
 
 use crate::theme::{PluginData, XmlNode};
+use crate::xml_util::{attr, child, element, is, set};
 
 /// Particles alive at once, per effect (the plugin's `FX_MAX_SPRITES`).
 pub const MAX_SPRITES: usize = 32;
@@ -114,12 +115,8 @@ impl Default for Emitter {
     }
 }
 
-fn floats(s: &str) -> Vec<f32> {
+pub(crate) fn floats(s: &str) -> Vec<f32> {
     s.split_whitespace().map_while(|w| w.parse::<f32>().ok()).filter(|v| v.is_finite()).collect()
-}
-
-fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
 fn word(attrs: &[(String, String)], name: &str, w: &str) -> bool {
@@ -136,7 +133,7 @@ fn read_range(attrs: &[(String, String)], name: &str, r: &mut [f32; 2]) {
     }
 }
 
-fn read_float(attrs: &[(String, String)], name: &str, v: &mut f32, lo: f32, hi: f32) {
+pub(crate) fn read_float(attrs: &[(String, String)], name: &str, v: &mut f32, lo: f32, hi: f32) {
     if let Some(&x) = attr(attrs, name).map(floats).as_ref().and_then(|f| f.first()) {
         if x >= lo && x <= hi {
             *v = x;
@@ -156,12 +153,8 @@ fn fmt_range(r: [f32; 2]) -> String {
     if r[0] == r[1] { fmt_num(r[0]) } else { format!("{} {}", fmt_num(r[0]), fmt_num(r[1])) }
 }
 
-fn fmt_list(v: &[f32]) -> String {
+pub(crate) fn fmt_list(v: &[f32]) -> String {
     v.iter().map(|x| fmt_num(*x)).collect::<Vec<_>>().join(" ")
-}
-
-fn child<'a>(children: &'a [XmlNode], name: &str) -> Option<&'a XmlNode> {
-    children.iter().find(|c| matches!(c, XmlNode::Element { name: n, .. } if n == name))
 }
 
 impl Emitter {
@@ -280,19 +273,6 @@ impl Emitter {
         set(a, "alpha", r(self.alpha, d.alpha));
         set(a, "fadeIn", (self.fade_in != d.fade_in).then(|| fmt_num(self.fade_in)));
         set(a, "color", (self.color != d.color).then(|| fmt_list(&self.color)));
-    }
-}
-
-/// Sets (or with `None` removes) an attribute, keeping the others' order.
-fn set(attrs: &mut Vec<(String, String)>, name: &str, value: Option<String>) {
-    let at = attrs.iter().position(|(k, _)| k == name);
-    match (at, value) {
-        (Some(i), Some(v)) => attrs[i].1 = v,
-        (None, Some(v)) => attrs.push((name.to_string(), v)),
-        (Some(i), None) => {
-            attrs.remove(i);
-        }
-        (None, None) => {}
     }
 }
 
@@ -452,14 +432,6 @@ impl EmitterSim {
 pub const PER_PAGE: usize = 4;
 /// Effect definitions in a theme (`MAX_EFFECTS`).
 pub const MAX_EFFECTS: usize = 32;
-
-fn element(name: &str, attrs: Vec<(String, String)>, text: &str) -> XmlNode {
-    XmlNode::Element { name: name.into(), attrs, text: text.into(), children: Vec::new() }
-}
-
-fn is(n: &XmlNode, want: &str) -> bool {
-    matches!(n, XmlNode::Element { name, .. } if name == want)
-}
 
 /// An element's first child element of that name.
 pub fn child_element<'a>(n: &'a XmlNode, name: &str) -> Option<&'a XmlNode> {

@@ -159,29 +159,28 @@ impl Ocean {
 
     /// One Vita frame (1/60 s) on.
     pub fn step(&mut self) {
-        let mut h = vec![C::default(); CELLS];
-        for r in 0..N {
-            for c in 0..N {
-                let i = r * N + c;
-                let m = self.h0[(N - 1 - r) * N + c];
-                let d = C { re: self.h0[i].re - m.re, im: self.h0[i].im + m.im };
-                h[i] = self.phase[i].mul(d);
-                self.phase[i] = self.phase[i].mul(self.rot[i]);
-            }
+        let h = self.turned();
+        for (p, r) in self.phase.iter_mut().zip(&self.rot) {
+            *p = p.mul(*r);
         }
         self.transform(h);
     }
 
     /// The heights as the next step makes them, without moving on (so the first frame matches).
     fn update_heights(&mut self) {
-        let h: Vec<C> = (0..CELLS)
+        let h = self.turned();
+        self.transform(h);
+    }
+
+    /// The spectrum turned to the current phase (what a step makes heights from).
+    fn turned(&self) -> Vec<C> {
+        (0..CELLS)
             .map(|i| {
                 let (r, c) = (i / N, i % N);
                 let m = self.h0[(N - 1 - r) * N + c];
                 self.phase[i].mul(C { re: self.h0[i].re - m.re, im: self.h0[i].im + m.im })
             })
-            .collect();
-        self.transform(h);
+            .collect()
     }
 
     /// Inverse FFT (scaled by 1/32 at the end, as on the Vita), then the heights as the Vita stores them.

@@ -83,28 +83,6 @@ pub const COMMUNITY_EXAMPLE_TARGET: usize = 24;
 /// v2 `COMMUNITY_EXAMPLES_PER_OPEN`: sets added per dialog opening.
 pub const COMMUNITY_EXAMPLES_PER_OPEN: usize = 4;
 
-/// v2 `_templates_dir()`: `<app dir>/Assets/IconTemplates`, if present.
-pub fn templates_dir(app_dir: &Path) -> Option<PathBuf> {
-    let p = app_dir.join("Assets").join("IconTemplates");
-    p.is_dir().then_some(p)
-}
-
-/// v2 `_examples_dir()`: the built-in example sets, `<app dir>/Assets/IconExamples`, if present.
-pub fn builtin_examples_dir(app_dir: &Path) -> Option<PathBuf> {
-    let p = app_dir.join("Assets").join("IconExamples");
-    p.is_dir().then_some(p)
-}
-
-/// v2 `EXAMPLES_DIR`: `<BASE_SUPPORT_DIR>/icon_ai/examples` (shared per user).
-pub fn examples_dir(base_support: &Path) -> PathBuf {
-    base_support.join("icon_ai").join("examples")
-}
-
-/// v2 `EXTRA_ART_DIR`: `<APP_SUPPORT_DIR>/icon_ai/extra_artwork`.
-pub fn extra_art_dir(app_support: &Path) -> PathBuf {
-    app_support.join("icon_ai").join("extra_artwork")
-}
-
 /// v2 `icon_ai_worker.example_sets`: (set name, folder) of every example icon
 /// set, each set once; an earlier root (the built-in copy) wins.
 pub fn example_sets(examples_dirs: &[Option<PathBuf>]) -> Vec<(String, PathBuf)> {

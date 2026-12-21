@@ -84,13 +84,6 @@ fn key_error(key: &str) -> PyError {
     PyError::new("KeyError", py::repr_str(key))
 }
 
-fn get<'a>(p: &'a Value, key: &str) -> Result<Option<&'a Value>, PyError> {
-    match p {
-        Value::Object(m) => Ok(m.get(key)),
-        other => Err(PyError::new("AttributeError", format!("'{}' object has no attribute 'get'", py::type_name(other)))),
-    }
-}
-
 /// The result list from Safebooru's JSON answer.
 pub fn parse_booru(posts: &Value) -> Result<Vec<SearchResult>, PyError> {
     let items: Vec<Value> = match posts {
@@ -100,22 +93,22 @@ pub fn parse_booru(posts: &Value) -> Result<Vec<SearchResult>, PyError> {
     };
     let mut out = Vec::new();
     for p in &items {
-        let rating = get(p, "rating")?;
+        let rating = py::dict_get(p, "rating")?;
         if !matches!(rating, Some(Value::String(r)) if r == "general" || r == "safe") {
             continue;
         }
-        let required = |k: &str| -> Result<String, PyError> { get(p, k)?.map(py::str_of).ok_or_else(|| key_error(k)) };
+        let required = |k: &str| -> Result<String, PyError> { py::dict_get(p, k)?.map(py::str_of).ok_or_else(|| key_error(k)) };
         let id = required("id")?;
         let thumb = required("preview_url")?;
-        let sample = get(p, "sample_url")?;
+        let sample = py::dict_get(p, "sample_url")?;
         let image = if py::truthy(sample) { py::str_of(sample.unwrap()) } else { required("file_url")? };
         out.push(SearchResult {
             id,
             thumb,
             image,
-            tags: py::str_or(get(p, "tags")?, ""),
-            width: get(p, "width")?.cloned(),
-            height: get(p, "height")?.cloned(),
+            tags: py::str_or(py::dict_get(p, "tags")?, ""),
+            width: py::dict_get(p, "width")?.cloned(),
+            height: py::dict_get(p, "height")?.cloned(),
         });
     }
     Ok(out)
@@ -155,8 +148,8 @@ pub fn parse_bing(html: &str) -> Result<Vec<SearchResult>, PyError> {
     for c in re.captures_iter(html) {
         let text = htmlize::unescape(&c[1]);
         let Ok(d) = serde_json::from_str::<Value>(&text) else { continue };
-        let murl = get(&d, "murl")?;
-        if !(py::truthy(murl) && py::truthy(get(&d, "turl")?)) {
+        let murl = py::dict_get(&d, "murl")?;
+        if !(py::truthy(murl) && py::truthy(py::dict_get(&d, "turl")?)) {
             continue;
         }
         let murl = match murl {
@@ -170,9 +163,9 @@ pub fn parse_bing(html: &str) -> Result<Vec<SearchResult>, PyError> {
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         found.push(SearchResult {
             id: hex[..12].to_string(),
-            thumb: py::str_of(get(&d, "turl")?.unwrap()),
+            thumb: py::str_of(py::dict_get(&d, "turl")?.unwrap()),
             image: murl,
-            tags: py::str_or(get(&d, "t")?, ""),
+            tags: py::str_or(py::dict_get(&d, "t")?, ""),
             width: None,
             height: None,
         });

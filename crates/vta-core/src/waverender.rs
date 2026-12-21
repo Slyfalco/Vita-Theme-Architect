@@ -2,7 +2,8 @@
 //! theme.xml like the plugin reads them (vtatheme `xml.c` parse_wavefx / parse_wlayer), and drawn
 //! by the plugin's very own code (native/waverender, compiled in), so the preview is the Vita's.
 
-use crate::effects::fmt_num;
+use crate::effects::{floats, fmt_list, fmt_num, read_float as float_attr};
+use crate::xml_util::{attr, set};
 use crate::theme::XmlNode;
 
 pub const LAYERS: usize = 4;
@@ -176,22 +177,6 @@ pub fn layout_matches() -> bool {
 }
 
 // ------------------------------------------------------------------ reading (xml.c)
-
-fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
-}
-
-fn floats(s: &str) -> Vec<f32> {
-    s.split_whitespace().map_while(|w| w.parse::<f32>().ok()).filter(|v| v.is_finite()).collect()
-}
-
-fn float_attr(a: &[(String, String)], name: &str, v: &mut f32, lo: f32, hi: f32) {
-    if let Some(&x) = attr(a, name).map(floats).as_ref().and_then(|f| f.first()) {
-        if x >= lo && x <= hi {
-            *v = x;
-        }
-    }
-}
 
 fn rgb_attr(a: &[(String, String)], name: &str, rgb: &mut [f32; 3]) {
     if let Some(v) = attr(a, name).map(floats) {
@@ -429,22 +414,6 @@ pub fn sky_has_glow(y: &Sky) -> bool {
 
 // ------------------------------------------------------------------ writing
 
-fn set(attrs: &mut Vec<(String, String)>, name: &str, value: Option<String>) {
-    let at = attrs.iter().position(|(k, _)| k == name);
-    match (at, value) {
-        (Some(i), Some(v)) => attrs[i].1 = v,
-        (None, Some(v)) => attrs.push((name.to_string(), v)),
-        (Some(i), None) => {
-            attrs.remove(i);
-        }
-        (None, None) => {}
-    }
-}
-
-fn rgb_text(c: [f32; 3]) -> String {
-    c.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(" ")
-}
-
 /// Gives the WaveRender explicit `<Layer>`s (one per layer it shows), so each can be changed on
 /// its own; what each shows stays the same.
 fn materialize_layers(wr: &mut XmlNode) {
@@ -496,7 +465,7 @@ pub fn edit(wr: &mut XmlNode, e: Edit) {
     match e {
         Edit::Area(a) => {
             if let XmlNode::Element { attrs, .. } = wr {
-                set(attrs, "area", Some(a.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(" ")));
+                set(attrs, "area", Some(fmt_list(&a)));
             }
         }
         Edit::Add(on) => {
@@ -572,7 +541,7 @@ pub fn edit(wr: &mut XmlNode, e: Edit) {
 
 /// Text for a colour setting.
 pub fn color_text(c: [f32; 3]) -> String {
-    rgb_text(c)
+    fmt_list(&c)
 }
 
 // ------------------------------------------------------------------ presets

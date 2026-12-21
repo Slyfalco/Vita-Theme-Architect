@@ -7,6 +7,7 @@
 use crate::effects::child_element;
 use crate::theme::{PluginData, XmlNode};
 use crate::vita_wave::{WaveValues, BUILTIN_TIME_STEP, TIME_STEP};
+use crate::xml_util::attr;
 
 const SEL: usize = 0x10;
 const MAT: usize = 0x30;
@@ -106,10 +107,6 @@ const SECTIONS: &[(&str, usize)] = &[
     ("WaveInstance", INST),
     ("WaveRenderer", REND),
 ];
-
-fn attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-}
 
 /// A number as the plugin accepts it (finite, within +-1e7).
 fn number(s: &str) -> Option<f32> {
@@ -316,7 +313,7 @@ pub fn fields() -> Vec<Field> {
 }
 
 /// A number as the shortest text that reads back as the same value.
-fn num_text(v: f32) -> String {
+pub(crate) fn num_text(v: f32) -> String {
     if v == 0.0 {
         "0".into()
     } else {

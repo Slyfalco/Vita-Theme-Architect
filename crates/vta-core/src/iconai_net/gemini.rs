@@ -101,14 +101,6 @@ fn cancelled(c: &AtomicBool) -> bool {
     c.load(Ordering::Relaxed)
 }
 
-/// `d.get(key)` on a JSON value that must be a dict (else Python's AttributeError).
-fn py_get<'a>(v: &'a Value, key: &str) -> Result<Option<&'a Value>, PyError> {
-    match v {
-        Value::Object(m) => Ok(m.get(key)),
-        other => Err(PyError::new("AttributeError", format!("'{}' object has no attribute 'get'", py::type_name(other)))),
-    }
-}
-
 /// `(v or [{}])[0]`.
 fn first_or_empty(v: Option<&Value>) -> Result<Value, PyError> {
     if !py::truthy(v) {
@@ -193,8 +185,8 @@ pub fn gemini_generate(
                     Err(_) => fallback,
                     Ok(data) => {
                         let empty = Value::Object(Map::new());
-                        let error = py_get(&data, "error")?.unwrap_or(&empty);
-                        py_get(error, "message")?.cloned().unwrap_or(fallback)
+                        let error = py::dict_get(&data, "error")?.unwrap_or(&empty);
+                        py::dict_get(error, "message")?.cloned().unwrap_or(fallback)
                     }
                 };
                 if matches!(resp.status, 400 | 401 | 403) {
@@ -217,16 +209,16 @@ pub fn gemini_generate(
                 return Err(gemini_error(format!("Gemini error {}: {message}", resp.status)));
             }
             let data = resp.json()?;
-            let candidate = first_or_empty(py_get(&data, "candidates")?)?;
-            let content = py_get(&candidate, "content")?.cloned();
+            let candidate = first_or_empty(py::dict_get(&data, "candidates")?)?;
+            let content = py::dict_get(&candidate, "content")?.cloned();
             let content = if py::truthy(content.as_ref()) { content.unwrap() } else { Value::Object(Map::new()) };
-            for part in iter_items(py_get(&content, "parts")?)? {
-                let inline = match py_get(&part, "inline_data")? {
+            for part in iter_items(py::dict_get(&content, "parts")?)? {
+                let inline = match py::dict_get(&part, "inline_data")? {
                     Some(v) if py::truthy(Some(v)) => Some(v),
-                    _ => py_get(&part, "inlineData")?,
+                    _ => py::dict_get(&part, "inlineData")?,
                 };
                 if let Some(inline) = inline.filter(|v| py::truthy(Some(v))) {
-                    let data_field = py_get(inline, "data")?;
+                    let data_field = py::dict_get(inline, "data")?;
                     if py::truthy(data_field) {
                         let Some(Value::String(b64)) = data_field else {
                             return Err(PyError::new("TypeError", "argument should be a bytes-like object or ASCII string"));
@@ -236,12 +228,12 @@ pub fn gemini_generate(
                     }
                 }
             }
-            let reason = match py_get(&candidate, "finishReason")? {
+            let reason = match py::dict_get(&candidate, "finishReason")? {
                 Some(v) if py::truthy(Some(v)) => Some(v.clone()),
                 _ => {
-                    let feedback = py_get(&data, "promptFeedback")?.cloned();
+                    let feedback = py::dict_get(&data, "promptFeedback")?.cloned();
                     let feedback = if py::truthy(feedback.as_ref()) { feedback.unwrap() } else { Value::Object(Map::new()) };
-                    py_get(&feedback, "blockReason")?.cloned()
+                    py::dict_get(&feedback, "blockReason")?.cloned()
                 }
             };
             let reason = match reason {
@@ -288,7 +280,7 @@ pub fn example_title(icon_path: &Path) -> Result<String, PyError> {
     let source = icon_path.parent().unwrap_or(Path::new("")).join("source.json");
     let Ok(bytes) = std::fs::read(&source) else { return Ok("another theme".into()) };
     let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return Ok("another theme".into()) };
-    let title = py_get(&data, "title")?;
+    let title = py::dict_get(&data, "title")?;
     Ok(if py::truthy(title) { py::str_of(title.unwrap()) } else { "another theme".into() })
 }
 
@@ -332,12 +324,12 @@ pub fn gemini_describe_theme(
                 continue;
             }
         };
-        let candidate = first_or_empty(py_get(&data, "candidates")?)?;
-        let content = py_get(&candidate, "content")?.cloned();
+        let candidate = first_or_empty(py::dict_get(&data, "candidates")?)?;
+        let content = py::dict_get(&candidate, "content")?.cloned();
         let content = if py::truthy(content.as_ref()) { content.unwrap() } else { Value::Object(Map::new()) };
         let mut text = String::new();
-        for (i, p) in iter_items(py_get(&content, "parts")?)?.iter().enumerate() {
-            match py_get(p, "text")? {
+        for (i, p) in iter_items(py::dict_get(&content, "parts")?)?.iter().enumerate() {
+            match py::dict_get(p, "text")? {
                 None => {}
                 Some(Value::String(s)) => text.push_str(s),
                 Some(other) => {

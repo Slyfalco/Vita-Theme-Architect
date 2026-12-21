@@ -338,14 +338,16 @@ fn version_key(v: &str) -> Vec<i64> {
 
 /// Stable sort, like Python's `list.sort` (reverse=True keeps equal items in order).
 pub fn sort(themes: &mut [LibraryTheme], mode: SortMode) {
+    // (each key is worked out once per theme, not once per comparison)
+    use std::cmp::Reverse;
     let lower = |s: &str| s.to_lowercase();
     match mode {
-        SortMode::TitleAsc => themes.sort_by_key(|t| lower(t.title())),
-        SortMode::TitleDesc => themes.sort_by(|a, b| lower(b.title()).cmp(&lower(a.title()))),
-        SortMode::AuthorAsc => themes.sort_by_key(|t| lower(t.author())),
-        SortMode::AuthorDesc => themes.sort_by(|a, b| lower(b.author()).cmp(&lower(a.author()))),
-        SortMode::VersionDesc => themes.sort_by(|a, b| version_key(b.version()).cmp(&version_key(a.version()))),
-        SortMode::VersionAsc => themes.sort_by_key(|t| version_key(t.version())),
+        SortMode::TitleAsc => themes.sort_by_cached_key(|t| lower(t.title())),
+        SortMode::TitleDesc => themes.sort_by_cached_key(|t| Reverse(lower(t.title()))),
+        SortMode::AuthorAsc => themes.sort_by_cached_key(|t| lower(t.author())),
+        SortMode::AuthorDesc => themes.sort_by_cached_key(|t| Reverse(lower(t.author()))),
+        SortMode::VersionDesc => themes.sort_by_cached_key(|t| Reverse(version_key(t.version()))),
+        SortMode::VersionAsc => themes.sort_by_cached_key(|t| version_key(t.version())),
     }
 }
 

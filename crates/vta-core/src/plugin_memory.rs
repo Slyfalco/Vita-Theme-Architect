@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::effects;
 use crate::theme::{PluginData, XmlNode};
+use crate::xml_util::node_attr as attr;
 
 /// The plugin's own memory for pictures and video (`OWN_MAX_TOTAL`).
 pub const OWN_BUDGET: u64 = 1792 * 1024;
@@ -84,13 +85,6 @@ impl PageUse {
 
 fn round4k(n: u64) -> u64 {
     (n + 0xFFF) & !0xFFF
-}
-
-fn attr<'a>(node: &'a XmlNode, name: &str) -> Option<&'a str> {
-    match node {
-        XmlNode::Element { attrs, .. } => attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()),
-        _ => None,
-    }
 }
 
 /// The first `n` bytes of a file (fewer if it's shorter).
