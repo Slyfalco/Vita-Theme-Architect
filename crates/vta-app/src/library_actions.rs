@@ -29,34 +29,12 @@ fn after_import(app: &AppWindow, state: &SharedLibrary, result: import::ImportRe
     }
 }
 
-/// Run `work` on a thread behind a progress overlay, then `done` on the UI thread.
-fn run_with_progress<T: Send + 'static>(
-    app: &AppWindow,
-    title: &str,
-    cancelable: bool,
-    work: impl FnOnce(slint::Weak<AppWindow>, std::sync::Arc<std::sync::atomic::AtomicBool>) -> T + Send + 'static,
-    done: impl FnOnce(&AppWindow, T) + Send + 'static,
-) {
-    let cancel = dialogs::progress_start(app, title, cancelable);
-    let weak = app.as_weak();
-    // (closing the app asks while this runs, see tasks)
-    let busy = crate::tasks::begin(title.trim_end_matches(['.', '…']).to_string());
-    std::thread::spawn(move || {
-        let _busy = busy;
-        let result = work(weak.clone(), cancel);
-        let _ = weak.upgrade_in_event_loop(move |app| {
-            dialogs::progress_close(&app);
-            done(&app, result);
-        });
-    });
-}
-
 pub fn import_zip(app: &AppWindow, state: &SharedLibrary) {
     let Some(path) = rfd::FileDialog::new().set_title("Import Theme Zip").add_filter("Zip Files", &crate::platform::any_case(&["zip"])).pick_file() else {
         return;
     };
     let lib = library_root(state);
-    run_with_progress(app, "Importing theme…", false, move |_, _| import::import_zip(&lib, &path), |app, r| {
+    dialogs::run_with_progress(app, "Importing theme…", false, move |_, _| import::import_zip(&lib, &path), |app, r| {
         with_state(|st| after_import(app, st, r));
     });
 }
@@ -82,7 +60,7 @@ pub fn with_state(f: impl FnOnce(&SharedLibrary)) {
 pub fn import_folder(app: &AppWindow, state: &SharedLibrary) {
     let Some(path) = rfd::FileDialog::new().set_title("Import Theme Folder").pick_folder() else { return };
     let lib = library_root(state);
-    run_with_progress(app, "Importing theme…", false, move |_, _| import::import_folder(&lib, &path), |app, r| {
+    dialogs::run_with_progress(app, "Importing theme…", false, move |_, _| import::import_folder(&lib, &path), |app, r| {
         with_state(|st| after_import(app, st, r));
     });
 }
@@ -104,7 +82,7 @@ pub fn import_multiple(app: &AppWindow, state: &SharedLibrary) {
                 _ => None,
             };
             let Some(source) = source else { return };
-            run_with_progress(
+            dialogs::run_with_progress(
                 app,
                 "Importing themes…",
                 true,
@@ -210,7 +188,7 @@ pub fn theme_by_title(state: &SharedLibrary, title: &str) -> Option<vta_core::li
 fn probe(app: &AppWindow, ip: String, port: u16, theme: vta_core::library::LibraryTheme, start: u32) {
     let data = theme.data.clone();
     let (ip2, theme2) = (ip.clone(), theme.clone());
-    run_with_progress(
+    dialogs::run_with_progress(
         app,
         &format!("Connecting to {ip}:{port}…"),
         false,
@@ -288,7 +266,7 @@ fn upload(app: &AppWindow, ip: String, port: u16, theme: vta_core::library::Libr
     // the app being killed can be removed again at the next start (tasks).
     let support = crate::DATA_DIRS.with(|d| d.borrow().as_ref().map(|d| d.app_support.clone()));
     let log = support.map(|s| crate::tasks::SendLog::new(&s, &ip, port, &title));
-    run_with_progress(
+    dialogs::run_with_progress(
         app,
         &format!("Transferring '{title}' to {folder}"),
         true,
@@ -342,7 +320,7 @@ pub fn bundled_plugin() -> Option<Vec<u8>> {
 /// send's own result, shown in the same dialog.
 fn offer_plugin(app: &AppWindow, ip: String, port: u16, plugin: Vec<u8>, sent: String) {
     let (ip2, plugin2) = (ip.clone(), plugin.clone());
-    run_with_progress(
+    dialogs::run_with_progress(
         app,
         "Checking the vtatheme plugin on the PS Vita…",
         false,
@@ -377,7 +355,7 @@ fn offer_plugin(app: &AppWindow, ip: String, port: u16, plugin: Vec<u8>, sent: S
 }
 
 fn install_plugin(app: &AppWindow, ip: String, port: u16, plugin: Vec<u8>) {
-    run_with_progress(
+    dialogs::run_with_progress(
         app,
         "Installing the vtatheme plugin…",
         false,
@@ -397,7 +375,7 @@ pub fn import_from_vita(app: &AppWindow, state: &SharedLibrary, settings: &Share
     };
     let lib = library_root(state);
     let ip2 = ip.clone();
-    run_with_progress(
+    dialogs::run_with_progress(
         app,
         &format!("Connecting to {ip}:{port}…"),
         false,
@@ -422,7 +400,7 @@ pub fn import_from_vita(app: &AppWindow, state: &SharedLibrary, settings: &Share
                             return dialogs::message(app, DialogIcon::Warning, "No Selection", "Please select one or more themes to import.");
                         }
                         let picked: Vec<String> = chosen.iter().map(|&i| names[i].clone()).collect();
-                        run_with_progress(
+                        dialogs::run_with_progress(
                             app,
                             "Importing themes from Vita...",
                             true,

@@ -5,7 +5,7 @@
 use crate::{dialogs, AppWindow, DialogIcon, SettingsState, StorageRow};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use vta_core::iconai::estimates::{format_size, memory_note};
 use vta_core::iconai::IconAi;
 use vta_core::paths::DataDirs;
@@ -185,17 +185,9 @@ fn reveal_file(path: &Path) {
 
 fn share_calibration(app: &AppWindow) {
     let Some(ai) = ai() else { return };
-    let Some(mut dest) = rfd::FileDialog::new()
-        .set_title("Share Performance Data With Creator")
-        .set_file_name("vta_performance_data.jsonl")
-        .add_filter("Data files", &crate::platform::any_case(&["jsonl"]))
-        .save_file()
-    else {
+    let Some(dest) = crate::platform::save_as("Share Performance Data With Creator", "vta_performance_data.jsonl", "Data files", "jsonl") else {
         return;
     };
-    if !dest.to_string_lossy().to_lowercase().ends_with(".jsonl") {
-        dest = PathBuf::from(format!("{}.jsonl", dest.display())); // keep it to the one accepted type
-    }
     let written = match ai.export_calibration(&dest) {
         Ok(n) => n,
         Err(e) => return dialogs::message(app, DialogIcon::Warning, "Could not save", &format!("The data could not be saved:\n{e}")),

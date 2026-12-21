@@ -998,7 +998,13 @@ fn pixels(img: &Image) -> Option<(Vec<[u8; 4]>, usize, usize)> {
 
 /// An image over the texture: stretched to fill it, or scaled to cover it (centred).
 fn blit(t: &mut Tex, img: &Image, cover: bool) {
-    let Some((px, sw, sh)) = pixels(img) else { return };
+    // (read straight from the image's pixels: this runs for every layer every frame)
+    let Some(b) = img.to_rgba8() else { return };
+    let (sw, sh) = (b.width() as usize, b.height() as usize);
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    let px = b.as_slice();
     let (tw, th) = (t.w as f32, t.h as f32);
     let (kx, ky, ox, oy) = if cover {
         let k = (tw / sw as f32).max(th / sh as f32);
@@ -1017,10 +1023,10 @@ fn blit(t: &mut Tex, img: &Image, cover: bool) {
                 continue;
             }
             let p = px[sy * sw + sx];
-            if p[3] == 0 {
+            if p.a == 0 {
                 continue;
             }
-            over(&mut t.px[y * t.w + x], [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0], p[3] as f32 / 255.0);
+            over(&mut t.px[y * t.w + x], [p.r as f32 / 255.0, p.g as f32 / 255.0, p.b as f32 / 255.0], p.a as f32 / 255.0);
         }
     }
 }

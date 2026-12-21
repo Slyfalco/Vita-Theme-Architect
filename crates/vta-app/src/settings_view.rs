@@ -223,17 +223,9 @@ fn icon_template() -> image::RgbaImage {
 }
 
 fn save_icon_template(app: &AppWindow) {
-    let Some(mut dest) = rfd::FileDialog::new()
-        .set_title("Save Icon Template")
-        .set_file_name("icon_template_128.png")
-        .add_filter("PNG image", &crate::platform::any_case(&["png"]))
-        .save_file()
-    else {
+    let Some(dest) = crate::platform::save_as("Save Icon Template", "icon_template_128.png", "PNG image", "png") else {
         return;
     };
-    if !dest.to_string_lossy().to_lowercase().ends_with(".png") {
-        dest = PathBuf::from(format!("{}.png", dest.display()));
-    }
     if let Err(e) = icon_template().save(&dest) {
         crate::dialogs::message(app, crate::DialogIcon::Warning, "Could not save", &format!("The template could not be saved:\n{e}"));
     }
@@ -268,9 +260,7 @@ pub fn wire(app: &AppWindow, ctx: Rc<SettingsCtx>) {
     st.on_browse_sim_music(move || {
         let app = a.unwrap();
         let st = app.global::<SettingsState>();
-        let mut exts: Vec<&str> = vta_core::build::ENCODABLE_AUDIO_EXTS.iter().map(|e| e.trim_start_matches('.')).collect();
-        exts.push("at9");
-        if let Some(p) = rfd::FileDialog::new().set_title("Select Simulator Music").add_filter("Audio", &crate::platform::any_case(&exts)).pick_file() {
+        if let Some(p) = crate::platform::pick_audio("Select Simulator Music") {
             st.set_sim_music_path(p.to_string_lossy().as_ref().into());
         }
     });

@@ -193,10 +193,7 @@ pub fn toggle_play(app: &AppWindow) {
     }
 }
 
-fn safe_title(title: &str) -> String {
-    let s: String = title.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '_').collect();
-    s.trim_end().to_string()
-}
+use crate::submit_view::safe_title;
 
 /// v2 "Extract BGM": decode the theme's bgm.at9 and save it as a WAV.
 pub fn extract(app: &AppWindow, state: &SharedLibrary, index: i32) {

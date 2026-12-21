@@ -404,7 +404,7 @@ fn cleanup_zip(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-fn safe_title(title: &str) -> String {
+pub(crate) fn safe_title(title: &str) -> String {
     let s: String = title.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '_').collect();
     s.trim_end().to_string()
 }

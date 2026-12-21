@@ -298,14 +298,10 @@ fn safe_name(title: &str) -> String {
 
 /// Download `url` to a temp file behind the progress overlay, then `done`.
 fn download(app: &AppWindow, url: String, label: String, name: String, done: impl FnOnce(&AppWindow, PathBuf) + Send + 'static) {
-    let cancel = dialogs::progress_start(app, &label, true);
-    let weak = app.as_weak();
-    let busy = crate::tasks::begin(label.trim_end_matches('.').to_string());
-    std::thread::spawn(move || {
-        let _busy = busy;
+    let work = move |weak: slint::Weak<AppWindow>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>| {
         // (a file left by a run that was killed is cleaned up at the next start)
         let dest = std::env::temp_dir().join(format!("{}{name}.download", crate::tasks::DOWNLOAD_PREFIX));
-        let result = (|| -> Result<Option<PathBuf>, String> {
+        (|| -> Result<Option<PathBuf>, String> {
             let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(600))).build().into();
             let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
             let total: u64 = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -329,15 +325,12 @@ fn download(app: &AppWindow, url: String, label: String, name: String, done: imp
                 dialogs::progress_update(&weak, v, crate::library_view::format_size(got));
             }
             Ok(Some(dest.clone()))
-        })();
-        let _ = weak.upgrade_in_event_loop(move |app| {
-            dialogs::progress_close(&app);
-            match result {
-                Ok(Some(path)) => done(&app, path),
-                Ok(None) => {}
-                Err(e) => dialogs::message(&app, DialogIcon::Error, "Download Error", &format!("Could not download the file:\n{e}")),
-            }
-        });
+        })()
+    };
+    dialogs::run_with_progress(app, &label, true, work, move |app, result| match result {
+        Ok(Some(path)) => done(app, path),
+        Ok(None) => {}
+        Err(e) => dialogs::message(app, DialogIcon::Error, "Download Error", &format!("Could not download the file:\n{e}")),
     });
 }
 

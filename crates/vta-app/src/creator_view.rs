@@ -467,6 +467,55 @@ fn default_icon_bytes(id: &str) -> Option<&'static [u8]> {
     DEFAULTS.iter().find(|(n, _)| *n == id).map(|(_, b)| *b)
 }
 
+/// An icon's bubble, made again only when its picture changed: every edit refreshes the
+/// simulator, and wrapping a picture round the sphere is the slow part. (Images compare by
+/// their pixel buffer, which the cache keeps alive, so a match is the same picture.)
+fn sphere_of(id: &str, icon: &Image) -> Image {
+    thread_local! {
+        static SPHERES: RefCell<HashMap<String, (Image, Image)>> = RefCell::new(HashMap::new());
+    }
+    SPHERES.with(|c| {
+        let mut c = c.borrow_mut();
+        match c.get(id) {
+            Some((src, out)) if src == icon => out.clone(),
+            _ => {
+                let out = crate::sim_art::sphere(icon);
+                c.insert(id.to_string(), (icon.clone(), out.clone()));
+                out
+            }
+        }
+    })
+}
+
+/// The lock wallpaper's average colour near the peel corner (the folded flap shows the back
+/// of the wallpaper in these colours); worked out again only when the file changes.
+fn lock_tint(path: &str) -> Option<slint::Color> {
+    thread_local! {
+        static TINT: RefCell<Option<(String, Option<std::time::SystemTime>, Option<slint::Color>)>> = const { RefCell::new(None) };
+    }
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if let Some(t) = TINT.with(|t| t.borrow().as_ref().filter(|(p, m, _)| p == path && *m == modified).map(|(.., c)| *c)) {
+        return t;
+    }
+    let tint = image::open(path).ok().and_then(|img| {
+        let small = img.thumbnail(96, 52).to_rgb8();
+        let (w, h) = small.dimensions();
+        let (mut sum, mut n) = ([0u64; 3], 0u64);
+        for y in 0..(h * 35 / 100).max(1) {
+            for x in (w * 75 / 100)..w {
+                let px = small.get_pixel(x, y);
+                for c in 0..3 {
+                    sum[c] += px[c] as u64;
+                }
+                n += 1;
+            }
+        }
+        (n > 0).then(|| slint::Color::from_rgb_u8((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8))
+    });
+    TINT.with(|t| *t.borrow_mut() = Some((path.to_string(), modified, tint)));
+    tint
+}
+
 fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     // Icons the theme leaves unset show the console's default look (as a Vita
     // does), where there is a stand-in for it; otherwise the template.
@@ -486,7 +535,7 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
         .map(|(_, _, id, ..)| *id)
         .chain(SIM_FOLDER.iter().copied())
         .filter(|id| !id.is_empty())
-        .filter_map(|id| icons.get(id).map(|i| (id, crate::sim_art::sphere(i))))
+        .filter_map(|id| icons.get(id).map(|i| (id, sphere_of(id, i))))
         .collect();
     let img = |id: &str| spheres.get(id).cloned().unwrap_or_default();
     let (welcome, store) = stock_icons();
@@ -589,9 +638,12 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     if fresh {
         SIM_SPIN.with(|s| s.borrow_mut().clear());
     }
-    let jobs: Vec<(usize, Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>)> =
-        flat.iter().enumerate().take(SIM_HOME.len()).map(|(i, img)| (i, img.to_rgba8())).collect();
-    let jobs = if fresh { jobs } else { Vec::new() };
+    // (the pixels are copied out only when the spin frames are made again)
+    let jobs: Vec<(usize, Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>)> = if fresh {
+        flat.iter().enumerate().take(SIM_HOME.len()).map(|(i, img)| (i, img.to_rgba8())).collect()
+    } else {
+        Vec::new()
+    };
     std::thread::spawn(move || {
         for (i, px) in jobs {
             let frames = crate::sim_art::spin_frames_px(px, SPIN_FRAMES, 540.0);
@@ -620,26 +672,8 @@ fn set_simulator(c: &Creator, st: &mut State, icons: &HashMap<String, Image>) {
     }
 
     let src = |st: &mut State, id: &str| st.sources.get(id).cloned().filter(|p| !p.is_empty()).map(|p| thumb(st, &p).0);
-    // The lock wallpaper's average colour near the peel corner (the folded
-    // flap shows the back of the wallpaper in these colours).
-    if let Some(p) = st.sources.get("lockpaper.png").filter(|p| !p.is_empty()) {
-        if let Ok(img) = image::open(p) {
-            let small = img.thumbnail(96, 52).to_rgb8();
-            let (w, h) = small.dimensions();
-            let (mut sum, mut n) = ([0u64; 3], 0u64);
-            for y in 0..(h * 35 / 100).max(1) {
-                for x in (w * 75 / 100)..w {
-                    let px = small.get_pixel(x, y);
-                    for c in 0..3 {
-                        sum[c] += px[c] as u64;
-                    }
-                    n += 1;
-                }
-            }
-            if n > 0 {
-                c.set_sim_lock_tint(slint::Color::from_rgb_u8((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8));
-            }
-        }
+    if let Some(tint) = st.sources.get("lockpaper.png").filter(|p| !p.is_empty()).and_then(|p| lock_tint(p)) {
+        c.set_sim_lock_tint(tint);
     }
     let lock = src(st, "lockpaper.png");
     c.set_sim_has_lockpaper(lock.is_some());
@@ -1387,6 +1421,20 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
         // that no longer uses the plugin drops them.
         let mut plugin = st.plugin.clone();
         let mut made: BTreeMap<String, String> = BTreeMap::new();
+        // The icons on the made thumbnails: six of the theme's own (where set, else the
+        // default look), loaded once for the stock and the plugin-look thumbnail.
+        let auto_thumb = !st.custom_previews.contains("preview_thumbnail.png");
+        let icons: Vec<image::DynamicImage> = if auto_thumb {
+            crate::previews::THUMB_ICONS
+                .iter()
+                .filter_map(|id| match st.sources.get(*id).filter(|p| !p.is_empty()) {
+                    Some(p) => image::open(p).ok(),
+                    None => default_icon_bytes(id).and_then(|b| image::load_from_memory(b).ok()),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if let Some(pr) = rendered.as_ref().and_then(|r| r.plugin.as_ref()).filter(|_| !plugin.is_empty()) {
             use vta_core::plugin_settings::PREVIEW_FILES;
             let [(thumb_tag, thumb_file), (home_tag, home_file), (lock_tag, lock_file)] = PREVIEW_FILES;
@@ -1411,16 +1459,9 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
             if conv(&pr.lock, lock_file, (480, 272)) {
                 files.push((lock_tag, lock_file));
             }
-            let icons: Vec<image::DynamicImage> = crate::previews::THUMB_ICONS
-                .iter()
-                .filter_map(|id| match st.sources.get(*id).filter(|p| !p.is_empty()) {
-                    Some(p) => image::open(p).ok(),
-                    None => default_icon_bytes(id).and_then(|b| image::load_from_memory(b).ok()),
-                })
-                .collect();
             // (a thumbnail the user set themselves already stands for the theme: Settings keeps
             // showing it, plugin or not; only the automatic one gets a plugin-look copy)
-            if !st.custom_previews.contains("preview_thumbnail.png") {
+            if auto_thumb {
                 match crate::previews::thumbnail_named(Some(&pr.page), &icons, "plugin_thumb.png") {
                     Ok(t) => {
                         if conv(&t, thumb_file, (226, 128)) {
@@ -1443,16 +1484,8 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
                 input.sources.insert(id.to_string(), src.to_string_lossy().into_owned());
             }
         }
-        // The thumbnail: home page 1 with six of the theme's icons (its own
-        // where set, else the default look).
-        if !st.custom_previews.contains("preview_thumbnail.png") {
-            let icons: Vec<image::DynamicImage> = crate::previews::THUMB_ICONS
-                .iter()
-                .filter_map(|id| match st.sources.get(*id).filter(|p| !p.is_empty()) {
-                    Some(p) => image::open(p).ok(),
-                    None => default_icon_bytes(id).and_then(|b| image::load_from_memory(b).ok()),
-                })
-                .collect();
+        // The thumbnail: home page 1 with those six icons.
+        if auto_thumb {
             let wall = st.sources.get("br1.png").filter(|p| !p.is_empty()).map(PathBuf::from);
             match crate::previews::thumbnail(wall.as_deref(), &icons) {
                 Ok(t) => {
@@ -1971,9 +2004,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
     let a = app.as_weak();
     c.on_browse_bgm(move || {
         let app = a.unwrap();
-        let mut exts: Vec<&str> = build::ENCODABLE_AUDIO_EXTS.iter().map(|e| e.trim_start_matches('.')).collect();
-        exts.push("at9");
-        if let Some(p) = rfd::FileDialog::new().set_title("Select Audio File").add_filter("Audio", &crate::platform::any_case(&exts)).pick_file() {
+        if let Some(p) = crate::platform::pick_audio("Select Audio File") {
             STATE.with(|s| s.borrow_mut().bgm = p.to_string_lossy().into_owned());
             mark_dirty(&app);
             refresh(&app);

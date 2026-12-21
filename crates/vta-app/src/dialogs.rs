@@ -180,3 +180,25 @@ pub fn wire(app: &AppWindow) {
         }
     });
 }
+
+/// Run `work` on a thread behind a progress overlay, then `done` on the UI thread.
+pub fn run_with_progress<T: Send + 'static>(
+    app: &AppWindow,
+    title: &str,
+    cancelable: bool,
+    work: impl FnOnce(slint::Weak<AppWindow>, std::sync::Arc<std::sync::atomic::AtomicBool>) -> T + Send + 'static,
+    done: impl FnOnce(&AppWindow, T) + Send + 'static,
+) {
+    let cancel = progress_start(app, title, cancelable);
+    let weak = app.as_weak();
+    // (closing the app asks while this runs, see tasks)
+    let busy = crate::tasks::begin(title.trim_end_matches(['.', '…']).to_string());
+    std::thread::spawn(move || {
+        let _busy = busy;
+        let result = work(weak.clone(), cancel);
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            progress_close(&app);
+            done(&app, result);
+        });
+    });
+}
