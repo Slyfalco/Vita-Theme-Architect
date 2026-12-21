@@ -295,8 +295,10 @@ impl FxStage {
             let kept = keep.map(|i| old.swap_remove(i));
             let layer = match (fx, kept) {
                 (StageFx::Particles(e, path), kept) => {
+                    // (a moved start area starts it again, pre-warmed there: the particles
+                    // already out would otherwise hide the move until they die)
                     let sim = match kept {
-                        Some(Layer::Particles { sim, .. }) => sim,
+                        Some(Layer::Particles { sim, emitter, .. }) if emitter.area == e.area => sim,
                         _ => EmitterSim::new(&e),
                     };
                     Layer::Particles { emitter: e, sim, path }
