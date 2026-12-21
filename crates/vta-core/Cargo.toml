@@ -8,7 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-roxmltree = "0.20"
+roxmltree = "0.21"
 encoding_rs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -23,7 +23,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 png = "0.18"
 color_quant = "2"
 symphonia = { version = "0.6", features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aiff"] }
-base64 = "0.22"
+base64 = "0.23"
 sha1 = "0.10"
 htmlize = { version = "1", features = ["unescape"] }
 vta-online = { path = "../vta-online" }
