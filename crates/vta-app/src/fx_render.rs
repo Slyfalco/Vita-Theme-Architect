@@ -390,6 +390,12 @@ impl FxStage {
         }
     }
 
+    /// Every effect's picture has loaded (or failed to): what's drawn now is complete.
+    pub fn pictures_ready(&mut self) -> bool {
+        self.poll_textures();
+        self.textures.values().all(|t| !matches!(t, TexSlot::Loading(_)))
+    }
+
     /// Nothing to show (no page has effects).
     pub fn is_empty(&self) -> bool {
         self.groups.iter().all(|g| g.layers.is_empty())

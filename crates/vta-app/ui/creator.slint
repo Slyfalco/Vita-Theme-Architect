@@ -1207,6 +1207,8 @@ export component VitaStage inherits Rectangle {
     in property <bool> show-wave: true;
     in property <bool> show-picture: true;
     in property <bool> show-icons: true;
+    // the info bar and notice image (off: the page alone, for a thumbnail)
+    in property <bool> show-bar: true;
     in property <[image]> pages;
     in property <[color]> font-colors;
     in property <[SimBubble]> bubbles;
@@ -2050,7 +2052,7 @@ export component VitaStage inherits Rectangle {
             }
         }
     }
-    SimInfoBar {
+    if root.show-bar: SimInfoBar {
         y: 0;
         width: root.width;
         height: root.bar-h;
@@ -2090,7 +2092,7 @@ export component VitaStage inherits Rectangle {
     // the console's own glossy blue circle (measured from screenshots).
     property <bool> show-new: root.notifications > 0;
     property <bool> stock-notice: (root.show-new ? root.new-notice.width : root.notice.width) == 0;
-    if root.stock-notice: Rectangle {
+    if root.stock-notice && root.show-bar: Rectangle {
         property <length> r: root.height * 0.096;
         x: root.width * (root.show-new ? 0.969 : 0.977) - self.r;
         y: root.height * (root.show-new ? 0.033 : 0.008) - self.r;
@@ -2104,7 +2106,7 @@ export component VitaStage inherits Rectangle {
     // (Placed as measured in console LiveArea previews: its top-left at 849,-9
     // of 960x544 with notifications, 849,-14 without; slightly off the
     // top-right corner, lower with a count like the stock circle.)
-    if !root.stock-notice: Image {
+    if !root.stock-notice && root.show-bar: Image {
         x: root.width * 849 / 960;
         y: root.height * (root.show-new ? -9 : -14) / 544;
         width: root.width * 120 / 960;
@@ -2116,7 +2118,7 @@ export component VitaStage inherits Rectangle {
     // circle; the notice font colour with the notice glow on a themed image.
     // (Measured from a console LiveArea preview: the digit centred at 926,30
     // of 960x544, about 28 px tall, thin, with only a faint glow.)
-    if root.show-new: Rectangle {
+    if root.show-new && root.show-bar: Rectangle {
         property <length> fs: root.height * 0.066;
         // (a digit sits above the middle of its text box, which leaves room
         // for descenders: nudged down so the digit itself is centred)
@@ -3290,6 +3292,16 @@ export component SimSnapshot inherits Window {
     height: 544px;
     in property <bool> lock: false;
     in property <image> wave;
+    // the plugin's look (for its own set of previews): its icon motion and layout, effects
+    in property <bool> plugin: false;
+    in property <bool> fx-on: false;
+    in property <image> fx-behind-picture;
+    in property <image> fx-behind-icons;
+    in property <image> fx-front;
+    in property <int> depth-style: 0;
+    in property <int> depth-strength: 0;
+    in property <bool> show-icons: true;
+    in property <bool> show-bar: true;
     VitaStage {
         width: parent.width;
         height: parent.height;
@@ -3320,5 +3332,14 @@ export component SimSnapshot inherits Window {
         page: 0;
         sim-id: 2;
         locked: root.lock;
+        plugin-anims: root.plugin;
+        fx-on: root.fx-on;
+        fx-behind-picture: root.fx-behind-picture;
+        fx-behind-icons: root.fx-behind-icons;
+        fx-front: root.fx-front;
+        depth-style: root.depth-style;
+        depth-strength: root.depth-strength;
+        show-icons: root.show-icons;
+        show-bar: root.show-bar;
     }
 }

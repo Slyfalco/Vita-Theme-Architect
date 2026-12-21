@@ -683,7 +683,8 @@ pub fn prune(p: &mut PluginData) {
             XmlNode::Element { name, children, .. } if name == "m_effects" => children.iter().any(|n| is(n, "Effect")),
             _ => true,
         });
-        if !kids.iter().any(|c| matches!(c, XmlNode::Element { .. })) {
+        // (the plugin-look preview pictures alone are no plugin feature)
+        if !kids.iter().any(|c| matches!(c, XmlNode::Element { name, .. } if name != crate::plugin_settings::PREVIEWS_TAG)) {
             p.extensions = None;
         }
     }

@@ -73,8 +73,16 @@ pub struct PluginData {
 }
 
 impl PluginData {
+    /// No plugin feature (the plugin-look preview pictures alone don't count).
     pub fn is_empty(&self) -> bool {
-        self.extensions.is_none() && self.backgrounds.values().all(Vec::is_empty)
+        let ext_empty = match &self.extensions {
+            None => true,
+            Some(XmlNode::Element { children, .. }) => {
+                !children.iter().any(|c| matches!(c, XmlNode::Element { name, .. } if name != crate::plugin_settings::PREVIEWS_TAG))
+            }
+            Some(XmlNode::Comment(_)) => false,
+        };
+        ext_empty && self.backgrounds.values().all(Vec::is_empty)
     }
 }
 

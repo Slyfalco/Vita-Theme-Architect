@@ -1150,6 +1150,19 @@ fn apply_sim_look(c: &Creator, st: &State) {
         c.set_sim_uses_plugin(uses);
     }
     let look = c.get_sim_plugin_look() && uses;
+    let (pages, bubbles) = look_models(c, st, look);
+    c.set_sim_pages(pages);
+    c.set_sim_bubbles(bubbles);
+    crate::home3d::set_anims(vta_core::home_anim::HomeAnims::from(p));
+    c.set_sim_app_anim(crate::home3d::has_app_anim());
+    SIM_LOOK_KEY.with(|k| k.set(Some((plugin_gen(), look))));
+}
+
+/// The simulator's pages and bubbles in the stock look or the plugin's (`look`): with the plugin,
+/// a page that hides its picture shows only its wave and effects, and the system apps show the
+/// theme's own icons. New models; the simulator's own are left as they are.
+fn look_models(c: &Creator, st: &State, look: bool) -> (ModelRc<Image>, ModelRc<SimBubble>) {
+    let p = &st.plugin;
     let pages: Vec<Image> = SIM_PAGE_IMGS.with(|imgs| {
         imgs.borrow()
             .iter()
@@ -1157,12 +1170,11 @@ fn apply_sim_look(c: &Creator, st: &State) {
             .map(|(i, img)| if look && hides_picture(p, i as u32 + 1) { Image::default() } else { img.clone() })
             .collect()
     });
-    c.set_sim_pages(ModelRc::new(VecModel::from(pages)));
     // the theme's own Welcome Park and PS Store icons (system icons, with the plugin)
     let (welcome, store) = stock_icons();
-    let bubbles = c.get_sim_bubbles();
-    for i in 0..bubbles.row_count() {
-        let Some(mut b) = bubbles.row_data(i) else { continue };
+    let src = c.get_sim_bubbles();
+    let mut bubbles: Vec<SimBubble> = src.iter().collect();
+    for b in bubbles.iter_mut() {
         let (tag, stock) = match b.kind {
             2 => ("m_welcomePark", &welcome),
             3 => ("m_store", &store),
@@ -1179,11 +1191,34 @@ fn apply_sim_look(c: &Creator, st: &State) {
                 (crate::sim_art::sphere(&flat), flat)
             });
         (b.icon, b.flat) = own.unwrap_or_else(|| (stock.1.clone(), stock.0.clone()));
-        bubbles.set_row_data(i, b);
     }
-    crate::home3d::set_anims(vta_core::home_anim::HomeAnims::from(p));
-    c.set_sim_app_anim(crate::home3d::has_app_anim());
-    SIM_LOOK_KEY.with(|k| k.set(Some((plugin_gen(), look))));
+    (ModelRc::new(VecModel::from(pages)), ModelRc::new(VecModel::from(bubbles)))
+}
+
+/// What the previews are made from in one look: the simulator's pages and bubbles, and with the
+/// plugin, home page 1's effects and wave (None: the theme doesn't use the plugin).
+pub(crate) struct PreviewLook {
+    pub pages: ModelRc<Image>,
+    pub bubbles: ModelRc<SimBubble>,
+    pub plugin: Option<(Vec<crate::fx_render::StageFx>, WaveValues)>,
+    pub depth: (i32, i32),
+}
+
+pub(crate) fn preview_look(c: &Creator, look: bool) -> Option<PreviewLook> {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let uses = !st.plugin.is_empty();
+        if look && !uses {
+            return None;
+        }
+        let (pages, bubbles) = look_models(c, &st, look);
+        let plugin = look.then(|| {
+            let wave = vta_core::custom_waves::page_values(&st.plugin, 1).unwrap_or_else(|| crate::wave::stock(st.page1_wave));
+            (page_effects_preview(1, &BTreeSet::new()), wave)
+        });
+        let depth = if look { motion_depth(&st.plugin) } else { (0, 0) };
+        Some(PreviewLook { pages, bubbles, plugin, depth })
+    })
 }
 
 /// Background `page` (1..=10) has `m_hideImage` on.
@@ -1335,13 +1370,66 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
             colors: st.colors.clone(),
             use_global_font_color: st.use_global,
             plugin: Some(st.plugin.clone()),
-            // (only the pictures the plugin parts still use)
-            plugin_files: {
-                let used: BTreeSet<String> = vta_core::plugin_settings::used_files(&st.plugin).into_iter().collect();
-                st.plugin_files.iter().filter(|(k, _)| used.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
-            },
             ..Default::default()
         };
+        // The theme's pictures with the plugin's look, which Settings shows when the plugin is
+        // on (the stock ones above stay for a Vita without it). Remade with every save; a theme
+        // that no longer uses the plugin drops them.
+        let mut plugin = st.plugin.clone();
+        let mut made: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(pr) = rendered.as_ref().and_then(|r| r.plugin.as_ref()).filter(|_| !plugin.is_empty()) {
+            use vta_core::plugin_settings::PREVIEW_FILES;
+            let [(thumb_tag, thumb_file), (home_tag, home_file), (lock_tag, lock_file)] = PREVIEW_FILES;
+            // (made the way the stock ones are: their sizes, as palette PNGs)
+            let mut conv = |src: &Path, file: &str, size: (u32, u32)| {
+                let out = crate::previews::temp_dir().join(file);
+                match build::convert_image(src, &out, size) {
+                    Ok(()) => {
+                        made.insert(file.into(), out.to_string_lossy().into_owned());
+                        true
+                    }
+                    Err(e) => {
+                        thumb_err = Some(e);
+                        false
+                    }
+                }
+            };
+            let mut files: Vec<(&str, &str)> = Vec::new();
+            if conv(&pr.home, home_file, (480, 272)) {
+                files.push((home_tag, home_file));
+            }
+            // (the lock screen only when the plugin changes it)
+            let same_lock = rendered.as_ref().is_some_and(|r| std::fs::read(&r.lock).ok() == std::fs::read(&pr.lock).ok());
+            if !same_lock && conv(&pr.lock, lock_file, (480, 272)) {
+                files.push((lock_tag, lock_file));
+            }
+            let icons: Vec<image::DynamicImage> = crate::previews::THUMB_ICONS
+                .iter()
+                .filter_map(|id| match st.sources.get(*id).filter(|p| !p.is_empty()) {
+                    Some(p) => image::open(p).ok(),
+                    None => default_icon_bytes(id).and_then(|b| image::load_from_memory(b).ok()),
+                })
+                .collect();
+            // (a thumbnail the user set themselves already stands for the theme: Settings keeps
+            // showing it, plugin or not; only the automatic one gets a plugin-look copy)
+            if !st.custom_previews.contains("preview_thumbnail.png") {
+                match crate::previews::thumbnail_named(Some(&pr.page), &icons, "plugin_thumb.png") {
+                    Ok(t) => {
+                        if conv(&t, thumb_file, (226, 128)) {
+                            files.insert(0, (thumb_tag, thumb_file));
+                        }
+                    }
+                    Err(e) => thumb_err = Some(e),
+                }
+            }
+            vta_core::plugin_settings::set_previews(&mut plugin, &files);
+        } else {
+            vta_core::plugin_settings::set_previews(&mut plugin, &[]);
+        }
+        // (only the pictures the plugin parts still use)
+        let used: BTreeSet<String> = vta_core::plugin_settings::used_files(&plugin).into_iter().collect();
+        input.plugin_files = st.plugin_files.iter().chain(made.iter()).filter(|(k, _)| used.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        input.plugin = Some(plugin);
         if let Some(r) = &rendered {
             for (id, src) in [("preview_livearea.png", &r.home), ("preview_lockscreen.png", &r.lock)] {
                 input.sources.insert(id.to_string(), src.to_string_lossy().into_owned());

@@ -171,6 +171,7 @@ background.
   <m_effects>...</m_effects>
   <MusicUI .../>
   <m_systemIcons>...</m_systemIcons>
+  <m_previews>...</m_previews>
 </m_vtaExtensions>
 ```
 
@@ -614,3 +615,31 @@ be in the stock icon format, or the app keeps its normal icon:
 The plugin also finds these with a quick plain-text search early in boot, before it reads the
 rest of the theme. Write the tags exactly as shown, with no attributes on them, and don't leave a
 commented-out copy of the block in the file.
+
+## Settings pictures: m_previews
+
+The pictures Settings > Theme & Background shows for the theme when the plugin is on: the same
+three as `InfomationProperty`, showing the theme's plugin look.
+
+```xml
+<m_previews>
+  <m_packageImageFilePath>preview_thumbnail_plugin.png</m_packageImageFilePath>
+  <m_homePreviewFilePath>preview_livearea_plugin.png</m_homePreviewFilePath>
+  <m_startPreviewFilePath>preview_lockscreen_plugin.png</m_startPreviewFilePath>
+</m_previews>
+```
+
+| Element | Picture | Size |
+|---|---|---|
+| `m_packageImageFilePath` | Thumbnail | 226 x 128 |
+| `m_homePreviewFilePath` | Home screen (LiveArea) | 480 x 272 |
+| `m_startPreviewFilePath` | Lock screen | 480 x 272 |
+
+Each is optional and stands on its own: one that isn't listed, or whose file isn't in the theme
+folder, stays the stock picture from `InfomationProperty`. The value is a plain file name in the
+theme folder (no folders). Without the plugin, or with it switched off, Settings shows the stock
+pictures, and the stock ones are never changed.
+
+The creator writes these when you save a theme that uses the plugin: the home screen always, the
+lock screen only when the plugin changes it, and the thumbnail only when it's the made one (a
+thumbnail you picked yourself already stands for the theme, so Settings keeps showing it).

@@ -788,6 +788,7 @@ fn dev_studio_steps(app: &AppWindow, steps: &str) {
                 ("intro", _) => st.invoke_play_intro(),
                 ("pause", _) => st.set_playing(false),
                 ("add", _) => st.invoke_open_add(),
+                ("save", _) => app.global::<crate::Creator>().invoke_build(),
                 (k, Ok(v)) => st.invoke_set_field(k.into(), v),
                 _ => {}
             }

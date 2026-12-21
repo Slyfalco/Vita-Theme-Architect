@@ -1,7 +1,7 @@
 //! Reading and changing the theme's vtatheme plugin settings other than effects: per page
 //! (`m_hideImage`, `m_scrollAnimation`, `m_customWave` in a `BackgroundParam`) and theme-wide
 //! (`m_vtaExtensions`: `m_customWaves`, `m_customAnimations` with `MotionDepth` / `IconLayout` /
-//! `AppPageAnimation`, `MusicUI`, `m_systemIcons`). Written the way the plugin reads them.
+//! `AppPageAnimation`, `MusicUI`, `m_systemIcons`, `m_previews`). Written the way the plugin reads them.
 
 use crate::custom_waves;
 use crate::theme::{PluginData, XmlNode, PLUGIN_HOME_TAG};
@@ -442,10 +442,49 @@ pub fn set_system_icon(p: &mut PluginData, tag: &str, file: Option<&str>) {
     tidy(p);
 }
 
-/// Every picture file the plugin parts name (effect pictures and system icons).
+// ------------------------------------------------------------------ preview pictures
+
+/// The theme's pictures with the plugin's look, which Settings shows in place of the stock ones
+/// when the plugin is on: `<m_previews>` with the same tags as `InfomationProperty`'s.
+pub const PREVIEWS_TAG: &str = "m_previews";
+
+/// The three pictures: (tag, the file the app writes).
+pub const PREVIEW_FILES: [(&str, &str); 3] = [
+    ("m_packageImageFilePath", "preview_thumbnail_plugin.png"),
+    ("m_homePreviewFilePath", "preview_livearea_plugin.png"),
+    ("m_startPreviewFilePath", "preview_lockscreen_plugin.png"),
+];
+
+/// The plugin-look pictures the theme names: (tag, file).
+pub fn previews(p: &PluginData) -> Vec<(String, String)> {
+    child_list(p, PREVIEWS_TAG)
+        .iter()
+        .filter_map(|c| match c {
+            XmlNode::Element { name, text, .. } if !text.trim().is_empty() => Some((name.clone(), text.trim().to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sets the plugin-look pictures (tag, file); none removes them.
+pub fn set_previews(p: &mut PluginData, files: &[(&str, &str)]) {
+    if files.is_empty() {
+        if let Some(XmlNode::Element { children, .. }) = &mut p.extensions {
+            children.retain(|c| !is(c, PREVIEWS_TAG));
+        }
+        crate::effects::prune(p);
+        return;
+    }
+    let list = kids_mut(child_mut(ext_kids_mut(p), PREVIEWS_TAG)).expect("an element");
+    list.clear();
+    list.extend(files.iter().map(|(tag, file)| element(tag, Vec::new(), file)));
+}
+
+/// Every picture file the plugin parts name (effect pictures, system icons, preview pictures).
 pub fn used_files(p: &PluginData) -> Vec<String> {
     let mut out: Vec<String> = crate::effects::all_effects(p).into_iter().filter_map(|n| attr_of(n, "image").map(str::to_string)).collect();
     out.extend(SYSTEM_ICONS.iter().filter_map(|(tag, _)| system_icon(p, tag)));
+    out.extend(previews(p).into_iter().map(|(_, f)| f));
     out
 }
 
@@ -482,6 +521,20 @@ mod tests {
         assert_ne!(mine, shared);
         assert_eq!(effects::page_effects(&p, 1), vec![shared]);
         assert_eq!(effects::page_effects(&p, 2)[0], mine);
+    }
+
+    #[test]
+    fn previews_alone_are_no_plugin_use() {
+        let mut p = PluginData::default();
+        set_hides_image(&mut p, 1, true);
+        set_previews(&mut p, &PREVIEW_FILES);
+        assert_eq!(previews(&p).len(), 3);
+        assert!(used_files(&p).contains(&"preview_livearea_plugin.png".to_string()));
+        // the last plugin feature gone: the pictures alone don't keep the plugin in use
+        set_hides_image(&mut p, 1, false);
+        assert!(p.is_empty());
+        set_previews(&mut p, &[]);
+        assert!(p.extensions.is_none() && p.is_empty());
     }
 
     #[test]
