@@ -8,7 +8,7 @@ The tabs along the top hold the theme's parts. The PS Vita Simulator on the righ
 
 - Theme Descriptor & Meta: the theme's title, author and version. The counters show how many characters are left.
 - Master Image & Media Assets: Lock Screen and Home Page 1 pictures, plus the LiveArea, Lockscreen and Thumbnail previews. Fields marked with * are required.
-- Previews are made from the simulator when you save. Browse picks your own image instead; Remove goes back to the made one. For a theme that uses the plugin, a second set is made in the plugin's look, which Settings on the Vita shows while the plugin is on (the stock set stays for a Vita without it); a thumbnail you picked yourself is kept either way.
+- Previews are made from the simulator when you save. Browse picks your own thumbnail instead; Remove goes back to the made one. A thumbnail that came with the theme (made by hand or with another tool) counts as your own and is kept. For a theme that uses the plugin, a second set is made in the plugin's look, which Settings on the Vita shows while the plugin is on (the stock set stays for a Vita without it); a thumbnail you picked yourself is kept either way.
 
 Pictures are resized to the Vita sizes and turned into 8-bit PNGs when you build, so any PNG or JPG works.
 

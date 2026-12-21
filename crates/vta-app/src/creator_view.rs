@@ -1283,8 +1283,8 @@ pub fn edit_theme(app: &AppWindow, theme: &LibraryTheme) {
             if id == "bgm.at9" {
                 st.bgm = full;
             } else if crate::previews::is_preview(id) {
-                // The user's own preview stays; one made from the simulator (or
-                // that came with an imported theme) is remade on the next save.
+                // The user's own preview stays (one they picked, or one that came
+                // with the theme); one this app made from the simulator is remade.
                 if !FULLY_AUTO.contains(&id.as_str()) && crate::previews::is_custom(Path::new(&full)) {
                     st.custom_previews.insert(id.clone());
                     st.sources.insert(id.clone(), full);

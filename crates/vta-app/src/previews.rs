@@ -290,9 +290,13 @@ pub fn thumbnail_named(wallpaper: Option<&Path>, icons: &[image::DynamicImage], 
 
 // ---- which preview files are the user's own
 
-fn registry() -> Option<PathBuf> {
-    crate::DATA_DIRS.with(|d| d.borrow().as_ref().map(|d| d.app_support.join("custom_previews.txt")))
+/// The lists of preview files (by content): the user's own (picked with Browse), and the ones
+/// this app made from the simulator.
+fn registry(name: &str) -> Option<PathBuf> {
+    crate::DATA_DIRS.with(|d| d.borrow().as_ref().map(|d| d.app_support.join(name)))
 }
+const OWN: &str = "custom_previews.txt";
+const MADE: &str = "made_previews.txt";
 
 fn fingerprint(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
@@ -300,28 +304,34 @@ fn fingerprint(path: &Path) -> Option<String> {
     Some(format!("{h:016x}-{}", bytes.len()))
 }
 
-fn load() -> BTreeSet<String> {
-    registry().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().map(str::to_string).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+fn load(name: &str) -> BTreeSet<String> {
+    registry(name).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().map(str::to_string).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
 }
 
-/// Whether a theme's preview file is one the user set themselves (else it was
-/// made from the simulator, or came with an imported theme: both get remade).
+/// Whether a theme's preview file is the user's own: one they picked, or one that came with the
+/// theme (made by hand or with another tool). Only a file this app made is remade.
 pub fn is_custom(path: &Path) -> bool {
-    fingerprint(path).is_some_and(|f| load().contains(&f))
+    match fingerprint(path) {
+        Some(f) => load(OWN).contains(&f) || !load(MADE).contains(&f),
+        None => false,
+    }
 }
 
-/// After a save: remember the user's own previews in `dest`, forget the others.
+/// After a save: remember which previews in `dest` are the user's own and which were made.
 pub fn record(dest: &Path, custom: &BTreeSet<String>) {
-    let Some(reg) = registry() else { return };
-    let mut set = load();
+    let (Some(own_reg), Some(made_reg)) = (registry(OWN), registry(MADE)) else { return };
+    let (mut own, mut made) = (load(OWN), load(MADE));
     for id in PREVIEW_IDS {
         if let Some(f) = fingerprint(&dest.join(id)) {
             if custom.contains(id) {
-                set.insert(f);
+                own.insert(f.clone());
+                made.remove(&f);
             } else {
-                set.remove(&f);
+                made.insert(f.clone());
+                own.remove(&f);
             }
         }
     }
-    let _ = std::fs::write(reg, set.into_iter().collect::<Vec<_>>().join("\n"));
+    let _ = std::fs::write(own_reg, own.into_iter().collect::<Vec<_>>().join("\n"));
+    let _ = std::fs::write(made_reg, made.into_iter().collect::<Vec<_>>().join("\n"));
 }
