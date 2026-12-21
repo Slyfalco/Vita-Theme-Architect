@@ -55,8 +55,8 @@ normal stock look.
 
 - It never writes to the registry, `app.db`, `ur0:shell`, `vs0:` or your theme files. Its own
   files are in `ur0:data/vtatheme/`.
-- If the home screen ever crashes while the plugin is starting, it turns itself off for the
-  next boot. Delete `ur0:data/vtatheme/disabled` to turn it back on.
+- To switch it off without uninstalling, make an empty file `ur0:data/vtatheme/disabled`;
+  delete it to turn the plugin back on.
 
 ## Building
 
