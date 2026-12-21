@@ -1074,7 +1074,8 @@ fn card_tex(name: &str, face: &Tex) -> Tex {
     let (cw, ch) = (CARD[2] - CARD[0], CARD[3] - CARD[1]);
     let mut t = Tex::new((cw * k) as usize, (ch * k) as usize);
     let s = 0.045 * SCREEN_W;
-    let sheet = [(0.0, hex(0x2a3550ff)), (0.55, hex(0x151c2eff)), (1.0, hex(0x0b1020ff))];
+    // see-through, as the stage draws it: the wave layer shows behind a LiveArea
+    let sheet = [(0.0, hex(0x2a355040)), (0.55, hex(0x151c2e59)), (1.0, hex(0x0b102080))];
     let flap = [(0.0, hex(0x5a6a8cff)), (1.0, hex(0x2c3650ff))];
     for y in 0..t.h {
         for x in 0..t.w {
@@ -1082,7 +1083,7 @@ fn card_tex(name: &str, face: &Tex) -> Tex {
             let p = &mut t.px[y * t.w + x];
             if (cw - vx) + vy >= s {
                 let c = stops(vy / ch, &sheet);
-                over(p, [c[0], c[1], c[2]], 1.0);
+                over(p, [c[0], c[1], c[2]], c[3]);
             } else if vx >= cw - s && vy <= s && vy >= vx - (cw - s) {
                 // the flap: the peeled corner folded over (gradient at 135 degrees)
                 let u = ((vx - (cw - s)) + vy) / (2.0 * s);

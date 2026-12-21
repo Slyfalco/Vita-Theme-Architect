@@ -1517,14 +1517,14 @@ export component VitaStage inherits Rectangle {
         image-fit: fill;
         visible: root.show-wave;
     }
-    // Effects behind the page picture (they show where it's see-through).
+    // The plugin's wave layer (its wave render and the effects behind the page picture): like
+    // the stock wave it never moves, showing where the picture is see-through and behind an
+    // open app's LiveArea.
     if root.fx-on: Image {
-        x: root.home-x;
         width: root.width;
         height: root.height;
         source: root.fx-behind-picture;
         image-fit: fill;
-        visible: !root.strip-turns;
     }
     // The page wallpaper. Unlike the bubbles it doesn't scroll: on the console
     // the old image fades away when the page changes, briefly showing the wave
@@ -1670,7 +1670,7 @@ export component VitaStage inherits Rectangle {
             plugin: root.plugin-anims,
             paused: root.paused,
         }, root.bubbles, root.font-colors, [
-            root.fx-on ? root.fx-behind-picture : @image-url(""),
+            @image-url(""), // (the wave layer stays behind, drawn by the stage)
             root.show-picture && root.wall-to < root.pages.length ? root.pages[root.wall-to] : @image-url(""),
             root.fx-on ? root.fx-behind-icons : @image-url(""),
             root.fx-on ? root.fx-front : @image-url(""),
@@ -1800,7 +1800,8 @@ export component VitaStage inherits Rectangle {
                 height: root.height;
                 viewbox-width: root.w;
                 viewbox-height: root.h;
-                fill: @linear-gradient(180deg, #2a3550 0%, #151c2e 55%, #0b1020 100%);
+                // see-through: the wave layer shows behind a LiveArea, as on the console
+                fill: @linear-gradient(180deg, #2a355040 0%, #151c2e59 55%, #0b102080 100%);
                 commands: Peel.remain(root.cl, root.ct, root.cr, root.cb, root.card-s);
                 opacity: root.card-in;
             }
