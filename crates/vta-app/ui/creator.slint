@@ -525,6 +525,59 @@ component AssetRow inherits Rectangle {
     }
 }
 
+// (a section's header is its own component: sections hold content, so Slint copies
+// each section into its tab, and a separate header is generated once instead)
+component SectionHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> icon;
+    in property <string> badge;
+    spacing: 12px;
+    // (the icon stays level with the title)
+    VerticalLayout {
+        alignment: start;
+        Icon {
+            source: root.icon;
+            size: 24px;
+            tint: Palette.accent;
+        }
+    }
+    VerticalLayout {
+        spacing: 3px;
+        alignment: start;
+        horizontal-stretch: 1;
+        Text {
+            // (wraps in a narrow window, so the badge beside it keeps its room)
+            text: root.title;
+            color: Palette.text-hi;
+            font-size: Type.headline-lg;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            wrap: word-wrap;
+        }
+    }
+    if root.badge != "": VerticalLayout {
+        alignment: start;
+        Rectangle {
+            height: 30px;
+            width: badge-text.preferred-width + 22px;
+            border-radius: 15px;
+            background: Palette.success.transparentize(85%);
+            badge-text := Text {
+                text: root.badge;
+                color: Palette.success-text;
+                font-size: Type.body-sm;
+                font-weight: 600;
+            }
+        }
+    }
+}
+
 component Section inherits Panel {
     in property <string> title;
     in property <string> subtitle;
@@ -537,51 +590,11 @@ component Section inherits Panel {
         padding: Density.compact ? 18px : 24px;
         spacing: 14px;
         alignment: start;
-        HorizontalLayout {
-            spacing: 12px;
-            // (the icon stays level with the title)
-            VerticalLayout {
-                alignment: start;
-                Icon {
-                    source: root.icon;
-                    size: 24px;
-                    tint: Palette.accent;
-                }
-            }
-            VerticalLayout {
-                spacing: 3px;
-                alignment: start;
-                horizontal-stretch: 1;
-                Text {
-                    // (wraps in a narrow window, so the badge beside it keeps its room)
-                    text: root.title;
-                    color: Palette.text-hi;
-                    font-size: Type.headline-lg;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
-                if root.subtitle != "": Text {
-                    text: root.subtitle;
-                    color: Palette.text-mid;
-                    font-size: Type.body-sm;
-                    wrap: word-wrap;
-                }
-            }
-            if root.badge != "": VerticalLayout {
-                alignment: start;
-                Rectangle {
-                    height: 30px;
-                    width: badge-text.preferred-width + 22px;
-                    border-radius: 15px;
-                    background: Palette.success.transparentize(85%);
-                    badge-text := Text {
-                        text: root.badge;
-                        color: Palette.success-text;
-                        font-size: Type.body-sm;
-                        font-weight: 600;
-                    }
-                }
-            }
+        SectionHead {
+            title: root.title;
+            subtitle: root.subtitle;
+            icon: root.icon;
+            badge: root.badge;
         }
         @children
     }
@@ -591,40 +604,43 @@ component ColorRow inherits Rectangle {
     in property <ColorSlot> slot;
     in property <bool> enabled: true;
     height: 52px;
-    border-radius: 10px;
-    background: Palette.surface2;
-    opacity: root.enabled ? 1 : 0.5;
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 10px;
-        spacing: 14px;
-        Text {
-            text: root.slot.label;
-            color: Palette.text-hi;
-            font-size: Type.body-md;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        Text {
-            text: "#" + root.slot.hex;
-            color: Palette.text-mid;
-            font-family: Palette.mono-font;
-            font-size: Type.label-md;
-            vertical-alignment: center;
-        }
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 64px;
-                height: 32px;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: Palette.outline;
-                background: root.slot.value;
-                TouchArea {
-                    enabled: root.enabled;
-                    mouse-cursor: pointer;
-                    clicked => { Creator.pick-color(root.slot.id); }
+    // (the look sits on an inner rectangle so Slint generates this once, not per use)
+    Rectangle {
+        border-radius: 10px;
+        background: Palette.surface2;
+        opacity: root.enabled ? 1 : 0.5;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            spacing: 14px;
+            Text {
+                text: root.slot.label;
+                color: Palette.text-hi;
+                font-size: Type.body-md;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: "#" + root.slot.hex;
+                color: Palette.text-mid;
+                font-family: Palette.mono-font;
+                font-size: Type.label-md;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 64px;
+                    height: 32px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Palette.outline;
+                    background: root.slot.value;
+                    TouchArea {
+                        enabled: root.enabled;
+                        mouse-cursor: pointer;
+                        clicked => { Creator.pick-color(root.slot.id); }
+                    }
                 }
             }
         }
@@ -685,6 +701,105 @@ component MainTab inherits VerticalLayout {
     }
 }
 
+// One home page's row on the Home Pages tab (page 1's wallpaper is set on the Main tab,
+// so its row has no font, browse or remove).
+component PageRow inherits Rectangle {
+    in property <bool> shown;
+    in property <image> thumb;
+    in property <bool> has-thumb;
+    in property <string> title;
+    in property <string> file;
+    in property <string> info;
+    in property <bool> has-info: false;
+    in property <int> wave;
+    in property <bool> editable: false;
+    in property <color> font-color;
+    callback clicked();
+    callback wave-picked(int);
+    callback pick-font();
+    callback browse();
+    callback remove();
+    height: Density.compact ? 96px : 112px;
+    border-radius: 12px;
+    background: root.shown ? Palette.surface3 : Palette.surface2;
+    border-width: 1px;
+    border-color: root.shown ? Palette.accent.transparentize(40%) : Palette.outline.transparentize(40%);
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 16px;
+        Thumb {
+            source: root.thumb;
+            has: root.has-thumb;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Palette.text-hi;
+                font-size: Type.body-lg;
+                font-weight: 600;
+            }
+            Text {
+                text: root.file;
+                color: Palette.text-mid;
+                font-size: Type.body-sm;
+                overflow: elide;
+            }
+            if root.has-info: Text {
+                text: root.info;
+                color: Palette.text-lo;
+                font-size: Type.body-sm;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Caption { text: "WAVE"; }
+            Dropdown {
+                min-width: 90px;
+                options: ["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31"];
+                current-index: root.wave;
+                selected(w) => { root.wave-picked(w); }
+            }
+        }
+        if root.editable && !Creator.use-global-font: VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Caption { text: "FONT"; }
+            Rectangle {
+                width: 56px;
+                height: 34px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Palette.outline;
+                background: root.font-color;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.pick-font(); }
+                }
+            }
+        }
+        if root.editable: VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            IconBtn {
+                icon: Icons.folder-open;
+                clicked => { root.browse(); }
+            }
+            IconBtn {
+                icon: Icons.delete;
+                clicked => { root.remove(); }
+            }
+        }
+    }
+}
+
 component PagesTab inherits VerticalLayout {
     spacing: 18px;
     // (short content stays its own height instead of stretching to the view)
@@ -695,142 +810,41 @@ component PagesTab inherits VerticalLayout {
         icon: Icons.wallpaper;
         badge: Creator.pages.length + " of 9 Configured";
         // Home page 1: its wallpaper is set on the Main tab, its wave here.
-        Rectangle {
-            height: Density.compact ? 96px : 112px;
-            border-radius: 12px;
-            background: Creator.sim-page == 0 && !Creator.sim-locked ? Palette.surface3 : Palette.surface2;
-            border-width: 1px;
-            border-color: Creator.sim-page == 0 && !Creator.sim-locked ? Palette.accent.transparentize(40%) : Palette.outline.transparentize(40%);
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    Creator.sim-page = 0;
-                    Creator.sim-locked = false;
-                }
+        PageRow {
+            shown: Creator.sim-page == 0 && !Creator.sim-locked;
+            thumb: Creator.main-slots.length > 1 ? Creator.main-slots[1].thumb : @image-url("");
+            has-thumb: Creator.main-slots.length > 1 && Creator.main-slots[1].has-thumb;
+            title: "Home Page 1";
+            file: "Wallpaper is set on the Main tab";
+            wave: Creator.page1-wave;
+            clicked => {
+                Creator.sim-page = 0;
+                Creator.sim-locked = false;
             }
-            HorizontalLayout {
-                padding: 12px;
-                spacing: 16px;
-                Thumb {
-                    source: Creator.main-slots.length > 1 ? Creator.main-slots[1].thumb : @image-url("");
-                    has: Creator.main-slots.length > 1 && Creator.main-slots[1].has-thumb;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    horizontal-stretch: 1;
-                    Text {
-                        text: "Home Page 1";
-                        color: Palette.text-hi;
-                        font-size: Type.body-lg;
-                        font-weight: 600;
-                    }
-                    Text {
-                        text: "Wallpaper is set on the Main tab";
-                        color: Palette.text-mid;
-                        font-size: Type.body-sm;
-                        overflow: elide;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    Caption { text: "WAVE"; }
-                    Dropdown {
-                        min-width: 90px;
-                        options: ["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31"];
-                        current-index: Creator.page1-wave;
-                        selected(w) => { Creator.set-wave(1, w); }
-                    }
-                }
-            }
+            wave-picked(w) => { Creator.set-wave(1, w); }
         }
-        for p[i] in Creator.pages: Rectangle {
-            height: Density.compact ? 96px : 112px;
-            border-radius: 12px;
-            // The row of the page the simulator is showing is highlighted;
-            // clicking a row shows that page in the simulator.
-            background: i + 1 == Creator.sim-page && !Creator.sim-locked ? Palette.surface3 : Palette.surface2;
-            border-width: 1px;
-            border-color: i + 1 == Creator.sim-page && !Creator.sim-locked ? Palette.accent.transparentize(40%) : Palette.outline.transparentize(40%);
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    Creator.selected-page = i;
-                    Creator.sim-page = i + 1;
-                    Creator.sim-locked = false;
-                }
+        // The row of the page the simulator is showing is highlighted;
+        // clicking a row shows that page in the simulator.
+        for p[i] in Creator.pages: PageRow {
+            shown: i + 1 == Creator.sim-page && !Creator.sim-locked;
+            thumb: p.thumb;
+            has-thumb: p.has-thumb;
+            title: "Home Page " + p.page;
+            file: p.file;
+            info: p.info;
+            has-info: true;
+            wave: p.wave;
+            editable: true;
+            font-color: p.color-value;
+            clicked => {
+                Creator.selected-page = i;
+                Creator.sim-page = i + 1;
+                Creator.sim-locked = false;
             }
-            HorizontalLayout {
-                padding: 12px;
-                spacing: 16px;
-                Thumb {
-                    source: p.thumb;
-                    has: p.has-thumb;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    horizontal-stretch: 1;
-                    Text {
-                        text: "Home Page " + p.page;
-                        color: Palette.text-hi;
-                        font-size: Type.body-lg;
-                        font-weight: 600;
-                    }
-                    Text {
-                        text: p.file;
-                        color: Palette.text-mid;
-                        font-size: Type.body-sm;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: p.info;
-                        color: Palette.text-lo;
-                        font-size: Type.body-sm;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    Caption { text: "WAVE"; }
-                    Dropdown {
-                        min-width: 90px;
-                        options: ["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31"];
-                        current-index: p.wave;
-                        selected(w) => { Creator.set-wave(p.page, w); }
-                    }
-                }
-                if !Creator.use-global-font: VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    Caption { text: "FONT"; }
-                    Rectangle {
-                        width: 56px;
-                        height: 34px;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Palette.outline;
-                        background: p.color-value;
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { Creator.pick-color("br" + p.page + "_color"); }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 6px;
-                    IconBtn {
-                        icon: Icons.folder-open;
-                        clicked => { Creator.browse-page(p.page); }
-                    }
-                    IconBtn {
-                        icon: Icons.delete;
-                        clicked => { Creator.remove-page(p.page); }
-                    }
-                }
-            }
+            wave-picked(w) => { Creator.set-wave(p.page, w); }
+            pick-font => { Creator.pick-color("br" + p.page + "_color"); }
+            browse => { Creator.browse-page(p.page); }
+            remove => { Creator.remove-page(p.page); }
         }
         if Creator.pages.length < 9: Rectangle {
             height: 120px;
@@ -2978,33 +2992,36 @@ component CreatorTab inherits Rectangle {
     callback clicked();
     height: (Density.compact ? 40px : 48px) * root.scale;
     horizontal-stretch: 0;
-    border-radius: 10px * root.scale;
-    background: root.selected ? Palette.primary : touch.has-hover ? Palette.surface3 : transparent;
-    drop-shadow-blur: root.selected ? 14px * root.scale : 0;
-    drop-shadow-color: Palette.primary.transparentize(55%);
-    // The layout sizes the tab, so the highlight always wraps the whole label.
-    HorizontalLayout {
-        padding-left: (Density.narrow ? 10px : 14px) * root.scale;
-        padding-right: (Density.narrow ? 10px : 14px) * root.scale;
-        spacing: (Density.narrow ? 6px : 10px) * root.scale;
-        Icon {
-            source: root.icon;
-            size: (Density.narrow ? 18px : 20px) * root.scale;
-            tint: root.selected ? Palette.on-primary : Palette.text-mid;
-        }
-        Text {
-            text: root.text;
-            color: root.selected ? Palette.on-primary : Palette.text-hi;
-            font-size: Type.body-md * root.scale;
-            font-weight: root.selected ? 600 : 500;
-            vertical-alignment: center;
-        }
-        if root.badge != "": VerticalLayout {
-            alignment: center;
-            KeyChip {
-                text: root.badge;
-                on-primary: root.selected;
-                scale: root.scale;
+    // (the look sits on an inner rectangle so Slint generates this once, not per use)
+    Rectangle {
+        border-radius: 10px * root.scale;
+        background: root.selected ? Palette.primary : touch.has-hover ? Palette.surface3 : transparent;
+        drop-shadow-blur: root.selected ? 14px * root.scale : 0;
+        drop-shadow-color: Palette.primary.transparentize(55%);
+        // The layout sizes the tab, so the highlight always wraps the whole label.
+        HorizontalLayout {
+            padding-left: (Density.narrow ? 10px : 14px) * root.scale;
+            padding-right: (Density.narrow ? 10px : 14px) * root.scale;
+            spacing: (Density.narrow ? 6px : 10px) * root.scale;
+            Icon {
+                source: root.icon;
+                size: (Density.narrow ? 18px : 20px) * root.scale;
+                tint: root.selected ? Palette.on-primary : Palette.text-mid;
+            }
+            Text {
+                text: root.text;
+                color: root.selected ? Palette.on-primary : Palette.text-hi;
+                font-size: Type.body-md * root.scale;
+                font-weight: root.selected ? 600 : 500;
+                vertical-alignment: center;
+            }
+            if root.badge != "": VerticalLayout {
+                alignment: center;
+                KeyChip {
+                    text: root.badge;
+                    on-primary: root.selected;
+                    scale: root.scale;
+                }
             }
         }
     }

@@ -80,9 +80,9 @@ export component Btn inherits Rectangle {
     // a button keeps its own height: a row with room to spare never stretches it tall
     max-height: self.min-height;
     vertical-stretch: 0;
-    border-radius: Palette.radius-control;
-    opacity: root.enabled ? 1 : 0.55;
-    background: root.kind == ButtonKind.primary
+    // (the look sits on an inner rectangle and animates private properties, so
+    // Slint generates this widget once instead of copying it into every use)
+    property <brush> bg: root.kind == ButtonKind.primary
             ? (root.hovered ? @linear-gradient(180deg, Palette.primary.brighter(15%) 0%, Palette.primary 100%)
                             : @linear-gradient(180deg, Palette.primary 0%, Palette.primary-dark 100%))
         : root.kind == ButtonKind.success
@@ -90,41 +90,49 @@ export component Btn inherits Rectangle {
         : root.kind == ButtonKind.danger ? (root.hovered ? Palette.danger.transparentize(88%) : transparent)
         : root.kind == ButtonKind.ghost ? (root.hovered ? Palette.surface3 : transparent)
         : (root.hovered ? Palette.surface3 : Palette.surface2);
-    border-width: root.kind == ButtonKind.secondary || root.kind == ButtonKind.danger ? 1px : 0;
-    border-color: root.kind == ButtonKind.danger ? Palette.danger.transparentize(70%)
+    property <color> edge: root.kind == ButtonKind.danger ? Palette.danger.transparentize(70%)
         : root.hovered ? Palette.accent : Palette.outline;
-    drop-shadow-blur: root.kind == ButtonKind.primary && root.enabled ? (root.hovered ? 18px : 12px) : 0;
-    drop-shadow-color: root.kind == ButtonKind.primary ? Palette.primary.transparentize(55%) : transparent;
-    drop-shadow-offset-y: 2px;
-    animate background, border-color, drop-shadow-blur { duration: 150ms; easing: ease-out; }
+    property <length> glow: root.kind == ButtonKind.primary && root.enabled ? (root.hovered ? 18px : 12px) : 0;
+    animate bg, edge, glow { duration: 150ms; easing: ease-out; }
 
-    HorizontalLayout {
-        padding-left: (root.compact ? 10px : 14px) * root.scale;
-        padding-right: (root.compact ? 10px : 14px) * root.scale;
-        spacing: 8px * root.scale;
-        alignment: center;
-        if root.has-icon: Icon {
-            source: root.icon;
-            tint: root.fg;
-            size: 18px * root.scale;
-        }
-        if root.text != "": Text {
-            text: root.text;
-            color: root.fg;
-            font-size: root.font-size * root.scale;
-            font-weight: 600;
-            vertical-alignment: center;
-        }
-        if root.hotkey != "": KeyChip {
-            text: root.hotkey;
-            on-primary: root.kind == ButtonKind.primary || root.kind == ButtonKind.success;
-            scale: root.scale;
-            y: (parent.height - self.height) / 2;
-        }
-        if root.trailing-arrow: Icon {
-            source: Icons.arrow-forward;
-            tint: root.fg;
-            size: 18px;
+    Rectangle {
+        border-radius: Palette.radius-control;
+        opacity: root.enabled ? 1 : 0.55;
+        background: root.bg;
+        border-width: root.kind == ButtonKind.secondary || root.kind == ButtonKind.danger ? 1px : 0;
+        border-color: root.edge;
+        drop-shadow-blur: root.glow;
+        drop-shadow-color: root.kind == ButtonKind.primary ? Palette.primary.transparentize(55%) : transparent;
+        drop-shadow-offset-y: 2px;
+
+        HorizontalLayout {
+            padding-left: (root.compact ? 10px : 14px) * root.scale;
+            padding-right: (root.compact ? 10px : 14px) * root.scale;
+            spacing: 8px * root.scale;
+            alignment: center;
+            if root.has-icon: Icon {
+                source: root.icon;
+                tint: root.fg;
+                size: 18px * root.scale;
+            }
+            if root.text != "": Text {
+                text: root.text;
+                color: root.fg;
+                font-size: root.font-size * root.scale;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if root.hotkey != "": KeyChip {
+                text: root.hotkey;
+                on-primary: root.kind == ButtonKind.primary || root.kind == ButtonKind.success;
+                scale: root.scale;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.trailing-arrow: Icon {
+                source: Icons.arrow-forward;
+                tint: root.fg;
+                size: 18px;
+            }
         }
     }
     touch := TouchArea {
@@ -147,14 +155,19 @@ export component IconBtn inherits Rectangle {
     callback clicked();
     width: 36px * root.scale;
     height: 36px * root.scale;
-    border-radius: Palette.radius-control;
-    background: root.active ? Palette.primary : touch.has-hover && root.enabled ? root.hover-bg : transparent;
-    opacity: root.enabled ? 1 : 0.4;
-    animate background { duration: 120ms; }
-    Icon {
-        source: root.icon;
-        size: root.icon-size * root.scale;
-        tint: root.active ? Palette.on-primary : touch.has-hover && root.enabled ? Palette.text-hi : root.tint;
+    // (the look sits on an inner rectangle and animates private properties, so
+    // Slint generates this widget once instead of copying it into every use)
+    property <color> bg: root.active ? Palette.primary : touch.has-hover && root.enabled ? root.hover-bg : transparent;
+    animate bg { duration: 120ms; }
+    Rectangle {
+        border-radius: Palette.radius-control;
+        background: root.bg;
+        opacity: root.enabled ? 1 : 0.4;
+        Icon {
+            source: root.icon;
+            size: root.icon-size * root.scale;
+            tint: root.active ? Palette.on-primary : touch.has-hover && root.enabled ? Palette.text-hi : root.tint;
+        }
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -305,21 +318,26 @@ export component Segment inherits Rectangle {
     in property <float> scale: 1.0;
     callback clicked();
     min-width: 64px * root.scale;
-    border-radius: 6px;
-    background: root.selected ? Palette.primary : touch.has-hover ? Palette.surface3 : transparent;
-    drop-shadow-blur: root.selected ? 10px : 0;
-    drop-shadow-color: Palette.primary.transparentize(60%);
-    animate background { duration: 120ms; }
-    HorizontalLayout {
-        padding-left: 14px * root.scale;
-        padding-right: 14px * root.scale;
-        Text {
-            text: root.text;
-            color: root.selected ? Palette.on-primary : Palette.text-mid;
-            font-size: Type.body-sm * root.scale;
-            font-weight: root.selected ? 600 : 500;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+    // (the look sits on an inner rectangle and animates private properties, so
+    // Slint generates this widget once instead of copying it into every use)
+    property <color> bg: root.selected ? Palette.primary : touch.has-hover ? Palette.surface3 : transparent;
+    animate bg { duration: 120ms; }
+    Rectangle {
+        border-radius: 6px;
+        background: root.bg;
+        drop-shadow-blur: root.selected ? 10px : 0;
+        drop-shadow-color: Palette.primary.transparentize(60%);
+        HorizontalLayout {
+            padding-left: 14px * root.scale;
+            padding-right: 14px * root.scale;
+            Text {
+                text: root.text;
+                color: root.selected ? Palette.on-primary : Palette.text-mid;
+                font-size: Type.body-sm * root.scale;
+                font-weight: root.selected ? 600 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
     }
     touch := TouchArea {
@@ -339,8 +357,10 @@ export component SearchField inherits Rectangle {
     border-radius: Palette.radius-control;
     background: Palette.inset;
     border-width: 1px;
-    border-color: input.has-focus ? Palette.accent : Palette.outline;
-    animate border-color { duration: 120ms; }
+    // (animated through a private property, so this widget is generated once)
+    property <color> edge: input.has-focus ? Palette.accent : Palette.outline;
+    animate edge { duration: 120ms; }
+    border-color: root.edge;
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 8px;
@@ -503,8 +523,10 @@ export component Field inherits Rectangle {
     border-radius: Palette.radius-control;
     background: Palette.inset;
     border-width: 1px;
-    border-color: input.has-focus ? Palette.accent : Palette.outline;
-    animate border-color { duration: 120ms; }
+    // (animated through a private property, so this widget is generated once)
+    property <color> edge: input.has-focus ? Palette.accent : Palette.outline;
+    animate edge { duration: 120ms; }
+    border-color: root.edge;
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 12px;
@@ -558,6 +580,30 @@ export component Field inherits Rectangle {
     }
 }
 
+// Progress bar: filled to `value` (0..1), or a sweeping stripe while it is
+// unknown (negative).
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <duration> fill-time: 200ms;
+    property <float> sweep: mod(animation-tick() / 1300ms, 1);
+    border-radius: self.height / 2;
+    background: Palette.surface2;
+    clip: true;
+    if root.value >= 0: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        border-radius: root.border-radius;
+        background: @linear-gradient(90deg, Palette.primary 0%, Palette.accent 100%);
+        animate width { duration: root.fill-time; }
+    }
+    if root.value < 0: Rectangle {
+        width: parent.width * 0.3;
+        x: parent.width * 1.3 * root.sweep - self.width;
+        border-radius: root.border-radius;
+        background: @linear-gradient(90deg, transparent 0%, Palette.accent 50%, transparent 100%);
+    }
+}
+
 // On/off switch.
 export component Toggle inherits Rectangle {
     in-out property <bool> checked;
@@ -566,8 +612,10 @@ export component Toggle inherits Rectangle {
     width: 46px;
     height: 26px;
     border-radius: 13px;
-    background: root.checked ? Palette.primary : Palette.surface3;
-    animate background { duration: 150ms; }
+    // (animated through a private property, so this widget is generated once)
+    property <color> bg: root.checked ? Palette.primary : Palette.surface3;
+    animate bg { duration: 150ms; }
+    background: root.bg;
     Rectangle {
         x: root.checked ? parent.width - self.width - 3px : 3px;
         width: 20px;

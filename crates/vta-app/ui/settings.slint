@@ -82,6 +82,37 @@ export global SettingsState {
     callback cancel();
 }
 
+// (a card's header is its own component: cards hold content, so Slint copies each
+// card into its page, and a separate header is generated once instead of per card)
+component CardHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> icon;
+    in property <bool> has-icon;
+    spacing: 12px;
+    if root.has-icon: Icon {
+        source: root.icon;
+        size: 26px;
+        tint: Palette.accent;
+    }
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: root.title;
+            color: Palette.text-hi;
+            font-size: Type.headline-lg;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Palette.text-mid;
+            font-size: Type.body-md;
+            wrap: word-wrap;
+        }
+    }
+}
+
 component Card inherits Panel {
     in property <string> title;
     in property <string> subtitle;
@@ -90,31 +121,34 @@ component Card inherits Panel {
     VerticalLayout {
         padding: Density.compact ? 20px : 28px;
         spacing: 18px;
-        if root.title != "": HorizontalLayout {
-            spacing: 12px;
-            if root.has-icon: Icon {
-                source: root.icon;
-                size: 26px;
-                tint: Palette.accent;
-            }
-            VerticalLayout {
-                spacing: 4px;
-                Text {
-                    text: root.title;
-                    color: Palette.text-hi;
-                    font-size: Type.headline-lg;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
-                if root.subtitle != "": Text {
-                    text: root.subtitle;
-                    color: Palette.text-mid;
-                    font-size: Type.body-md;
-                    wrap: word-wrap;
-                }
-            }
+        if root.title != "": CardHead {
+            title: root.title;
+            subtitle: root.subtitle;
+            icon: root.icon;
+            has-icon: root.has-icon;
         }
         @children
+    }
+}
+
+// A key or token field, hidden until Show is pressed.
+component SecretField inherits HorizontalLayout {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in-out property <bool> shown;
+    spacing: 10px;
+    Field {
+        text <=> root.text;
+        placeholder: root.placeholder;
+        password: !root.shown;
+        mono: true;
+        horizontal-stretch: 1;
+    }
+    Btn {
+        text: root.shown ? "Hide" : "Show";
+        icon: Icons.visibility;
+        has-icon: true;
+        clicked => { root.shown = !root.shown; }
     }
 }
 
@@ -390,21 +424,10 @@ component ConnectionTab inherits VerticalLayout {
         FormRow {
             label: "User Key";
             note: "Created by the repository on your first submission";
-            HorizontalLayout {
-                spacing: 10px;
-                Field {
-                    text <=> SettingsState.psvt-user-key;
-                    placeholder: "Paste your user key";
-                    password: !SettingsState.show-psvt-key;
-                    mono: true;
-                    horizontal-stretch: 1;
-                }
-                Btn {
-                    text: SettingsState.show-psvt-key ? "Hide" : "Show";
-                    icon: Icons.visibility;
-                    has-icon: true;
-                    clicked => { SettingsState.show-psvt-key = !SettingsState.show-psvt-key; }
-                }
+            SecretField {
+                text <=> SettingsState.psvt-user-key;
+                placeholder: "Paste your user key";
+                shown <=> SettingsState.show-psvt-key;
             }
         }
         CheckRow {
@@ -490,21 +513,10 @@ component AiTab inherits VerticalLayout {
         icon: Icons.auto-awesome;
         FormRow {
             label: "Google API Key";
-            HorizontalLayout {
-                spacing: 10px;
-                Field {
-                    text <=> SettingsState.google-api-key;
-                    placeholder: "Paste your Gemini API key";
-                    password: !SettingsState.show-key;
-                    mono: true;
-                    horizontal-stretch: 1;
-                }
-                Btn {
-                    text: SettingsState.show-key ? "Hide" : "Show";
-                    icon: Icons.visibility;
-                    has-icon: true;
-                    clicked => { SettingsState.show-key = !SettingsState.show-key; }
-                }
+            SecretField {
+                text <=> SettingsState.google-api-key;
+                placeholder: "Paste your Gemini API key";
+                shown <=> SettingsState.show-key;
             }
         }
         Text {
@@ -584,20 +596,9 @@ component AiTab inherits VerticalLayout {
         FormRow {
             label: "Hugging Face User Access Token";
             note: "Optional • only for the full FLUX.2 (Ultra+) model";
-            HorizontalLayout {
-                spacing: 10px;
-                Field {
-                    text <=> SettingsState.hf-token;
-                    password: !SettingsState.show-token;
-                    mono: true;
-                    horizontal-stretch: 1;
-                }
-                Btn {
-                    text: SettingsState.show-token ? "Hide" : "Show";
-                    icon: Icons.visibility;
-                    has-icon: true;
-                    clicked => { SettingsState.show-token = !SettingsState.show-token; }
-                }
+            SecretField {
+                text <=> SettingsState.hf-token;
+                shown <=> SettingsState.show-token;
             }
         }
         Rectangle {

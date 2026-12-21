@@ -1394,10 +1394,12 @@ component Tick inherits Rectangle {
     width: 22px;
     height: 22px;
     border-radius: 6px;
-    background: root.checked ? Palette.primary : transparent;
+    // (animated through a private property, so this is generated once, not per use)
+    property <color> bg: root.checked ? Palette.primary : transparent;
+    animate bg { duration: 120ms; }
+    background: root.bg;
     border-width: root.checked ? 0 : 1.5px;
     border-color: Palette.text-lo;
-    animate background { duration: 120ms; }
     if root.checked: Text {
         text: "✓";
         color: Palette.on-primary;

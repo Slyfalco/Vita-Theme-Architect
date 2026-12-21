@@ -4,7 +4,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette, Type } from "palette.slint";
 import { Icons } from "icons.slint";
-import { Icon, Btn, ButtonKind, Field } from "widgets.slint";
+import { Icon, Btn, ButtonKind, Field, ProgressBar } from "widgets.slint";
 
 export enum DialogIcon { info, warning, error, question, success }
 
@@ -192,25 +192,9 @@ export component DialogLayer inherits Rectangle {
                     font-size: Type.body-sm;
                     overflow: elide;
                 }
-                Rectangle {
+                ProgressBar {
                     height: 6px;
-                    border-radius: 3px;
-                    background: Palette.surface2;
-                    clip: true;
-                    property <float> sweep: mod(animation-tick() / 1300ms, 1);
-                    if Dialog.progress-value >= 0: Rectangle {
-                        x: 0;
-                        width: parent.width * clamp(Dialog.progress-value, 0, 1);
-                        border-radius: 3px;
-                        background: @linear-gradient(90deg, Palette.primary 0%, Palette.accent 100%);
-                        animate width { duration: 200ms; }
-                    }
-                    if Dialog.progress-value < 0: Rectangle {
-                        width: parent.width * 0.3;
-                        x: parent.width * 1.3 * parent.sweep - self.width;
-                        border-radius: 3px;
-                        background: @linear-gradient(90deg, transparent 0%, Palette.accent 50%, transparent 100%);
-                    }
+                    value: Dialog.progress-value;
                 }
                 if Dialog.progress-cancelable: HorizontalLayout {
                     alignment: end;

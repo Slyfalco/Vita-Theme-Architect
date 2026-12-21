@@ -96,31 +96,35 @@ component NavItem inherits Rectangle {
     in property <bool> active;
     callback clicked();
     height: Density.compact ? 42px : 48px;
-    border-radius: 10px;
-    background: root.active ? @linear-gradient(90deg, Palette.primary 0%, Palette.primary-dark 100%)
+    property <brush> bg: root.active ? @linear-gradient(90deg, Palette.primary 0%, Palette.primary-dark 100%)
         : touch.has-hover ? Palette.surface2 : transparent;
-    drop-shadow-blur: root.active ? 14px : 0;
-    drop-shadow-color: Palette.primary.transparentize(55%);
-    animate background { duration: 150ms; }
-    HorizontalLayout {
-        padding-left: Density.narrow ? 12px : 16px;
-        padding-right: 10px;
-        spacing: Density.narrow ? 10px : 14px;
-        Icon {
-            source: root.icon;
-            size: Density.narrow ? 20px : 22px;
-            tint: root.active ? Palette.on-primary : Palette.text-mid;
-        }
-        // Same weight active or not, so the label never grows wider when
-        // highlighted; long labels elide rather than overflow the rail.
-        Text {
-            text: root.text;
-            color: root.active ? Palette.on-primary : Palette.text-hi;
-            font-size: Density.narrow ? Type.body-md : Type.body-lg;
-            font-weight: 600;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            overflow: elide;
+    animate bg { duration: 150ms; }
+    // (the look sits on an inner rectangle so Slint generates this once, not per use)
+    Rectangle {
+        border-radius: 10px;
+        background: root.bg;
+        drop-shadow-blur: root.active ? 14px : 0;
+        drop-shadow-color: Palette.primary.transparentize(55%);
+        HorizontalLayout {
+            padding-left: Density.narrow ? 12px : 16px;
+            padding-right: 10px;
+            spacing: Density.narrow ? 10px : 14px;
+            Icon {
+                source: root.icon;
+                size: Density.narrow ? 20px : 22px;
+                tint: root.active ? Palette.on-primary : Palette.text-mid;
+            }
+            // Same weight active or not, so the label never grows wider when
+            // highlighted; long labels elide rather than overflow the rail.
+            Text {
+                text: root.text;
+                color: root.active ? Palette.on-primary : Palette.text-hi;
+                font-size: Density.narrow ? Type.body-md : Type.body-lg;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
         }
     }
     touch := TouchArea {
