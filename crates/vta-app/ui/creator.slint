@@ -5,7 +5,7 @@
 import { ScrollView, Slider } from "std-widgets.slint";
 import { Palette, Type, Density } from "palette.slint";
 import { Icons } from "icons.slint";
-import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Tag, Segment, Panel, Caption, Field, CheckRow, FormRow, SearchField, Dropdown } from "widgets.slint";
+import { Icon, Btn, ButtonKind, IconBtn, KeyChip, Tag, Segment, Panel, Caption, Field, CheckRow, FormRow, SearchField, Dropdown, Toggle } from "widgets.slint";
 
 export struct AssetSlot {
     id: string,
@@ -15,6 +15,9 @@ export struct AssetSlot {
     // A preview made from the simulator when the theme is saved (no image of
     // the user's own set).
     auto: bool,
+    // It came with the theme and the app doesn't know who made it: kept as the
+    // user's own unless they switch it to automatic.
+    unsure: bool,
     file: string,
     info: string,
     thumb: image,
@@ -243,6 +246,7 @@ export global Creator {
     callback edited();
     callback browse(string);
     callback clear(string);
+    callback set-preview-auto(string, bool);
     callback add-page();
     callback remove-page(int);
     callback browse-page(int);
@@ -427,7 +431,7 @@ export component IconCard inherits Rectangle {
 component AssetRow inherits Rectangle {
     in property <AssetSlot> slot;
     in property <float> ratio: 16 / 9;
-    height: Density.compact ? 78px : 92px;
+    height: (Density.compact ? 78px : 92px) + (root.slot.unsure ? 34px : 0px);
     border-radius: 12px;
     background: touch.has-hover ? Palette.surface2.brighter(4%) : Palette.surface2;
     border-width: 1px;
@@ -436,10 +440,15 @@ component AssetRow inherits Rectangle {
     HorizontalLayout {
         padding: 12px;
         spacing: 16px;
-        Thumb {
-            source: root.slot.thumb;
-            has: root.slot.has-thumb;
-            ratio: root.ratio;
+        // (the picture stays the usual size in a taller row)
+        VerticalLayout {
+            alignment: center;
+            Thumb {
+                height: (Density.compact ? 78px : 92px) - 24px;
+                source: root.slot.thumb;
+                has: root.slot.has-thumb;
+                ratio: root.ratio;
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -457,12 +466,29 @@ component AssetRow inherits Rectangle {
                 spacing: 8px;
                 SpecChip { text: root.slot.spec; }
                 Text {
-                    text: root.slot.auto ? (root.slot.id == "preview_thumbnail.png" ? "Automatic: home page 1 with your icons, made when you save" : "Automatic: made from the simulator when you save")
+                    text: root.slot.unsure && !root.slot.auto ? "Came with the theme"
+                        : root.slot.auto ? (root.slot.id == "preview_thumbnail.png" ? "Automatic: home page 1 with your icons, made when you save" : "Automatic: made from the simulator when you save")
                         : root.slot.file != "" ? root.slot.file + (root.slot.info != "" && !Density.narrow ? "  (" + root.slot.info + ")" : "") : "Not set — " + (root.slot.required ? "required" : "optional");
                     color: Palette.text-mid;
                     font-size: Type.body-sm;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+            // (one that came with the theme: the user says whether the app should make it instead)
+            if root.slot.unsure: HorizontalLayout {
+                spacing: 10px;
+                padding-top: 4px;
+                Toggle {
+                    checked: root.slot.auto;
+                    toggled(on) => { Creator.set-preview-auto(root.slot.id, on); }
+                }
+                Text {
+                    text: "Make automatically";
+                    color: Palette.text-mid;
+                    font-size: Type.body-sm;
+                    vertical-alignment: center;
                     overflow: elide;
                 }
             }

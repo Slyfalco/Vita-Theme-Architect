@@ -308,12 +308,17 @@ fn load(name: &str) -> BTreeSet<String> {
     registry(name).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().map(str::to_string).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
 }
 
-/// Whether a theme's preview file is the user's own: one they picked, or one that came with the
-/// theme (made by hand or with another tool). Only a file this app made is remade.
-pub fn is_custom(path: &Path) -> bool {
-    match fingerprint(path) {
-        Some(f) => load(OWN).contains(&f) || !load(MADE).contains(&f),
-        None => false,
+/// Who made a theme's preview file: `Some(true)` this app (remade on save), `Some(false)` the user
+/// picked it, `None` not known (it came with the theme: made by hand, with another tool or by
+/// another install of this app). Unknown ones are kept as the user's own unless they say otherwise.
+pub fn made_by_app(path: &Path) -> Option<bool> {
+    let f = fingerprint(path)?;
+    if load(OWN).contains(&f) {
+        Some(false)
+    } else if load(MADE).contains(&f) {
+        Some(true)
+    } else {
+        None
     }
 }
 

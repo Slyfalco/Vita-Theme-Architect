@@ -74,6 +74,7 @@ fn set_required(c: &Creator, images: &[AssetSlot]) -> usize {
         spec: spec.into(),
         required: true,
         auto: false,
+        unsure: false,
         file: if ok { "set".into() } else { "".into() },
         info: "".into(),
         thumb: Image::default(),
@@ -171,6 +172,9 @@ struct State {
     /// The theme's current automatic previews (shown in their slots until the
     /// next save remakes them).
     auto_existing: HashMap<String, String>,
+    /// Previews that came with the theme, not known to be made by this app (id -> file): kept as
+    /// the user's own unless they switch them to automatic for this theme.
+    unsure: HashMap<String, String>,
     thumbs: HashMap<String, (Image, String)>,
     templates: HashMap<String, Image>,
     /// The theme's plugin parts (custom waves, effects...), edited in the Home Screen Studio.
@@ -288,6 +292,7 @@ fn slot(st: &mut State, id: &str, label: &str, spec: &str, required: bool, group
             spec: spec.into(),
             required: false,
             auto: true,
+            unsure: st.unsure.contains_key(id),
             file: "".into(),
             info: "".into(),
             thumb: thumb_img,
@@ -314,6 +319,7 @@ fn slot(st: &mut State, id: &str, label: &str, spec: &str, required: bool, group
         spec: spec.into(),
         required,
         auto: false,
+        unsure: st.unsure.contains_key(id),
         file: file_name(&path).into(),
         info: info.into(),
         thumb: img,
@@ -1285,7 +1291,11 @@ pub fn edit_theme(app: &AppWindow, theme: &LibraryTheme) {
             } else if crate::previews::is_preview(id) {
                 // The user's own preview stays (one they picked, or one that came
                 // with the theme); one this app made from the simulator is remade.
-                if !FULLY_AUTO.contains(&id.as_str()) && crate::previews::is_custom(Path::new(&full)) {
+                let made = crate::previews::made_by_app(Path::new(&full));
+                if !FULLY_AUTO.contains(&id.as_str()) && made != Some(true) {
+                    if made.is_none() {
+                        st.unsure.insert(id.clone(), full.clone());
+                    }
                     st.custom_previews.insert(id.clone());
                     st.sources.insert(id.clone(), full);
                 } else {
@@ -1830,6 +1840,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
                 // A preview the user picks is theirs: it is kept, not remade.
                 if crate::previews::is_preview(&id) {
                     st.custom_previews.insert(id.to_string());
+                    st.unsure.remove(id.as_str());
                 }
                 st.sources.insert(id.to_string(), p);
             });
@@ -1839,6 +1850,26 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         }
     });
     let a = app.as_weak();
+    c.on_set_preview_auto(move |id, auto| {
+        // A preview that came with the theme (not known to be made here): made from the
+        // simulator for this theme after all, or kept as the user's own again.
+        let app = a.unwrap();
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            let Some(file) = st.unsure.get(id.as_str()).cloned() else { return };
+            if auto {
+                st.custom_previews.remove(id.as_str());
+                st.sources.remove(id.as_str());
+                st.auto_existing.insert(id.to_string(), file);
+            } else {
+                st.custom_previews.insert(id.to_string());
+                st.sources.insert(id.to_string(), file);
+            }
+        });
+        mark_dirty(&app);
+        refresh(&app);
+    });
+    let a = app.as_weak();
     c.on_clear(move |id| {
         let app = a.unwrap();
         STATE.with(|s| {
@@ -1846,6 +1877,7 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
             st.sources.remove(id.as_str());
             // Clearing a preview hands it back to the simulator.
             st.custom_previews.remove(id.as_str());
+            st.unsure.remove(id.as_str());
         });
         mark_dirty(&app);
         refresh(&app);
