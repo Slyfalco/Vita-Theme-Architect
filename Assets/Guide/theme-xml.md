@@ -640,6 +640,6 @@ folder, stays the stock picture from `InfomationProperty`. The value is a plain 
 theme folder (no folders). Without the plugin, or with it switched off, Settings shows the stock
 pictures, and the stock ones are never changed.
 
-The creator writes these when you save a theme that uses the plugin: the home screen always, the
-lock screen only when the plugin changes it, and the thumbnail only when it's the made one (a
+The creator writes these when you save a theme that uses the plugin: the home screen and lock
+screen always, and the thumbnail only when it's the made one (a
 thumbnail you picked yourself already stands for the theme, so Settings keeps showing it).

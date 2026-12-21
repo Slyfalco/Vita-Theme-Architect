@@ -1398,9 +1398,7 @@ fn build_with(app: &AppWindow, library: &SharedLibrary, rendered: Option<crate::
             if conv(&pr.home, home_file, (480, 272)) {
                 files.push((home_tag, home_file));
             }
-            // (the lock screen only when the plugin changes it)
-            let same_lock = rendered.as_ref().is_some_and(|r| std::fs::read(&r.lock).ok() == std::fs::read(&pr.lock).ok());
-            if !same_lock && conv(&pr.lock, lock_file, (480, 272)) {
+            if conv(&pr.lock, lock_file, (480, 272)) {
                 files.push((lock_tag, lock_file));
             }
             let icons: Vec<image::DynamicImage> = crate::previews::THUMB_ICONS
