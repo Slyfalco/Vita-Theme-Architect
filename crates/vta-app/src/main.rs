@@ -454,6 +454,25 @@ fn dev_preselect(app: &App) {
                 }
             });
         }
+        // (VTA_DEV_DEMO=<file>: a timed walk-through, one "<seconds> <command>" per line, see
+        // dev_demo_line)
+        if let Some(lines) = std::env::var_os("VTA_DEV_DEMO").and_then(|f| std::fs::read_to_string(f).ok()) {
+            let mut todo: Vec<(f32, String)> = lines
+                .lines()
+                .filter_map(|l| l.trim().split_once(' ').and_then(|(t, c)| Some((t.parse().ok()?, c.trim().to_string()))))
+                .collect();
+            todo.reverse();
+            let start = std::time::Instant::now();
+            let w = app.window.as_weak();
+            let t = Box::leak(Box::new(Timer::default()));
+            t.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+                let Some(app) = w.upgrade() else { return };
+                while todo.last().is_some_and(|(at, _)| start.elapsed().as_secs_f32() >= *at) {
+                    let (_, cmd) = todo.pop().unwrap();
+                    dev_demo_line(&app, &cmd);
+                }
+            });
+        }
     }
     // (VTA_DEV_SIM_CYCLE=ms: the Creator's simulator goes to the next page every ms; with
     // VTA_DEV_FPS, every gap over 34 ms between 16 ms ticks is logged)
@@ -756,6 +775,35 @@ fn main() -> Result<(), slint::PlatformError> {
     creator_view::clear_temp();
     drop(app_slot);
     Ok(())
+}
+
+/// Debug builds: one VTA_DEV_DEMO command: "say <text>" (a caption), "add <kind>:<option>",
+/// "pick <kind>" (the Add window on that kind), "hover <option>", "endadd", "mute", or Studio steps.
+#[cfg(debug_assertions)]
+fn dev_demo_line(app: &AppWindow, cmd: &str) {
+    let st = app.global::<Studio>();
+    let (verb, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+    match verb {
+        "say" => show_toast(app, rest, false),
+        "add" => {
+            if let Some((kind, opt)) = rest.split_once(':') {
+                st.invoke_open_add();
+                st.invoke_pick_kind(kind.into());
+                st.invoke_add_option(opt.into());
+            }
+        }
+        "pick" => {
+            st.invoke_open_add();
+            st.invoke_pick_kind(rest.into());
+        }
+        "hover" => st.invoke_hover_option(rest.into()),
+        "mute" => st.set_music(false),
+        "endadd" => {
+            st.invoke_hover_option("".into());
+            st.set_adding(false);
+        }
+        _ => dev_studio_steps(app, cmd),
+    }
 }
 
 /// Debug builds: runs Studio steps ("key=value;...") as if clicked (see VTA_DEV_STUDIO_DO).
