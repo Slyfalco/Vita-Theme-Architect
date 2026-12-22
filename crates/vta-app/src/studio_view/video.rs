@@ -35,6 +35,8 @@ thread_local! {
 const SIZES: [(u32, u32); 3] = [(320, 184), (480, 272), (640, 368)];
 /// The most a video may take on the memory card (it's read as it plays).
 const MAX_BYTES: u64 = 24 * 1024 * 1024;
+/// The longest clip that can be opened (it's read whole for the timeline and the take-apart).
+const MAX_CLIP_SECONDS: f32 = 300.0;
 /// The longest a video lasts when the theme has no music.
 const MAX_SECONDS: f32 = 60.0;
 
@@ -183,6 +185,14 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
             return false;
         }
     };
+    if info.seconds > MAX_CLIP_SECONDS + 0.5 {
+        crate::show_toast(
+            app,
+            &format!("This clip is {}:{:02} long. Clips can be at most 5 minutes: cut out the part you want first.", info.seconds as u32 / 60, info.seconds as u32 % 60),
+            true,
+        );
+        return false;
+    }
     let s = app.global::<Studio>();
     s.set_video_name(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into());
     s.set_video_about(format!("{} x {}, {:.1} s, {} frames at {:.0} a second.", info.w, info.h, info.seconds, info.frames, info.fps).into());
