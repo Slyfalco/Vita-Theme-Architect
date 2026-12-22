@@ -404,8 +404,8 @@ pub struct VideoOptions {
 pub struct SongPlan {
     pub bgm: [f32; 3],
     pub sections: Vec<([f32; 2], [f32; 2])>,
-    /// Stretches of song with nothing: they show one see-through frame, kept at the end of the
-    /// video (stored once however many there are).
+    /// Stretches of song with nothing: empty sections (no frames: the plugin shows nothing and
+    /// reads nothing there).
     pub gaps: Vec<[f32; 2]>,
 }
 
@@ -421,10 +421,9 @@ impl SongPlan {
                 vtv::VSection { song: *song, frames: [a, b] }
             })
             .collect::<Vec<_>>();
-        // (the see-through frame is the one after them)
         let mut sections = sections;
         for g in &self.gaps {
-            sections.push(vtv::VSection { song: *g, frames: [count, count + 1] });
+            sections.push(vtv::VSection { song: *g, frames: [0, 0] });
         }
         sections.sort_by(|a, b| a.song[0].total_cmp(&b.song[0]));
         vtv::SongTiming { bgm: self.bgm, sections }
@@ -566,11 +565,7 @@ pub fn convert(path: &Path, out: &Path, o: &VideoOptions, progress: &(dyn Fn(f32
             output_frames(path, o, cancel, &mut |_, img| tx.send(img.into_raw()).is_ok())
         });
         let timing = o.song.as_ref().map(|p| p.timing(o.stored_fps(), n));
-        // (gaps in the song: one see-through frame after the clip's)
-        let blank = o.song.as_ref().is_some_and(|p| !p.gaps.is_empty());
-        let clear = blank.then(|| vec![0u8; (o.w * o.h * 4) as usize]);
-        let mut frames = rx.into_iter().chain(clear);
-        let made = vtv::write(out, o.w, o.h, o.stored_fps(), (o.loop_at * o.stored_fps()).round() as u32, &mut frames, n + blank as u32, &mut pal, timing.as_ref(), &mut |d, t| {
+        let made = vtv::write(out, o.w, o.h, o.stored_fps(), (o.loop_at * o.stored_fps()).round() as u32, &mut rx.into_iter(), n, &mut pal, timing.as_ref(), &mut |d, t| {
             progress(0.25 + 0.75 * d as f32 / t as f32)
         });
         let read = h.join().map_err(|_| "The clip couldn't be read.".to_string())?;
@@ -921,8 +916,9 @@ mod tests {
         let plan = SongPlan { bgm: [60.0, 0.0, 60.0], sections: vec![([0.0, 9.0], parts[2])], gaps: vec![[9.0, 12.0]] };
         let t = plan.timing(10.0, 40);
         assert_eq!(t.sections[0].frames, [10, 30]);
-        // the gap: the see-through frame after the clip's
-        assert_eq!(t.sections[1], crate::vtv::VSection { song: [9.0, 12.0], frames: [40, 41] });
+        // the gap: an empty section
+        assert_eq!(t.sections[1], crate::vtv::VSection { song: [9.0, 12.0], frames: [0, 0] });
+        assert!(t.sections[1].is_empty());
         assert_eq!(crate::vtv::SongTiming::frame_in(&t.sections[0], 10.0, 3.2), 10 + 12);
     }
 

@@ -9,6 +9,7 @@
 //!   flags & 1 (frames share data: a picture used again is stored once): u32 sizes[count]
 //!   flags & 2 (song timing, `SongTiming`): f32 x 3 the music it was timed to (length, loop
 //!     start, loop end), u32 n, n x {f32 song from, f32 song to, u32 first frame, u32 end frame}
+//!     (first = end = 0: an empty section, nothing shows)
 //!   frame: u32 kind (0 raw, 1 zlib), u32 stored bytes, then (unpacked) 256 x RGBA + w*h indices
 //! ```
 //!
@@ -342,11 +343,18 @@ pub struct SongTiming {
     pub sections: Vec<VSection>,
 }
 
-/// A song section: song time `song` (seconds) loops frames `frames[0]..frames[1]`.
+/// A song section: song time `song` (seconds) loops frames `frames[0]..frames[1]`; no frames
+/// (`[0, 0]`): an empty section, nothing shows (and nothing is read).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VSection {
     pub song: [f32; 2],
     pub frames: [u32; 2],
+}
+
+impl VSection {
+    pub fn is_empty(&self) -> bool {
+        self.frames[1] <= self.frames[0]
+    }
 }
 
 impl SongTiming {
@@ -375,7 +383,8 @@ impl SongTiming {
             let at = 16 + k * 16;
             let s = VSection { song: [f(at)?, f(at + 4)?], frames: [b.get(at + 8..at + 16).map(|_| u32_at(b, at + 8))?, u32_at(b, at + 12)] };
             // (as the plugin keeps them)
-            if s.song[0] >= 0.0 && s.song[1] > s.song[0] && s.song[1] <= 3600.0 && s.frames[1] > s.frames[0] && s.frames[1] <= count {
+            let frames_ok = (s.frames[1] > s.frames[0] && s.frames[1] <= count) || s.frames == [0, 0];
+            if s.song[0] >= 0.0 && s.song[1] > s.song[0] && s.song[1] <= 3600.0 && frames_ok {
                 sections.push(s);
             }
         }
@@ -386,7 +395,7 @@ impl SongTiming {
     /// `vta_video_section_at`.
     pub fn section_at(&self, song: Option<f32>) -> Option<&VSection> {
         match song {
-            None => self.sections.first(),
+            None => self.sections.iter().find(|s| !s.is_empty()),
             Some(p) => self.sections.iter().rev().find(|s| p >= s.song[0] && p < s.song[1]),
         }
     }

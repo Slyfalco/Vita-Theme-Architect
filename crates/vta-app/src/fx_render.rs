@@ -704,8 +704,8 @@ impl FxStage {
                                         // the video's own song sections: the one playing loops its frames
                                         // (none playing: nothing shows between them)
                                         Some(tm) if !tm.sections.is_empty() => match tm.section_at(song) {
-                                            Some(sec) => vta_core::vtv::SongTiming::frame_in(sec, fps, song.map_or(clock, |p| p - sec.song[0])),
-                                            None => continue,
+                                            Some(sec) if !sec.is_empty() => vta_core::vtv::SongTiming::frame_in(sec, fps, song.map_or(clock, |p| p - sec.song[0])),
+                                            _ => continue,
                                         },
                                         _ => anim::video_frame(count, fps, ls, t),
                                     }

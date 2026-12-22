@@ -94,7 +94,7 @@ fn clips_of(path: &Path) -> Option<Vec<timeline::Clip>> {
     let fps = r.info.fps.max(0.001);
     let t = r.timing?;
     let clips: Vec<timeline::Clip> =
-        t.sections.iter().map(|s| timeline::Clip { song: s.song, src: [s.frames[0] as f32 / fps, s.frames[1] as f32 / fps] }).collect();
+        t.sections.iter().filter(|s| !s.is_empty()).map(|s| timeline::Clip { song: s.song, src: [s.frames[0] as f32 / fps, s.frames[1] as f32 / fps] }).collect();
     (!clips.is_empty()).then_some(clips)
 }
 
@@ -570,7 +570,8 @@ fn save_timing(app: &AppWindow) {
     };
     let (fps, count) = (r.info.fps, r.info.count);
     let bgm = creator::theme_song_loop().map_or([0.0; 3], |l| [l.end as f32, l.start as f32, l.end as f32]);
-    let sections = timeline::clips()
+    let clips = timeline::clips();
+    let mut sections: Vec<vta_core::vtv::VSection> = clips
         .iter()
         .map(|c| {
             let u = c.used();
@@ -579,6 +580,9 @@ fn save_timing(app: &AppWindow) {
             vta_core::vtv::VSection { song: c.song, frames: [first, end] }
         })
         .collect();
+    // (the song between them: empty sections)
+    sections.extend(timeline::gaps(&clips, bgm[2]).into_iter().map(|g| vta_core::vtv::VSection { song: g, frames: [0, 0] }));
+    sections.sort_by(|a, b| a.song[0].total_cmp(&b.song[0]));
     let dir = std::env::temp_dir().join("vta_studio");
     let _ = std::fs::create_dir_all(&dir);
     let stem = a.image.rsplit_once('.').map_or(a.image.as_str(), |(s, _)| s).to_string();
