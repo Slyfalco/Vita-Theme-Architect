@@ -785,6 +785,9 @@ component PageRow inherits Rectangle {
                 }
             }
         }
+        // (page 1 has neither: the same room kept, so its wave lines up with the other rows')
+        if !root.editable && !Creator.use-global-font: Rectangle { width: 56px; }
+        if !root.editable: Rectangle { width: 36px; }
         if root.editable: VerticalLayout {
             alignment: center;
             spacing: 6px;
@@ -3183,20 +3186,33 @@ export component CreatorPage inherits Rectangle {
                 }
             }
             // The simulator stays pinned (and interactive) on every tab; the
-            // validation panels scroll beneath it.
-            VerticalLayout {
+            // validation panels scroll beneath it. In a short window (too little room left
+            // under it for the checks) the simulator scrolls with them instead.
+            side := Rectangle {
                 width: Density.narrow ? 340px : 420px;
-                spacing: 12px;
-                HorizontalLayout {
-                    padding-right: 10px;
-                    vertical-stretch: 0;
-                    SimPanel { vertical-stretch: 0; }
-                }
-                ScrollView {
-                    vertical-stretch: 1;
-                    content-width: self.visible-width;
-                    PreviewColumn {
+                property <bool> short: self.height < 600px;
+                if !side.short: VerticalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
                         padding-right: 10px;
+                        vertical-stretch: 0;
+                        SimPanel { vertical-stretch: 0; }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        PreviewColumn {
+                            padding-right: 10px;
+                        }
+                    }
+                }
+                if side.short: ScrollView {
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        spacing: 12px;
+                        padding-right: 10px;
+                        SimPanel { }
+                        PreviewColumn { }
                     }
                 }
             }

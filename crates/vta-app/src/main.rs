@@ -349,6 +349,46 @@ pub(crate) fn center_on_screen(window: &slint::Window) -> bool {
     }
 }
 
+/// The size the pages are laid out for (logical px). A smaller window (a 4K screen at 300% is
+/// 1280x720, the smallest window 1200x620) draws the whole interface smaller to get this much
+/// room, so every page fits the same way; never below `MIN_ZOOM`, so text stays readable.
+const DESIGN_W: f32 = 1440.0;
+const DESIGN_H: f32 = 820.0;
+const MIN_ZOOM: f32 = 0.75;
+
+/// Keeps the interface's scale fitted to the window: checked a few times a second (a resize, or
+/// the window moved to another screen), changed only when the fit changes.
+fn fit_to_window(window: &AppWindow) {
+    let w = window.as_weak();
+    let timer = Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+        let Some(app) = w.upgrade() else { return };
+        let win = app.window();
+        // the screen's own scale (Windows' display scaling), not the one set here
+        let Some(screen) = win.with_winit_window(|ww| ww.scale_factor() as f32) else { return };
+        let size = win.size();
+        if size.width == 0 || size.height == 0 || win.is_minimized() {
+            return;
+        }
+        let (lw, lh) = (size.width as f32 / screen, size.height as f32 / screen);
+        let zoom = (lw / DESIGN_W).min(lh / DESIGN_H).clamp(MIN_ZOOM, 1.0);
+        let want = screen * zoom;
+        if (win.scale_factor() - want).abs() > 0.005 {
+            win.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: want });
+        }
+        // the layout's size at that scale: the same window, more room in it (Slint keeps the
+        // old logical size after a scale change unless told)
+        let fit = slint::LogicalSize::new(size.width as f32 / want, size.height as f32 / want);
+        let now = size.to_logical(win.scale_factor());
+        let laid = app.get_layout_w();
+        if (laid - fit.width).abs() > 0.5 || (now.width - fit.width).abs() > 0.5 {
+            win.dispatch_event(slint::platform::WindowEvent::Resized { size: fit });
+        }
+    });
+    // (runs for as long as the app does)
+    std::mem::forget(timer);
+}
+
 /// Debug builds only: put the UI in a given state for screenshots
 /// (`VTA_DEV_PAGE=library|creator|community|settings`, `VTA_DEV_SELECT=<index>`,
 /// `VTA_DEV_STAGE=0|1|2`).
@@ -715,6 +755,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     center_on_screen(app.window.window());
                 }
                 let _ = splash.hide();
+                fit_to_window(&app.window);
                 for n in notices.borrow().iter() {
                     show_toast(&app.window, n, true);
                 }

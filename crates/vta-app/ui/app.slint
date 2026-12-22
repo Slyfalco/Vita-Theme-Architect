@@ -40,6 +40,8 @@ component ResizeEdge inherits TouchArea {
 }
 
 export component AppWindow inherits Window {
+    // (the width the pages are laid out at, for fitting the scale to the window: src/main.rs)
+    out property <length> layout-w: root.width;
     title: "VitaTheme Architect";
     icon: @image-url("../../../Assets/app_icon.png");
     no-frame: !Shell.native-frame;

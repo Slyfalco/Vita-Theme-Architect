@@ -90,13 +90,20 @@ component CardHead inherits HorizontalLayout {
     in property <image> icon;
     in property <bool> has-icon;
     spacing: 12px;
-    if root.has-icon: Icon {
-        source: root.icon;
-        size: 26px;
-        tint: Palette.accent;
+    // (the icon keeps its own width, at the top beside the title; the text takes the rest)
+    if root.has-icon: VerticalLayout {
+        width: 26px;
+        alignment: start;
+        padding-top: 4px;
+        Icon {
+            source: root.icon;
+            size: 26px;
+            tint: Palette.accent;
+        }
     }
     VerticalLayout {
         spacing: 4px;
+        horizontal-stretch: 1;
         Text {
             text: root.title;
             color: Palette.text-hi;
