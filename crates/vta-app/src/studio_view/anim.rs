@@ -649,7 +649,7 @@ fn fit_to(a: &mut Anim, len: f32, app: &AppWindow) {
         return;
     }
     if a.is_video() {
-        crate::show_toast(app, "A video's speed is set when it's made: import it again with Fit to the music's loop on.", false);
+        crate::show_toast(app, "A video follows the music when it's made with Follow the music on: import it again with that on.", false);
         return;
     }
     let path = a.cycle();
@@ -676,7 +676,7 @@ fn fit_to(a: &mut Anim, len: f32, app: &AppWindow) {
     }
 }
 
-fn fit_scroll(a: &mut Anim, len: f32) {
+pub(super) fn fit_scroll(a: &mut Anim, len: f32) {
     let Some(k) = a.tracks.first().and_then(|t| t.keys.first()).copied() else { return };
     for (i, size) in [(0, k.w), (1, k.h)] {
         let sp = a.scroll[i];

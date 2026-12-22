@@ -94,7 +94,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     let fits = (MAX_BYTES as f64 / per_second) as f32 * 0.95;
     s.set_video_end(info.seconds.min(max_length()).min(fits).max(0.1));
     let music = creator::theme_song_loop();
-    s.set_video_music(music.map(|l| format!("its loop is {:.1} s", l.length())).unwrap_or_default().into());
+    s.set_video_music(music.map(|l| format!("it plays to {:.1} s, then goes back to {:.1} s", l.end, l.start)).unwrap_or_default().into());
     s.set_video_fit(false);
     let used = page_effect_count();
     let free = effects::PER_PAGE.saturating_sub(used + 1) as i32;
@@ -134,11 +134,13 @@ fn options(app: &AppWindow) -> Option<VideoOptions> {
         return None;
     }
     let span = end - start;
-    let length = match creator::theme_song_loop().filter(|_| s.get_video_fit()) {
-        Some(l) => vi::fit_length(span, l.length() as f32),
-        None => span,
+    // following the music: it starts with the song, and goes back where the song goes back to
+    // (its loop point), so frame N always shows at song time N / fps
+    let loop_at = match creator::theme_song_loop().filter(|_| s.get_video_fit()) {
+        Some(l) if (l.start as f32) < span => l.start as f32,
+        _ => 0.0,
     };
-    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length, loop_at: 0.0 })
+    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length: span, loop_at })
 }
 
 /// A setting changed: what it will make.
@@ -188,10 +190,18 @@ fn changed(app: &AppWindow) {
         );
         return;
     }
-    let speed = (o.end - o.start) / o.length;
     let mut text = format!("{n} frames, {:.1} s, about {:.1} MB on the memory card.", o.length, mb);
-    if (speed - 1.0).abs() > 0.01 {
-        text += &format!(" Played at {:.0}% speed to loop with the music.", 100.0 / speed);
+    if let Some(l) = creator::theme_song_loop().filter(|_| s.get_video_fit()) {
+        text += &if o.length + 0.05 >= l.end as f32 {
+            format!(" It starts with the music, and when the music goes back to {:.1} s, so does the video.", l.start)
+        } else if (l.start as f32) < o.length {
+            format!(
+                " It starts with the music and goes back with it to {:.1} s; it ends before the music does ({:.1} s), so it repeats from there until the music comes round.",
+                l.start, l.end
+            )
+        } else {
+            format!(" It starts with the music, and repeats until the music goes back to {:.1} s.", l.start)
+        };
     }
     if o.w >= 640 {
         text += " The biggest size: other big pictures on the page may not fit beside it.";
@@ -366,9 +376,9 @@ fn add_layers(app: &AppWindow) {
     let Some(r) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.rebuilt.clone())) else { return };
     let s = app.global::<Studio>();
     let fit = s.get_video_fit();
-    let music = creator::theme_song_loop().filter(|_| fit).map(|l| l.length() as f32);
-    // how much faster or slower it plays (to loop with the music)
-    let k = music.map_or(1.0, |m| vi::fit_length(r.cycle, m) / r.cycle.max(0.01));
+    let music = creator::theme_song_loop().filter(|_| fit);
+    // (it plays at its own speed: following the music, its time is the song's)
+    let k = 1.0f32;
     let timing = vta_core::anim::Timing { song: fit, from: 0.0, to: None };
     let stem = JOB.with(|j| j.borrow().as_ref().map(|j| clip_stem(&j.path))).unwrap_or_else(|| "video".into());
     let mut nodes = Vec::new();
@@ -388,7 +398,11 @@ fn add_layers(app: &AppWindow) {
     let mut bg = if r.scroll != [0.0; 2] {
         let mut a = anim::new_anim(&bg_name, 0.0, 0.0, bw, bh);
         a.tile = true;
-        a.scroll = [r.scroll[0] / k, r.scroll[1] / k];
+        a.scroll = r.scroll;
+        // (the music going back to its loop point moves the tiles back by whole tiles: no jump)
+        if let Some(l) = music {
+            super::anim::fit_scroll(&mut a, l.length() as f32);
+        }
         a
     } else {
         anim::new_anim(&bg_name, 480.0, 272.0, 960.0, 544.0)

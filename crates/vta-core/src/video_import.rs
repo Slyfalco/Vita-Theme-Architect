@@ -324,7 +324,7 @@ pub struct Rebuilt {
     /// clip pans (it then scrolls by `scroll` px a second, repeating).
     pub plate: RgbaImage,
     pub scroll: [f32; 2],
-    /// How long the clip takes to come back round (its loop, seconds).
+    /// How long the part taken apart lasts (seconds).
     pub cycle: f32,
     pub parts: Vec<Part>,
     /// Its main colours.
@@ -411,16 +411,9 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
     // in big-frame px: AW -> PW
     let k_up = PW as f32 / AW as f32;
     let off: Vec<(i32, i32)> = shift.iter().map(|s| if panning { ((s.0 as f32 * k_up).round() as i32, (s.1 as f32 * k_up).round() as i32) } else { (0, 0) }).collect();
-    // 2. the loop: the frame in the clip's second half most like the first (none close: the
-    // whole part used is one loop)
-    let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as u64).sum::<u64>();
-    let first_ok = (big.len() / 2).max(o.fps as usize).max(1);
-    let cycle = (first_ok..big.len())
-        .map(|k| (k, diff(&grey[0], &grey[k])))
-        .min_by_key(|(_, d)| *d)
-        .filter(|(_, d)| *d < (AW * AH) as u64 * 10)
-        .map(|(k, _)| k as f32 / o.fps)
-        .unwrap_or(secs);
+    // 2. how long it lasts: the whole part used (it isn't guessed from the pictures: with the
+    // music, its loop point decides where it goes back to)
+    let cycle = secs;
     // 3. the background: each place's middle value over the frames that show it
     let (minx, maxx) = (off.iter().map(|o| o.0).min().unwrap_or(0), off.iter().map(|o| o.0).max().unwrap_or(0));
     let (miny, maxy) = (off.iter().map(|o| o.1).min().unwrap_or(0), off.iter().map(|o| o.1).max().unwrap_or(0));

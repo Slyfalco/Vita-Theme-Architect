@@ -813,7 +813,7 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
             }
         }
         "videoadd" => st.invoke_video_add(),
-        "videofit" => {
+        "videofollow" => {
             st.set_video_fit(rest != "0");
             st.invoke_video_changed();
         }
