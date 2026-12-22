@@ -655,6 +655,35 @@ fn luma(p: &[u8]) -> i32 {
 
 /// The shift (dx, dy) that best puts frame `b` on frame `a` (both AW x AH grey), within ±r px,
 /// and how far apart they still are then (average difference, 0..255).
+/// The mean of the nine tenths of the differences counted in `hist` (n of them) that are smallest:
+/// how well two pictures fit, what moves on its own left out.
+fn trimmed_mean(hist: &[u32; 256], n: u32) -> f32 {
+    let (mut left, mut sum) = (n * 9 / 10, 0u64);
+    for (d, &c) in hist.iter().enumerate() {
+        let t = c.min(left);
+        sum += t as u64 * d as u64;
+        left -= t;
+        if left == 0 {
+            break;
+        }
+    }
+    sum as f32 / (n * 9 / 10).max(1) as f32
+}
+
+/// Each picture's grey (one byte a px).
+fn grey_of(f: &RgbaImage) -> Vec<u8> {
+    f.pixels().map(|p| luma(&p.0) as u8).collect()
+}
+
+/// Each frame's brightness (every 97th px), and the middle one of them.
+fn brightness(frames: &[RgbaImage]) -> (Vec<i32>, i32) {
+    let b: Vec<i32> = frames.iter().map(|f| f.pixels().step_by(97).map(|p| luma(&p.0)).sum::<i32>() / (f.pixels().len() / 97).max(1) as i32).collect();
+    let mut sorted = b.clone();
+    sorted.sort();
+    let usual = sorted[sorted.len() / 2];
+    (b, usual)
+}
+
 fn best_shift(a: &[u8], b: &[u8], r: i32) -> (i32, i32, f32) {
     // (judged on the nine tenths of the picture that fit best: what moves on its own, a
     // figure crossing a plain wall, can't drag the camera along with it; a tie goes to the
@@ -665,18 +694,6 @@ fn best_shift(a: &[u8], b: &[u8], r: i32) -> (i32, i32, f32) {
     // and outvote the few edges that show it didn't move)
     let detail: Vec<bool> = pts.iter().map(|&(x, y)| busy(a, w, x, y, 6)).collect();
     let use_detail = detail.iter().filter(|&&d| d).count() >= 150;
-    let trimmed = |hist: &[u32; 256], n: u32| -> f32 {
-        let (mut left, mut sum) = (n * 9 / 10, 0u64);
-        for (d, &c) in hist.iter().enumerate() {
-            let t = c.min(left);
-            sum += t as u64 * d as u64;
-            left -= t;
-            if left == 0 {
-                break;
-            }
-        }
-        sum as f32 / (n * 9 / 10).max(1) as f32
-    };
     // (dx, dy, fit, fit on the detail, difference over all)
     let mut best = (0, 0, f32::MAX, 0f32, 0f32);
     let mut still = (f32::MAX, 0f32);
@@ -697,12 +714,12 @@ fn best_shift(a: &[u8], b: &[u8], r: i32) -> (i32, i32, f32) {
                     nd += 1;
                 }
             }
-            let fd = trimmed(&hd, nd);
+            let fd = trimmed_mean(&hd, nd);
             let all = s as f32 / n.max(1) as f32;
             if (dx, dy) == (0, 0) {
                 still = (fd, all);
             }
-            let fit = trimmed(&hist, n) + 0.02 * (dx.abs() + dy.abs()) as f32;
+            let fit = trimmed_mean(&hist, n) + 0.02 * (dx.abs() + dy.abs()) as f32;
             if fit < best.2 {
                 best = (dx, dy, fit, fd, all);
             }
@@ -765,7 +782,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     }
     let grey: Vec<Vec<u8>> = big
         .iter()
-        .map(|f| image::imageops::resize(f, AW, AH, image::imageops::FilterType::Triangle).pixels().map(|p| luma(&p.0) as u8).collect())
+        .map(|f| grey_of(&image::imageops::resize(f, AW, AH, image::imageops::FilterType::Triangle)))
         .collect();
     // 1. frame to frame: the camera's move, and the scene changes (a frame unlike the one before
     // that the next frames carry on from; a flash, gone a frame later, isn't one)
@@ -1054,8 +1071,9 @@ fn take_apart_shot(
     }
     // (found on small greys each step is right to about 2 px here, and those add up over a
     // scene: each step is set again at full size against the frame before, so they don't)
+    let greys: Vec<Vec<u8>> = if panning { big.iter().map(grey_of).collect() } else { Vec::new() };
     if panning {
-        chain_cams(big, &mut cam);
+        chain_cams(big, &greys, &mut cam);
     }
     // the background: each place's middle value over the frames that show it, on a grid over
     // the whole part of the scene seen (a px of it is `ps` scene px: kept to a size that's
@@ -1111,7 +1129,7 @@ fn take_apart_shot(
     // what's in it is sharp instead of a faint smear of copies a few px apart)
     if panning {
         for _ in 0..2 {
-            refine_cams(big, &mut cam, &plate, x0, y0, ps);
+            refine_cams(big, &greys, &mut cam, &plate, x0, y0, ps);
             plate = make_plate(&cam, None, 0.2, 0.3)?;
         }
     }
@@ -1122,12 +1140,7 @@ fn take_apart_shot(
         // scene: scenery shows the same there, something fixed to the screen doesn't; the
         // furthest of a few such frames that still shows that place)
         // (never a flash or a fade frame: everything looks different there)
-        let bright: Vec<i32> = big.iter().map(|f| f.pixels().step_by(97).map(|p| luma(&p.0)).sum::<i32>() / (f.pixels().len() / 97).max(1) as i32).collect();
-        let usual = {
-            let mut b = bright.clone();
-            b.sort();
-            b[b.len() / 2]
-        };
+        let (bright, usual) = brightness(big);
         let far: Vec<Vec<usize>> = (0..n)
             .map(|i| {
                 let d = |j: usize| (cam[j].tx - cam[i].tx).abs() + (cam[j].ty - cam[i].ty).abs() + (cam[j].s - cam[i].s).abs() * fw;
@@ -1148,7 +1161,7 @@ fn take_apart_shot(
                 (moved >= 8.0 && sx >= 0.0 && sy >= 0.0 && sx < fw && sy < fh).then(|| *big[j].get_pixel(sx as u32, sy as u32))
             })
         };
-        screen_fixed(big, &elsewhere)
+        screen_fixed(big, &bright, usual, &elsewhere)
     } else {
         None
     };
@@ -1539,17 +1552,13 @@ fn look_distance(a: &RgbaImage, b: &RgbaImage) -> Option<f32> {
 /// and the same place in the scene looks different where the camera has moved well away from it
 /// (`elsewhere`: so a flat colour the camera passes over isn't taken), in pieces big enough to be
 /// something.
-fn screen_fixed(frames: &[RgbaImage], elsewhere: &dyn Fn(usize, u32, u32) -> Option<image::Rgba<u8>>) -> Option<RgbaImage> {
+fn screen_fixed(frames: &[RgbaImage], bright: &[i32], usual: i32, elsewhere: &dyn Fn(usize, u32, u32) -> Option<image::Rgba<u8>>) -> Option<RgbaImage> {
     let (w, h) = frames[0].dimensions();
     let mut out = RgbaImage::new(w, h);
     let mut mask = vec![false; (w * h) as usize];
     let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     // (frames much lighter or darker than most, a flash or a fade, don't count: the HUD looks
     // different in them too)
-    let bright: Vec<i32> = frames.iter().map(|f| f.pixels().step_by(97).map(|p| luma(&p.0)).sum::<i32>() / (f.pixels().len() / 97).max(1) as i32).collect();
-    let mut sorted = bright.clone();
-    sorted.sort();
-    let usual = sorted[sorted.len() / 2];
     let steady: Vec<usize> = (0..frames.len()).filter(|&i| (bright[i] - usual).abs() <= 12).collect();
     if steady.len() < 4 {
         return None;
@@ -1611,18 +1620,13 @@ fn screen_fixed(frames: &[RgbaImage], elsewhere: &dyn Fn(usize, u32, u32) -> Opt
 
 /// Each frame's place in the scene moved by up to 8 px (scene px) to where it best matches the
 /// frame before (already set), judged on the nine tenths that match best.
-fn chain_cams(big: &[RgbaImage], cam: &mut [Cam]) {
-    let grey = |f: &RgbaImage| -> Vec<u8> { f.pixels().map(|p| luma(&p.0) as u8).collect() };
-    let mut prev = grey(&big[0]);
+fn chain_cams(big: &[RgbaImage], greys: &[Vec<u8>], cam: &mut [Cam]) {
+    let (fw, fh) = big[0].dimensions();
+    let pts: Vec<(u32, u32)> = (8..fh - 8).step_by(4).flat_map(|y| (8..fw - 8).step_by(4).map(move |x| (x, y))).collect();
     for i in 1..big.len() {
-        let cur = grey(&big[i]);
-        let (fw, fh) = big[i].dimensions();
+        let (prev, cur) = (&greys[i - 1], &greys[i]);
         let (a, b) = (cam[i - 1], cam[i]);
         let mut best = (0.0f32, 0.0f32, f32::MAX);
-        // (where this frame has detail: see best_shift)
-        let pts: Vec<(u32, u32)> = (8..fh - 8).step_by(4).flat_map(|y| (8..fw - 8).step_by(4).map(move |x| (x, y))).collect();
-        let det: Vec<(u32, u32)> = pts.iter().copied().filter(|&(x, y)| busy(&cur, fw as i32, x as i32, y as i32, 8)).collect();
-        let pts = if det.len() >= usize::MAX { det } else { pts };
         for dy in -8..=8i32 {
             for dx in -8..=8i32 {
                 let mut hist = [0u32; 256];
@@ -1644,16 +1648,7 @@ fn chain_cams(big: &[RgbaImage], cam: &mut [Cam]) {
                 if n < 200 {
                     continue;
                 }
-                let (mut left, mut sum) = (n * 9 / 10, 0u64);
-                for (d, &k) in hist.iter().enumerate() {
-                    let t = k.min(left);
-                    sum += t as u64 * d as u64;
-                    left -= t;
-                    if left == 0 {
-                        break;
-                    }
-                }
-                let fit = sum as f32 / (n * 9 / 10).max(1) as f32 + 0.01 * (dx.abs() + dy.abs()) as f32;
+                let fit = trimmed_mean(&hist, n) + 0.01 * (dx.abs() + dy.abs()) as f32;
                 if fit < best.2 {
                     best = (dx as f32, dy as f32, fit);
                 }
@@ -1664,25 +1659,20 @@ fn chain_cams(big: &[RgbaImage], cam: &mut [Cam]) {
             c.tx += best.0;
             c.ty += best.1;
         }
-        prev = cur;
     }
 }
 
 /// Each frame's place in the scene moved by up to 4 px (scene px) to where it best matches the
 /// background `plate` (made from `cam`; a px of it is `ps` scene px, its corner at x0, y0),
 /// judged on the nine tenths that match best (what moves isn't in the background).
-fn refine_cams(big: &[RgbaImage], cam: &mut [Cam], plate: &RgbaImage, x0: f32, y0: f32, ps: f32) {
+fn refine_cams(big: &[RgbaImage], greys: &[Vec<u8>], cam: &mut [Cam], plate: &RgbaImage, x0: f32, y0: f32, ps: f32) {
     let (pw, ph) = (plate.width() as i32, plate.height() as i32);
-    let pg: Vec<u8> = plate.pixels().map(|p| luma(&p.0) as u8).collect();
-    for (f, c) in big.iter().zip(cam.iter_mut()) {
-        let (fw, fh) = f.dimensions();
-        // (every 4th px of the frame, its grey)
-        let g: Vec<u8> = f.pixels().map(|p| luma(&p.0) as u8).collect();
-        let all: Vec<(u32, u32)> = (8..fh - 8).step_by(4).flat_map(|y| (8..fw - 8).step_by(4).map(move |x| (x, y))).collect();
-        // (where it has detail: see best_shift)
-        let det: Vec<(u32, u32)> = all.iter().copied().filter(|&(x, y)| busy(&g, fw as i32, x as i32, y as i32, 8)).collect();
-        let pts: Vec<(f32, f32, u8)> =
-            if det.len() >= usize::MAX { det } else { all }.into_iter().map(|(x, y)| (x as f32 + 0.5, y as f32 + 0.5, g[(y * fw + x) as usize])).collect();
+    let pg = grey_of(plate);
+    let (fw, fh) = big[0].dimensions();
+    // (every 4th px of the frame, its grey)
+    let all: Vec<(u32, u32)> = (8..fh - 8).step_by(4).flat_map(|y| (8..fw - 8).step_by(4).map(move |x| (x, y))).collect();
+    for (g, c) in greys.iter().zip(cam.iter_mut()) {
+        let pts: Vec<(f32, f32, u8)> = all.iter().map(|&(x, y)| (x as f32 + 0.5, y as f32 + 0.5, g[(y * fw + x) as usize])).collect();
         let mut best = (0.0f32, 0.0f32, f32::MAX);
         for dy in -4..=4i32 {
             for dx in -4..=4i32 {
@@ -1704,16 +1694,7 @@ fn refine_cams(big: &[RgbaImage], cam: &mut [Cam], plate: &RgbaImage, x0: f32, y
                 if n < 200 {
                     continue;
                 }
-                let (mut left, mut sum) = (n * 9 / 10, 0u64);
-                for (d, &k) in hist.iter().enumerate() {
-                    let t = k.min(left);
-                    sum += t as u64 * d as u64;
-                    left -= t;
-                    if left == 0 {
-                        break;
-                    }
-                }
-                let fit = sum as f32 / (n * 9 / 10).max(1) as f32 + 0.01 * (dx.abs() + dy.abs()) as f32;
+                let fit = trimmed_mean(&hist, n) + 0.01 * (dx.abs() + dy.abs()) as f32;
                 if fit < best.2 {
                     best = (dx as f32, dy as f32, fit);
                 }
