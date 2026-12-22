@@ -185,11 +185,18 @@ impl Layered {
         }
         // how much each one shows: screen pixels times steps
         let mut seen = vec![0f64; n];
+        let mut as_is = vec![0u32; n]; // steps shown at its own size
+        let mut shown = vec![0u32; n];
         for l in &self.layers {
             for step in 0..self.count.max(1) {
                 if let Some((pic, _, _, w, h)) = l.at(step as f32) {
                     if let Some(v) = seen.get_mut(pic as usize) {
                         *v += (w * h).max(1.0) as f64;
+                        shown[pic as usize] += 1;
+                        let (pw, ph) = self.pictures[pic as usize].dimensions();
+                        if (w - pw as f32).abs() < 1.0 && (h - ph as f32).abs() < 1.0 {
+                            as_is[pic as usize] += 1;
+                        }
                     }
                 }
             }
@@ -200,20 +207,26 @@ impl Layered {
         let size: Vec<(u32, u32)> = self.pictures.iter().map(|p| p.dimensions()).collect();
         let most: Vec<f64> = size.iter().map(|&(w, h)| (MAX_SIDE as f64 / w.max(h) as f64).min(1.0)).collect();
         let want: Vec<f64> = size.iter().zip(&seen).map(|(&(w, h), &v)| (v.max(1.0) / (w as f64 * h as f64)).cbrt()).collect();
-        // (small ones, a figure or an object, stay sharp: they cost little and shrunk they smear)
+        // (what stays put on the screen at its own size while it shows, a HUD or a logo, keeps
+        // its own size: shrunk, its lettering turns to blocks; small ones, a figure or an
+        // object, are never less sharp than the sharpest background: shrunk, they smear)
+        let whole: Vec<bool> =
+            size.iter().enumerate().map(|(i, &(w, h))| shown[i] >= 8 && as_is[i] * 2 >= shown[i] && w * h * 4 <= self.w * self.h).collect();
         let small: Vec<bool> = size.iter().map(|&(w, h)| w * h <= SMALL_PICTURE).collect();
+        let top = (0..n).filter(|&i| !whole[i] && !small[i]).map(|i| want[i]).fold(1.0, f64::max);
+        let want: Vec<f64> = (0..n).map(|i| if whole[i] { 1e9 } else if small[i] { want[i].max(top) } else { want[i] }).collect();
         let cost = |c: f64| -> u64 {
             size.iter()
                 .enumerate()
                 .map(|(i, &(w, h))| {
-                    let k = if small[i] { most[i] } else { (c * want[i]).min(most[i]) };
+                    let k = (c * want[i]).min(most[i]);
                     let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
                     stored_w(nw) as u64 * nh as u64 + 1024 + PICTURE_OBJECT
                 })
                 .sum()
         };
         let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        while cost(hi) <= bytes && hi < 1e6 && size.iter().enumerate().any(|(i, _)| !small[i] && hi * want[i] < most[i]) {
+        while cost(hi) <= bytes && hi < 1e6 && size.iter().enumerate().any(|(i, _)| hi * want[i] < most[i]) {
             hi *= 2.0;
         }
         for _ in 0..40 {
@@ -226,7 +239,7 @@ impl Layered {
         }
         for (i, p) in self.pictures.iter_mut().enumerate() {
             let (w, h) = size[i];
-            let k = if small[i] { most[i] } else { (lo * want[i]).min(most[i]) };
+            let k = (lo * want[i]).min(most[i]);
             let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
             if (nw, nh) != (w, h) {
                 *p = image::imageops::resize(p, nw, nh, image::imageops::FilterType::Triangle);

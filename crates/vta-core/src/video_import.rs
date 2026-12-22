@@ -644,37 +644,71 @@ fn best_shift(a: &[u8], b: &[u8], r: i32) -> (i32, i32, f32) {
     // figure crossing a plain wall, can't drag the camera along with it; a tie goes to the
     // smaller shift. The difference given back is over all of it, as scene cuts are judged.)
     let (w, h) = (AW as i32, AH as i32);
-    let mut best = (0, 0, f32::MAX, 0f32);
+    let pts: Vec<(i32, i32)> = (r..h - r).step_by(2).flat_map(|y| (r..w - r).step_by(2).map(move |x| (x, y))).collect();
+    // (where there's detail: on a mostly plain picture, a page, flat areas match at any shift
+    // and outvote the few edges that show it didn't move)
+    let detail: Vec<bool> = pts.iter().map(|&(x, y)| busy(a, w, x, y, 6)).collect();
+    let use_detail = detail.iter().filter(|&&d| d).count() >= 150;
+    let trimmed = |hist: &[u32; 256], n: u32| -> f32 {
+        let (mut left, mut sum) = (n * 9 / 10, 0u64);
+        for (d, &c) in hist.iter().enumerate() {
+            let t = c.min(left);
+            sum += t as u64 * d as u64;
+            left -= t;
+            if left == 0 {
+                break;
+            }
+        }
+        sum as f32 / (n * 9 / 10).max(1) as f32
+    };
+    // (dx, dy, fit, fit on the detail, difference over all)
+    let mut best = (0, 0, f32::MAX, 0f32, 0f32);
+    let mut still = (f32::MAX, 0f32);
     for dy in -r..=r {
         for dx in -r..=r {
             let mut hist = [0u32; 256];
-            let (mut s, mut n) = (0u64, 0u32);
-            for y in (r..h - r).step_by(2) {
-                for x in (r..w - r).step_by(2) {
-                    let pa = a[(y * w + x) as usize] as i32;
-                    let pb = b[((y + dy) * w + x + dx) as usize] as i32;
-                    let d = (pa - pb).unsigned_abs();
-                    hist[d as usize] += 1;
-                    s += d as u64;
-                    n += 1;
+            let mut hd = [0u32; 256];
+            let (mut s, mut n, mut nd) = (0u64, 0u32, 0u32);
+            for (i, &(x, y)) in pts.iter().enumerate() {
+                let pa = a[(y * w + x) as usize] as i32;
+                let pb = b[((y + dy) * w + x + dx) as usize] as i32;
+                let d = (pa - pb).unsigned_abs();
+                s += d as u64;
+                hist[d as usize] += 1;
+                n += 1;
+                if detail[i] {
+                    hd[d as usize] += 1;
+                    nd += 1;
                 }
             }
-            let (mut left, mut sum) = (n * 9 / 10, 0u64);
-            for (d, &c) in hist.iter().enumerate() {
-                let t = c.min(left);
-                sum += t as u64 * d as u64;
-                left -= t;
-                if left == 0 {
-                    break;
-                }
+            let fd = trimmed(&hd, nd);
+            let all = s as f32 / n.max(1) as f32;
+            if (dx, dy) == (0, 0) {
+                still = (fd, all);
             }
-            let fit = sum as f32 / (n * 9 / 10).max(1) as f32 + 0.02 * (dx.abs() + dy.abs()) as f32;
+            let fit = trimmed(&hist, n) + 0.02 * (dx.abs() + dy.abs()) as f32;
             if fit < best.2 {
-                best = (dx, dy, fit, s as f32 / n.max(1) as f32);
+                best = (dx, dy, fit, fd, all);
             }
         }
     }
-    (best.0, best.1, best.3)
+    // (the edges fit standing still as well as the shift: it didn't move)
+    if use_detail && (best.0, best.1) != (0, 0) && still.0 <= best.3 {
+        return (0, 0, still.1);
+    }
+    (best.0, best.1, best.4)
+}
+
+/// Whether a grey picture (w wide) has detail at x, y: its neighbours differ from it by more
+/// than `t` (the edge of the picture: none).
+fn busy(g: &[u8], w: i32, x: i32, y: i32, t: i32) -> bool {
+    let h = g.len() as i32 / w;
+    if x < 1 || y < 1 || x >= w - 1 || y >= h - 1 {
+        return false;
+    }
+    let v = |x: i32, y: i32| g[(y * w + x) as usize] as i32;
+    let c = v(x, y);
+    (v(x + 1, y) - c).abs() + (v(x - 1, y) - c).abs() + (v(x, y + 1) - c).abs() + (v(x, y - 1) - c).abs() > t * 2
 }
 
 /// How differently two grey frames' brightness is spread (32 steps; 0 the same .. 2 nothing
@@ -781,31 +815,58 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let p1 = 0.35 + 0.65 * (si + 1) as f32 / n_shots as f32;
         let sub = |f: f32| p0 + (p1 - p0) * f;
         // (the parts' looks share what's left of the pictures once each scene has its background,
-        // what stays put and room for the flash patches)
-        let looks = (MAX_PICTURES - MAX_PATCHES - 2 * n_shots) / n_shots;
+        // what stays put and room for the flashes' colours)
+        let looks = (MAX_PICTURES - MAX_TINTS - 2 * n_shots) / n_shots;
         let shot = take_apart_shot(&big[a..b], &step[a..b], a as u32, looks.max(2), &mut pictures, &|f| progress(sub(f)), cancel)?;
         shots.push(shot);
     }
     let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures };
-    // 3. the steps the layers still get badly wrong (a flash, a fade, a wipe: the whole picture
-    // changes for a moment) show a small picture of the whole frame over them instead
+    // 3. a flash or a fade (the whole picture lighter, darker or another colour for a moment):
+    // the layers as they are, with a see-through colour over them matched to that step
     let v = crate::vtl::Layered::from_rebuilt(&r);
-    let mut bad: Vec<(f32, usize)> = (0..big.len())
-        .map(|k| {
-            let made = image::imageops::resize(&v.draw(k as f32), AW, AH, image::imageops::FilterType::Triangle);
-            let e = made.pixels().zip(grey[k].iter()).map(|(p, &g)| (luma(&p.0) - g as i32).unsigned_abs() as u64).sum::<u64>() as f32 / (AW * AH) as f32;
-            // (only a flash or a fade, the whole frame lighter or darker: a small blurry picture
-            // over a scene the layers only get partly wrong looks worse than the layers)
-            let shift = made.pixels().zip(grey[k].iter()).map(|(p, &g)| (luma(&p.0) - g as i32) as i64).sum::<i64>() as f32 / (AW * AH) as f32;
-            (if shift.abs() > 14.0 { e } else { 0.0 }, k)
-        })
-        .filter(|(e, _)| *e > PATCH_OVER)
-        .collect();
-    bad.sort_by(|a, b| b.0.total_cmp(&a.0));
-    bad.truncate(MAX_PATCHES);
-    for (_, k) in bad {
+    let mut tints: Vec<(f32, usize, [u8; 4])> = Vec::new();
+    for k in 0..big.len() {
+        let made = image::imageops::resize(&v.draw(k as f32), AW, AH, image::imageops::FilterType::Triangle);
+        let real = image::imageops::resize(&big[k], AW, AH, image::imageops::FilterType::Triangle);
+        let px = |img: &RgbaImage| -> Vec<[f32; 3]> { img.pixels().map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect() };
+        let (m, t) = (px(&made), px(&real));
+        let cnt = m.len() as f32;
+        let err = |a: f32, c: [f32; 3]| -> f32 {
+            m.iter().zip(&t).map(|(mp, tp)| (0..3).map(|ch| (mp[ch] * (1.0 - a) + c[ch] * a - tp[ch]).abs()).sum::<f32>()).sum::<f32>() / (cnt * 3.0)
+        };
+        let before = err(0.0, [0.0; 3]);
+        // (the real = layers + a (colour - layers): a and the colour by least squares)
+        let mean = |f: &dyn Fn(usize, usize) -> f32| -> [f32; 3] { [0, 1, 2].map(|ch| (0..m.len()).map(|i| f(i, ch)).sum::<f32>() / cnt) };
+        let mm = mean(&|i, ch| m[i][ch]);
+        let dd = mean(&|i, ch| t[i][ch] - m[i][ch]);
+        let (mut num, mut den) = (0.0f32, 0.0f32);
+        for i in 0..m.len() {
+            for ch in 0..3 {
+                let mc = m[i][ch] - mm[ch];
+                num += (t[i][ch] - m[i][ch] - dd[ch]) * mc;
+                den += mc * mc;
+            }
+        }
+        // (only when the whole frame's colour has moved: a flash or a fade, not a part the
+        // layers miss)
+        if dd.iter().map(|d| d.abs()).sum::<f32>() / 3.0 < 10.0 {
+            continue;
+        }
+        let a = (-num / den.max(1.0)).clamp(0.0, 0.95);
+        if a < 0.04 {
+            continue;
+        }
+        let c = [0, 1, 2].map(|ch| ((dd[ch] + a * mm[ch]) / a).clamp(0.0, 255.0));
+        let after = err(a, c);
+        if before - after > 2.0 && after < before * 0.7 {
+            tints.push((before - after, k, [c[0] as u8, c[1] as u8, c[2] as u8, (a * 255.0).round() as u8]));
+        }
+    }
+    tints.sort_by(|a, b| b.0.total_cmp(&a.0));
+    tints.truncate(MAX_TINTS);
+    for (_, k, rgba) in tints {
         let Some(shot) = r.shots.iter_mut().find(|s| (s.from..s.to).contains(&(k as u32))) else { continue };
-        r.pictures.push(image::imageops::resize(&big[k], PATCH_W, PATCH_H, image::imageops::FilterType::Triangle));
+        r.pictures.push(RgbaImage::from_pixel(16, 16, image::Rgba(rgba)));
         let (w, h) = (REBUILD_W as f32, REBUILD_H as f32);
         shot.parts.push(Part { keys: vec![PartKey { step: k as u32, picture: r.pictures.len() - 1, x: w * 0.5, y: h * 0.5, w, h }] });
     }
@@ -813,12 +874,8 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     Ok(r)
 }
 
-/// A step the layers get this wrong (average grey difference) gets a whole-frame picture.
-const PATCH_OVER: f32 = 24.0;
-/// The most whole-frame pictures a clip gets, and their size (small: about 9 KB each).
-const MAX_PATCHES: usize = 12;
-const PATCH_W: u32 = 120;
-const PATCH_H: u32 = 68;
+/// Steps of flashes and fades given a colour over them, at most (each a small picture).
+const MAX_TINTS: usize = 24;
 
 /// The most backgrounds a clip is given (each takes memory; more of them are each kept smaller).
 const MAX_SHOTS: usize = 16;
@@ -979,6 +1036,11 @@ fn take_apart_shot(
     if !panning {
         cam.iter_mut().for_each(|c| *c = Cam { s: 1.0, tx: 0.0, ty: 0.0 });
     }
+    // (found on small greys each step is right to about 2 px here, and those add up over a
+    // scene: each step is set again at full size against the frame before, so they don't)
+    if panning {
+        chain_cams(big, &mut cam);
+    }
     // the background: each place's middle value over the frames that show it, on a grid over
     // the whole part of the scene seen (a px of it is `ps` scene px: kept to a size that's
     // quick to make)
@@ -989,7 +1051,7 @@ fn take_apart_shot(
     let y1 = cam.iter().map(|c| c.ty + c.s * fh).fold(f32::MIN, f32::max);
     let ps = (((x1 - x0) * (y1 - y0)) / 3.0e6).sqrt().max(1.0);
     let (cw, ch) = ((((x1 - x0) / ps).ceil() as u32).max(1), (((y1 - y0) / ps).ceil() as u32).max(1));
-    let make_plate = |skip: Option<&RgbaImage>, p0: f32, p1: f32| -> Result<RgbaImage, String> {
+    let make_plate = |cam: &[Cam], skip: Option<&RgbaImage>, p0: f32, p1: f32| -> Result<RgbaImage, String> {
         let mut plate = RgbaImage::new(cw, ch);
         let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for y in 0..ch {
@@ -999,7 +1061,7 @@ fn take_apart_shot(
                 for v in &mut vals {
                     v.clear();
                 }
-                for (f, c) in big.iter().zip(&cam) {
+                for (f, c) in big.iter().zip(cam) {
                     let (fx, fy) = ((wx - c.tx) / c.s, (wy - c.ty) / c.s);
                     if fx >= 0.0 && fy >= 0.0 && fx < fw && fy < fh && !skip.is_some_and(|s| s.get_pixel(fx as u32, fy as u32)[3] > 0) {
                         let p = f.get_pixel(fx as u32, fy as u32);
@@ -1027,24 +1089,57 @@ fn take_apart_shot(
         }
         Ok(plate)
     };
-    let mut plate = make_plate(None, 0.0, 0.3)?;
+    let mut plate = make_plate(&cam, None, 0.0, 0.2)?;
+    // (the camera was found on small greys, to about 4 px here: each frame is now set against
+    // the background to the px, and the background made again from frames that line up, so
+    // what's in it is sharp instead of a faint smear of copies a few px apart)
+    if panning {
+        for _ in 0..2 {
+            refine_cams(big, &mut cam, &plate, x0, y0, ps);
+            plate = make_plate(&cam, None, 0.2, 0.3)?;
+        }
+    }
     // what stays put on the screen while the scene moves (a HUD, a logo): a picture of its own in
     // front, kept out of the background (made again without it) and the moving parts
     let fixed = if panning && n >= 4 {
-        let behind0 = |fi: usize, x: u32, y: u32| -> image::Rgba<u8> {
-            let c = cam[fi];
-            let px = ((c.s * (x as f32 + 0.5) + c.tx - x0) / ps) as i32;
-            let py = ((c.s * (y as f32 + 0.5) + c.ty - y0) / ps) as i32;
-            *plate.get_pixel(px.clamp(0, cw as i32 - 1) as u32, py.clamp(0, ch as i32 - 1) as u32)
+        // (what a frame the camera has moved well away from shows at the same place in the
+        // scene: scenery shows the same there, something fixed to the screen doesn't; the
+        // furthest of a few such frames that still shows that place)
+        // (never a flash or a fade frame: everything looks different there)
+        let bright: Vec<i32> = big.iter().map(|f| f.pixels().step_by(97).map(|p| luma(&p.0)).sum::<i32>() / (f.pixels().len() / 97).max(1) as i32).collect();
+        let usual = {
+            let mut b = bright.clone();
+            b.sort();
+            b[b.len() / 2]
         };
-        screen_fixed(big, &behind0)
+        let far: Vec<Vec<usize>> = (0..n)
+            .map(|i| {
+                let d = |j: usize| (cam[j].tx - cam[i].tx).abs() + (cam[j].ty - cam[i].ty).abs() + (cam[j].s - cam[i].s).abs() * fw;
+                let mut o: Vec<usize> = (0..n).filter(|&j| d(j) >= 8.0 && (bright[j] - usual).abs() <= 12).collect();
+                o.sort_by(|&a, &b| d(b).total_cmp(&d(a)));
+                // (spread out: the furthest, then ever nearer)
+                let step = (o.len() / 6).max(1);
+                o.into_iter().step_by(step).take(6).collect()
+            })
+            .collect();
+        let elsewhere = |fi: usize, x: u32, y: u32| -> Option<image::Rgba<u8>> {
+            let a = cam[fi];
+            let (wx, wy) = (a.s * (x as f32 + 0.5) + a.tx, a.s * (y as f32 + 0.5) + a.ty);
+            far[fi].iter().find_map(|&j| {
+                let b = cam[j];
+                let (sx, sy) = ((wx - b.tx) / b.s, (wy - b.ty) / b.s);
+                let moved = (sx - x as f32 - 0.5).abs().max((sy - y as f32 - 0.5).abs());
+                (moved >= 8.0 && sx >= 0.0 && sy >= 0.0 && sx < fw && sy < fh).then(|| *big[j].get_pixel(sx as u32, sy as u32))
+            })
+        };
+        screen_fixed(big, &elsewhere)
     } else {
         None
     };
     // (kept out with a few px around it: its soft edges and shadows would leave smears)
     let around = fixed.as_ref().map(|f| grow(f, 8));
     if let Some(f) = &around {
-        plate = make_plate(Some(f), 0.3, 0.5)?;
+        plate = make_plate(&cam, Some(f), 0.3, 0.5)?;
         // (where only the HUD was ever seen: filled in from round it, not left black)
         fill_holes(&mut plate, 24);
     }
@@ -1052,11 +1147,53 @@ fn take_apart_shot(
     // the moving parts: what differs from the background in each frame, each piece followed
     // only while it's there frame after frame (one piece to one piece: two figures walking side
     // by side can't swap or turn into one), its look cut out of that frame
-    let behind = |fi: usize, x: u32, y: u32| -> image::Rgba<u8> {
+    let behind_raw = |fi: usize, x: u32, y: u32| -> image::Rgba<u8> {
         let c = cam[fi];
         let px = ((c.s * (x as f32 + 0.5) + c.tx - x0) / ps) as i32;
         let py = ((c.s * (y as f32 + 0.5) + c.ty - y0) / ps) as i32;
         *plate.get_pixel(px.clamp(0, cw as i32 - 1) as u32, py.clamp(0, ch as i32 - 1) as u32)
+    };
+    // (each frame's light: the background as that frame has it, lighter, darker or tinted in a
+    // fade or a flash, so the whole picture changing isn't taken for things moving)
+    let lit: Vec<([f32; 3], [f32; 3])> = big
+        .iter()
+        .enumerate()
+        .map(|(fi, f)| {
+            let (mut sp, mut sq, mut spq, mut sqq, mut k) = ([0f64; 3], [0f64; 3], [0f64; 3], [0f64; 3], 0f64);
+            for y in (0..ph).step_by(6) {
+                for x in (0..pw).step_by(6) {
+                    if on_fixed(x, y) {
+                        continue;
+                    }
+                    let (p, q) = (f.get_pixel(x, y), behind_raw(fi, x, y));
+                    for c in 0..3 {
+                        let (a, b) = (p[c] as f64, q[c] as f64);
+                        sp[c] += a;
+                        sq[c] += b;
+                        spq[c] += a * b;
+                        sqq[c] += b * b;
+                    }
+                    k += 1.0;
+                }
+            }
+            let mut g = [1f32; 3];
+            let mut o = [0f32; 3];
+            for c in 0..3 {
+                let (mp, mq) = (sp[c] / k.max(1.0), sq[c] / k.max(1.0));
+                let var = sqq[c] / k.max(1.0) - mq * mq;
+                let gc = if var > 4.0 { ((spq[c] / k.max(1.0) - mp * mq) / var).clamp(0.3, 3.0) } else { 1.0 };
+                g[c] = gc as f32;
+                o[c] = (mp - gc * mq) as f32;
+            }
+            // (about the same light: left as it is)
+            let same = (0..3).all(|c| (g[c] - 1.0).abs() < 0.06 && o[c].abs() < 6.0);
+            if same { ([1.0; 3], [0.0; 3]) } else { (g, o) }
+        })
+        .collect();
+    let behind = |fi: usize, x: u32, y: u32| -> image::Rgba<u8> {
+        let q = behind_raw(fi, x, y);
+        let (g, o) = lit[fi];
+        image::Rgba([0, 1, 2].map(|c| (q[c] as f32 * g[c] + o[c]).round().clamp(0.0, 255.0) as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap())
     };
     struct Seen {
         fi: usize,
@@ -1072,24 +1209,41 @@ fn take_apart_shot(
     }
     let mut runs: Vec<Run> = Vec::new();
     let mut open: Vec<usize> = Vec::new(); // the runs seen in the last frame
+    let mut washed = vec![false; n]; // frames of a flash or a fade
+    let mut lit_used = vec![false; n]; // frames seen in their own light
     for (fi, f) in big.iter().enumerate() {
-        let mut mask = vec![false; (pw * ph) as usize];
-        let mut changed = 0u32;
-        for y in 0..ph {
-            for x in 0..pw {
-                if on_fixed(x, y) {
-                    continue;
+        let mask_with = |look: &dyn Fn(u32, u32) -> image::Rgba<u8>| -> (Vec<bool>, u32) {
+            let mut mask = vec![false; (pw * ph) as usize];
+            let mut changed = 0u32;
+            for y in 0..ph {
+                for x in 0..pw {
+                    if on_fixed(x, y) {
+                        continue;
+                    }
+                    let p = f.get_pixel(x, y);
+                    let q = look(x, y);
+                    let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
+                    mask[(y * pw + x) as usize] = d > 60;
+                    changed += (d > 60) as u32;
                 }
-                let p = f.get_pixel(x, y);
-                let q = behind(fi, x, y);
-                let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
-                mask[(y * pw + x) as usize] = d > 60;
-                changed += (d > 60) as u32;
+            }
+            (mask, changed)
+        };
+        let (mut mask, mut changed) = mask_with(&|x, y| behind_raw(fi, x, y));
+        // (much of it changed: when the frame's light explains most of that, it's a fade or a
+        // flash, and what moves is found against the background in that light)
+        let mut lit_on = false;
+        if changed > pw * ph / 10 && lit[fi] != ([1.0; 3], [0.0; 3]) {
+            let (m2, c2) = mask_with(&|x, y| behind(fi, x, y));
+            if c2 * 3 < changed {
+                (mask, changed, lit_on) = (m2, c2, true);
             }
         }
+        lit_used[fi] = lit_on;
         // (a flash or a fade changes most of the picture: it isn't something moving)
+        // (the parts go on through it: picked up again after, and shown where they were heading)
         if changed > pw * ph * 2 / 5 {
-            open.clear();
+            washed[fi] = true;
             continue;
         }
         // (thin lines aren't things: rain, sparks, a seam where the background is a px out)
@@ -1108,7 +1262,7 @@ fn take_apart_shot(
             for y in 0..h {
                 for x in 0..w {
                     let p = f.get_pixel(bx0 + x, by0 + y);
-                    let q = behind(fi, bx0 + x, by0 + y);
+                    let q = if lit_on { behind(fi, bx0 + x, by0 + y) } else { behind_raw(fi, bx0 + x, by0 + y) };
                     // (against how bright it is there: in a dark scene a figure differs by little)
                     let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
                     let light = luma(&p.0).max(luma(&q.0));
@@ -1125,14 +1279,20 @@ fn take_apart_shot(
         let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
         for (oi, &r) in open.iter().enumerate() {
             let l = runs[r].seen.last().unwrap();
+            // (frames since: more than one when a flash came between)
+            let gap = (fi - l.fi) as f32;
             let (vx, vy) = match runs[r].seen.len() {
-                n if n >= 2 => (l.cx - runs[r].seen[n - 2].cx, l.cy - runs[r].seen[n - 2].cy),
+                n if n >= 2 => {
+                    let p = &runs[r].seen[n - 2];
+                    let t = (l.fi - p.fi).max(1) as f32;
+                    ((l.cx - p.cx) / t, (l.cy - p.cy) / t)
+                }
                 _ => (0.0, 0.0),
             };
             for (hi, s) in here.iter().enumerate() {
-                let d = (s.cx - (l.cx + vx)).hypot(s.cy - (l.cy + vy));
+                let d = (s.cx - (l.cx + vx * gap)).hypot(s.cy - (l.cy + vy * gap));
                 let ratio = (s.area as f32 / l.area as f32).max(l.area as f32 / s.area as f32);
-                if d < (l.bw.max(l.bh) * 0.75).max(12.0) && ratio < 2.0 {
+                if d < (l.bw.max(l.bh) * 0.75).max(12.0) * gap.sqrt() && ratio < 2.0 {
                     pairs.push((d, oi, hi));
                 }
             }
@@ -1186,7 +1346,8 @@ fn take_apart_shot(
                 let mut d = 0u64;
                 for &(x, y) in &solid {
                     let (sx, sy) = (bx0 + x as i32 + dx, by0 + y as i32 + dy);
-                    let q = behind(s.fi, sx.clamp(0, pw as i32 - 1) as u32, sy.clamp(0, ph as i32 - 1) as u32);
+                    let (bx, by) = (sx.clamp(0, pw as i32 - 1) as u32, sy.clamp(0, ph as i32 - 1) as u32);
+                    let q = if lit_used[s.fi] { behind(s.fi, bx, by) } else { behind_raw(s.fi, bx, by) };
                     let p = s.look.get_pixel(x, y);
                     d += (0..3).map(|c| (p[c] as i32 - q[c] as i32).unsigned_abs() as u64).sum::<u64>();
                 }
@@ -1280,7 +1441,46 @@ fn take_apart_shot(
             // (shown at its own size round where the part is now: never stretched to this
             // frame's outline)
             let (lw, lh) = pictures[picture].dimensions();
+            // (through the frames of a flash between: on its way from here to there, as it was)
+            if let Some(prev) = keys.last().copied() {
+                let PartKey { step: ps0, x: px0, y: py0, .. } = prev;
+                let to = first + s.fi as u32;
+                for st in ps0 + 1..to {
+                    let f = (st - ps0) as f32 / (to - ps0) as f32;
+                    keys.push(PartKey { step: st, x: px0 + (s.cx - px0) * f, y: py0 + (s.cy - py0) * f, ..prev });
+                }
+            }
             keys.push(PartKey { step: first + s.fi as u32, picture, x: s.cx, y: s.cy, w: lw as f32, h: lh as f32 });
+        }
+        // (a flash or a fade just before it's first seen, or just after it's last seen: it's
+        // there through it too, going the way it was going)
+        if let (Some(&k0), Some(&k1)) = (keys.first(), keys.last()) {
+            let vel = |a: &PartKey, b: &PartKey| {
+                let t = (b.step as f32 - a.step as f32).max(1.0);
+                ((b.x - a.x) / t, (b.y - a.y) / t)
+            };
+            let (v0, v1) = match keys.len() {
+                l if l >= 2 => (vel(&keys[0], &keys[1.min(l - 1)]), vel(&keys[l - 2], &keys[l - 1])),
+                _ => ((0.0, 0.0), (0.0, 0.0)),
+            };
+            let mut before = Vec::new();
+            let mut st = k0.step as i64 - first as i64 - 1;
+            while st >= 0 && washed[st as usize] {
+                let d = (st + first as i64 - k0.step as i64) as f32;
+                before.push(PartKey { step: first + st as u32, x: k0.x + v0.0 * d, y: k0.y + v0.1 * d, ..k0 });
+                st -= 1;
+            }
+            before.reverse();
+            let mut st = (k1.step - first) as usize + 1;
+            while st < n && washed[st] {
+                let d = (st as u32 + first - k1.step) as f32;
+                keys.push(PartKey { step: first + st as u32, x: k1.x + v1.0 * d, y: k1.y + v1.1 * d, ..k1 });
+                st += 1;
+            }
+            if !before.is_empty() {
+                before.extend(keys);
+                keys = before;
+            }
         }
         if !keys.is_empty() {
             parts.push(Part { keys });
@@ -1320,19 +1520,30 @@ fn look_distance(a: &RgbaImage, b: &RgbaImage) -> Option<f32> {
 
 /// What stays the same on the screen while the scene behind moves (`None`: too little of it):
 /// kept where at least four in five frames show (nearly) the same colour as their middle value
-/// and most of them differ from the background they'd show there (so a flat colour the camera
-/// passes over isn't taken), in pieces big enough to be something.
-fn screen_fixed(frames: &[RgbaImage], behind: &dyn Fn(usize, u32, u32) -> image::Rgba<u8>) -> Option<RgbaImage> {
+/// and the same place in the scene looks different where the camera has moved well away from it
+/// (`elsewhere`: so a flat colour the camera passes over isn't taken), in pieces big enough to be
+/// something.
+fn screen_fixed(frames: &[RgbaImage], elsewhere: &dyn Fn(usize, u32, u32) -> Option<image::Rgba<u8>>) -> Option<RgbaImage> {
     let (w, h) = frames[0].dimensions();
     let mut out = RgbaImage::new(w, h);
     let mut mask = vec![false; (w * h) as usize];
     let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    // (frames much lighter or darker than most, a flash or a fade, don't count: the HUD looks
+    // different in them too)
+    let bright: Vec<i32> = frames.iter().map(|f| f.pixels().step_by(97).map(|p| luma(&p.0)).sum::<i32>() / (f.pixels().len() / 97).max(1) as i32).collect();
+    let mut sorted = bright.clone();
+    sorted.sort();
+    let usual = sorted[sorted.len() / 2];
+    let steady: Vec<usize> = (0..frames.len()).filter(|&i| (bright[i] - usual).abs() <= 12).collect();
+    if steady.len() < 4 {
+        return None;
+    }
     for y in 0..h {
         for x in 0..w {
             for v in &mut vals {
                 v.clear();
             }
-            for f in frames {
+            for f in steady.iter().map(|&i| &frames[i]) {
                 let p = f.get_pixel(x, y);
                 for c in 0..3 {
                     vals[c].push(p[c]);
@@ -1343,15 +1554,19 @@ fn screen_fixed(frames: &[RgbaImage], behind: &dyn Fn(usize, u32, u32) -> image:
                 let k = vals[c].len() / 2;
                 m[c] = *vals[c].select_nth_unstable(k).1;
             }
-            let same = frames.iter().filter(|f| {
+            let same = steady.iter().map(|&i| &frames[i]).filter(|f| {
                 let p = f.get_pixel(x, y);
                 (0..3).map(|c| (p[c] as i32 - m[c] as i32).abs()).sum::<i32>() <= 24
             });
-            let unlike = (0..frames.len()).filter(|&fi| {
-                let q = behind(fi, x, y);
-                (0..3).map(|c| (q[c] as i32 - m[c] as i32).abs()).sum::<i32>() > 60
-            });
-            if same.count() * 5 >= frames.len() * 4 && unlike.count() * 2 >= frames.len() {
+            let (mut asked, mut unlike) = (0usize, 0usize);
+            for &fi in &steady {
+                if let Some(q) = elsewhere(fi, x, y) {
+                    asked += 1;
+                    unlike += ((0..3).map(|c| (q[c] as i32 - m[c] as i32).abs()).sum::<i32>() > 60) as usize;
+                }
+            }
+            let same = same.count();
+            if same * 5 >= steady.len() * 4 && asked >= 3 && unlike * 2 >= asked {
                 mask[(y * w + x) as usize] = true;
                 out.put_pixel(x, y, image::Rgba([m[0], m[1], m[2], 255]));
             }
@@ -1378,7 +1593,121 @@ fn screen_fixed(frames: &[RgbaImage], behind: &dyn Fn(usize, u32, u32) -> image:
     (any >= 320 && any < w * h / 3).then_some(out)
 }
 
-/// `img`'s shown pixels and everything within `r` px of them (as a mask: alpha 255).
+/// Each frame's place in the scene moved by up to 8 px (scene px) to where it best matches the
+/// frame before (already set), judged on the nine tenths that match best.
+fn chain_cams(big: &[RgbaImage], cam: &mut [Cam]) {
+    let grey = |f: &RgbaImage| -> Vec<u8> { f.pixels().map(|p| luma(&p.0) as u8).collect() };
+    let mut prev = grey(&big[0]);
+    for i in 1..big.len() {
+        let cur = grey(&big[i]);
+        let (fw, fh) = big[i].dimensions();
+        let (a, b) = (cam[i - 1], cam[i]);
+        let mut best = (0.0f32, 0.0f32, f32::MAX);
+        // (where this frame has detail: see best_shift)
+        let pts: Vec<(u32, u32)> = (8..fh - 8).step_by(4).flat_map(|y| (8..fw - 8).step_by(4).map(move |x| (x, y))).collect();
+        let det: Vec<(u32, u32)> = pts.iter().copied().filter(|&(x, y)| busy(&cur, fw as i32, x as i32, y as i32, 8)).collect();
+        let pts = if det.len() >= usize::MAX { det } else { pts };
+        for dy in -8..=8i32 {
+            for dx in -8..=8i32 {
+                let mut hist = [0u32; 256];
+                let mut n = 0u32;
+                for &(x, y) in &pts {
+                    {
+                        let wx = b.s * (x as f32 + 0.5) + b.tx + dx as f32;
+                        let wy = b.s * (y as f32 + 0.5) + b.ty + dy as f32;
+                        let (px, py) = ((wx - a.tx) / a.s, (wy - a.ty) / a.s);
+                        if px < 0.0 || py < 0.0 || px >= fw as f32 || py >= fh as f32 {
+                            continue;
+                        }
+                        let q = prev[(py as u32 * fw + px as u32) as usize];
+                        let g = cur[(y * fw + x) as usize];
+                        hist[(g as i32 - q as i32).unsigned_abs() as usize] += 1;
+                        n += 1;
+                    }
+                }
+                if n < 200 {
+                    continue;
+                }
+                let (mut left, mut sum) = (n * 9 / 10, 0u64);
+                for (d, &k) in hist.iter().enumerate() {
+                    let t = k.min(left);
+                    sum += t as u64 * d as u64;
+                    left -= t;
+                    if left == 0 {
+                        break;
+                    }
+                }
+                let fit = sum as f32 / (n * 9 / 10).max(1) as f32 + 0.01 * (dx.abs() + dy.abs()) as f32;
+                if fit < best.2 {
+                    best = (dx as f32, dy as f32, fit);
+                }
+            }
+        }
+        // (the rest of the frames move with it: what was found between them stays)
+        for c in cam[i..].iter_mut() {
+            c.tx += best.0;
+            c.ty += best.1;
+        }
+        prev = cur;
+    }
+}
+
+/// Each frame's place in the scene moved by up to 4 px (scene px) to where it best matches the
+/// background `plate` (made from `cam`; a px of it is `ps` scene px, its corner at x0, y0),
+/// judged on the nine tenths that match best (what moves isn't in the background).
+fn refine_cams(big: &[RgbaImage], cam: &mut [Cam], plate: &RgbaImage, x0: f32, y0: f32, ps: f32) {
+    let (pw, ph) = (plate.width() as i32, plate.height() as i32);
+    let pg: Vec<u8> = plate.pixels().map(|p| luma(&p.0) as u8).collect();
+    for (f, c) in big.iter().zip(cam.iter_mut()) {
+        let (fw, fh) = f.dimensions();
+        // (every 4th px of the frame, its grey)
+        let g: Vec<u8> = f.pixels().map(|p| luma(&p.0) as u8).collect();
+        let all: Vec<(u32, u32)> = (8..fh - 8).step_by(4).flat_map(|y| (8..fw - 8).step_by(4).map(move |x| (x, y))).collect();
+        // (where it has detail: see best_shift)
+        let det: Vec<(u32, u32)> = all.iter().copied().filter(|&(x, y)| busy(&g, fw as i32, x as i32, y as i32, 8)).collect();
+        let pts: Vec<(f32, f32, u8)> =
+            if det.len() >= usize::MAX { det } else { all }.into_iter().map(|(x, y)| (x as f32 + 0.5, y as f32 + 0.5, g[(y * fw + x) as usize])).collect();
+        let mut best = (0.0f32, 0.0f32, f32::MAX);
+        for dy in -4..=4i32 {
+            for dx in -4..=4i32 {
+                let mut hist = [0u32; 256];
+                let mut n = 0u32;
+                for &(x, y, g) in &pts {
+                    let px = ((c.s * x + c.tx + dx as f32 - x0) / ps) as i32;
+                    let py = ((c.s * y + c.ty + dy as f32 - y0) / ps) as i32;
+                    if px < 0 || py < 0 || px >= pw || py >= ph {
+                        continue;
+                    }
+                    let q = pg[(py * pw + px) as usize];
+                    if plate.get_pixel(px as u32, py as u32)[3] == 0 {
+                        continue;
+                    }
+                    hist[(g as i32 - q as i32).unsigned_abs() as usize] += 1;
+                    n += 1;
+                }
+                if n < 200 {
+                    continue;
+                }
+                let (mut left, mut sum) = (n * 9 / 10, 0u64);
+                for (d, &k) in hist.iter().enumerate() {
+                    let t = k.min(left);
+                    sum += t as u64 * d as u64;
+                    left -= t;
+                    if left == 0 {
+                        break;
+                    }
+                }
+                let fit = sum as f32 / (n * 9 / 10).max(1) as f32 + 0.01 * (dx.abs() + dy.abs()) as f32;
+                if fit < best.2 {
+                    best = (dx as f32, dy as f32, fit);
+                }
+            }
+        }
+        c.tx += best.0;
+        c.ty += best.1;
+    }
+}
+
 /// Clear px next to solid ones take the average of those, `passes` times over (a hole that
 /// wide fills in).
 fn fill_holes(img: &mut RgbaImage, passes: u32) {
@@ -1439,6 +1768,7 @@ fn open_mask(m: &[bool], w: u32, h: u32, r: u32) -> Vec<bool> {
     pass(&pass(m, true), false)
 }
 
+/// `img`'s shown pixels and everything within `r` px of them (as a mask: alpha 255).
 fn grow(img: &RgbaImage, r: i32) -> RgbaImage {
     let (w, h) = img.dimensions();
     let mut out = RgbaImage::new(w, h);
