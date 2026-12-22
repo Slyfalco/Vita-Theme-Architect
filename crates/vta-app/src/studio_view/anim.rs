@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use vta_core::anim::{self, Anim, Bars, Ease, Key, Loop};
+use vta_core::motions;
 
 thread_local! {
     /// The point being changed: (effect id, path, point).
@@ -49,6 +50,7 @@ const POINT_DEFS: &[Def] = &[
 ];
 
 const PATH_DEFS: &[Def] = &[
+    button("an.motion", "Give it a ready-made motion", PATH_G).tip("Rising, passing by, floating, falling, spinning... in place of its paths."),
     choice("an.track", "Path", PATH_G, &[]),
     choice("an.loop", "At the end", PATH_G, &["Starts again", "Goes back", "Stays there"]),
     num("an.copies", "Copies", PATH_G, 1.0, 8.0, 1.0, "").tip("The same path more than once, each copy a little later."),
@@ -256,6 +258,7 @@ fn anim_rows(a: &Anim) -> Vec<StudioField> {
                 "an.track" => a.tracks.len() > 1,
                 "an.offset" => tr.copies > 1,
                 "an.addtrack" => a.tracks.len() < anim::TRACKS && a.sprites() < anim::SPRITES,
+                "an.motion" => !a.is_video() && !a.stream,
                 "an.deltrack" => a.tracks.len() > 1,
                 _ => true,
             };
@@ -443,6 +446,12 @@ pub(super) fn set_field(app: &AppWindow, key: &str, v: f32) -> bool {
         if let Some(a) = selected_anim(app) {
             super::video::retime(app, a.id);
         }
+        return true;
+    }
+    if key == "an.motion" {
+        set_motion_of(app);
+        open_add(app);
+        pick_kind(app, "anim-motion");
         return true;
     }
     if key.starts_with("t.") {
@@ -910,14 +919,28 @@ pub(super) fn change_picture(app: &AppWindow) -> bool {
 pub(super) fn add_options(kind: &str) -> Vec<StudioExample> {
     let o = |key: &str, name: &str, about: &str, look: Look| option(key.into(), name.into(), about.into(), thumb(look));
     match kind {
-        "anim" => vec![
-            o("move", "A moving picture", "A picture of yours that moves along a path: across, up and down, turning, fading.", Look::Move),
+        "anim" => {
+            let mut out = super::my_options("anim");
+            out.extend(motion_options());
+            out.extend([
+            o("move", "Your own path", "A picture that moves along a path you set point by point: across, up and down, turning, fading.", Look::Move),
             o("tiles", "Scrolling tiles", "A picture repeated over the whole screen, drifting along.", Look::Tiles),
             o("frames", "Frame animation", "Pictures shown one after another, like a flip book (up to 24).", Look::Frames),
             o("backdrop", "Full-screen picture", "A picture behind the page picture, in the wave's place.", Look::Backdrop),
             o("video", "Video", "A video clip, turned into one the Vita can play behind the page.", Look::Video),
             o("rebuild", "Rebuild a video from layers", "Pulls a still background, moving parts and their paths out of a video, so it plays sharp and light.", Look::Layers),
-        ],
+            ]);
+            out
+        }
+        "anim-pic" => {
+            let mut out = vec![o("file", "Your own picture", "A picture from your computer (PNG with see-through parts works best).", Look::Move)];
+            out.extend(motions::SAMPLES.iter().filter_map(|s| {
+                let img = motions::sample_picture(s.key)?;
+                Some(option(format!("sample:{}", s.key), s.name.into(), "A sample picture".into(), on_card(&img)))
+            }));
+            out
+        }
+        "anim-motion" => motion_options(),
         "bars" => vec![
             o("bars", "Standing bars", "Bars along the bottom, rising with the music.", Look::Bars(false)),
             o("mirror", "Mirrored bars", "Bars growing up and down from a line across the middle.", Look::Bars(true)),
@@ -929,8 +952,31 @@ pub(super) fn add_options(kind: &str) -> Vec<StudioExample> {
 
 /// The music-bar option `key` as it would be added (its picture beside it).
 pub(super) fn option_effect(kind: &str, key: &str) -> Option<(XmlNode, Option<PathBuf>)> {
-    if kind != "bars" {
-        return None;
+    match kind {
+        // a motion, shown with its sample picture
+        "anim" => {
+            let m = key.strip_prefix("motion:").and_then(motions::motion)?;
+            let (file, w, h) = sample_file(m.sample)?;
+            let (w, h) = motions::fit(m, w as f32, h as f32);
+            return Some((anim::anim_node(&(m.build)(&format!("an_{}.png", m.sample), w, h)), Some(file)));
+        }
+        // the motion picked, with this sample picture
+        "anim-pic" => {
+            let m = MOTION.with(|c| c.get()).and_then(motions::motion)?;
+            let s = key.strip_prefix("sample:")?;
+            let (file, w, h) = sample_file(s)?;
+            let (w, h) = motions::fit(m, w as f32, h as f32);
+            return Some((anim::anim_node(&(m.build)(&format!("an_{s}.png"), w, h)), Some(file)));
+        }
+        // the picked animation with this motion
+        "anim-motion" => {
+            let m = key.strip_prefix("motion:").and_then(motions::motion)?;
+            let a = MOTION_OF.with(|c| c.get()).and_then(|id| creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)))?;
+            let file = creator::plugin_file(&a.image)?;
+            return Some((anim::anim_node(&motions::apply(m, &a)), Some(file)));
+        }
+        "bars" => {}
+        _ => return None,
     }
     let pic = bar_picture().ok()?;
     let mut b = Bars { image: "vz_bar.png".into(), count: 24, area: [100.0, 330.0, 760.0, 190.0], gap: 0.3, alpha: 0.85, ..Bars::default() };
@@ -968,6 +1014,37 @@ fn bar_picture() -> Result<PathBuf, String> {
 /// Adds the option picked in the Add picker (animations ask for their pictures first).
 pub(super) fn add_option(app: &AppWindow, kind: &str, key: &str) {
     let page = page_no(ST.with(|s| s.borrow().page));
+    if kind == "anim" {
+        if let Some(m) = key.strip_prefix("motion:").and_then(motions::motion) {
+            // then its picture
+            MOTION.with(|c| c.set(Some(m.key)));
+            app.global::<Studio>().set_adding(true);
+            return pick_kind(app, "anim-pic");
+        }
+    }
+    if kind == "anim-motion" {
+        let (Some(m), Some(a)) = (key.strip_prefix("motion:").and_then(motions::motion), selected_anim(app)) else { return };
+        return edit_anim(app, &motions::apply(m, &a));
+    }
+    if kind == "anim-pic" {
+        let Some(m) = MOTION.with(|c| c.get()).and_then(motions::motion) else { return };
+        let made = if let Some(s) = key.strip_prefix("sample:") {
+            sample_file(s).map(|(f, w, h)| (f, format!("an_{s}.png"), w, h)).ok_or_else(|| "Couldn't make the sample picture.".to_string())
+        } else {
+            let Some(src) = pick_one("Choose the picture") else { return };
+            let want = format!("an_{}.png", stem_of(Path::new(&src), "picture"));
+            image::open(&src).map_err(|e| e.to_string()).and_then(|img| plugin_picture(img, 256, 256, &want)).map(|(f, w, h)| (f, want, w, h))
+        };
+        let (file, want, w, h) = match made {
+            Ok(m) => m,
+            Err(e) => return crate::show_toast(app, &format!("Couldn't use that picture: {e}"), true),
+        };
+        let name = add_file(app, &want, &file);
+        let (w, h) = motions::fit(m, w as f32, h as f32);
+        let a = (m.build)(&name, w, h);
+        let added = creator::edit_plugin(app, |p, _| effects::add_effect(p, page, anim::anim_node(&a)));
+        return after_add(app, added);
+    }
     if kind == "bars" {
         let Some((node, Some(pic))) = option_effect("bars", key) else { return };
         let mut b = Bars::read(&node).unwrap_or_default();
@@ -1038,6 +1115,83 @@ pub(super) fn add_option(app: &AppWindow, kind: &str, key: &str) {
     };
     let added = creator::edit_plugin(app, |p, _| effects::add_effect(p, page, anim::anim_node(&a)));
     after_add(app, added);
+}
+
+// ------------------------------------------------------------------ ready-made motions
+
+thread_local! {
+    /// The motion picked in Add, waiting for its picture.
+    static MOTION: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// The animation "Give it a ready-made motion" is for.
+    static MOTION_OF: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+/// The animation a ready-made motion is picked for (the one picked now).
+pub(super) fn set_motion_of(app: &AppWindow) {
+    MOTION_OF.with(|c| c.set(selected_anim(app).map(|a| a.id)));
+}
+
+/// The ready-made motions as Add options ("motion:<key>"), each drawn with its sample picture
+/// along its path.
+fn motion_options() -> Vec<StudioExample> {
+    motions::MOTIONS
+        .iter()
+        .map(|m| option(format!("motion:{}", m.key), m.name.into(), m.about.into(), motion_thumb(m)))
+        .collect()
+}
+
+/// Sample picture `key` made for the plugin (in the Studio's folder, made once): the file and its size.
+fn sample_file(key: &str) -> Option<(PathBuf, u32, u32)> {
+    let out = std::env::temp_dir().join("vta_studio").join(format!("an_{key}.png"));
+    if let Ok((w, h)) = image::image_dimensions(&out) {
+        return Some((out, w, h));
+    }
+    let img = motions::sample_picture(key)?;
+    plugin_picture(image::DynamicImage::ImageRgba8(img), 256, 256, &format!("an_{key}.png")).ok()
+}
+
+/// A picture on a card: on the dark night blue, in the middle.
+fn on_card(img: &image::RgbaImage) -> Image {
+    let (w, h) = (192u32, 108u32);
+    let mut card = card_back(w, h);
+    let k = (92.0 / img.width().max(img.height()) as f32).min(1.0);
+    let small = image::imageops::resize(img, (img.width() as f32 * k) as u32, (img.height() as f32 * k) as u32, image::imageops::FilterType::Triangle);
+    image::imageops::overlay(&mut card, &small, ((w - small.width()) / 2) as i64, ((h - small.height()) / 2) as i64);
+    super::rgba_image(&card)
+}
+
+fn card_back(w: u32, h: u32) -> image::RgbaImage {
+    image::RgbaImage::from_fn(w, h, |_, y| {
+        let f = y as f32 / h as f32;
+        image::Rgba([(14.0 + 20.0 * f) as u8, (18.0 + 14.0 * f) as u8, (40.0 + 30.0 * f) as u8, 255])
+    })
+}
+
+/// Motion `m`'s card: its sample picture at a few moments along its path, the latest brightest.
+fn motion_thumb(m: &motions::Motion) -> Image {
+    let (cw, ch) = (192u32, 108u32);
+    let mut card = card_back(cw, ch);
+    let Some(pic) = motions::sample_picture(m.sample) else { return super::rgba_image(&card) };
+    let (pw, ph) = motions::fit(m, pic.width() as f32, pic.height() as f32);
+    let a = (m.build)("x.png", pw, ph);
+    let scale = cw as f32 / 960.0;
+    let span = a.tracks.iter().flat_map(|t| t.keys.last()).map(|k| k.t).fold(0.0f32, f32::max).max(0.01);
+    let n = if span > 0.05 && a.tracks.iter().any(|t| t.keys.iter().any(|k| (k.x, k.y) != (t.keys[0].x, t.keys[0].y))) { 5 } else { 1 };
+    for tr in a.tracks.iter().take(1) {
+        for i in 0..n {
+            let t = if n == 1 { 0.0 } else { span * (0.1 + 0.8 * i as f32 / (n - 1) as f32) };
+            let Some(k) = anim::track_at(tr, t, false) else { continue };
+            let (w, h) = ((k.w * scale * 1.6).max(6.0) as u32, (k.h * scale * 1.6).max(6.0) as u32);
+            let mut small = image::imageops::resize(&pic, w, h, image::imageops::FilterType::Triangle);
+            let fade = if n == 1 { 1.0 } else { 0.25 + 0.75 * i as f32 / (n - 1) as f32 } * k.alpha.max(0.3);
+            for p in small.pixels_mut() {
+                p.0[3] = (p.0[3] as f32 * fade) as u8;
+            }
+            let (x, y) = (k.x * scale - w as f32 / 2.0, k.y * scale * 1.0 - h as f32 / 2.0);
+            image::imageops::overlay(&mut card, &small, x as i64, y as i64);
+        }
+    }
+    super::rgba_image(&card)
 }
 
 /// A new animation made elsewhere (a video, a rebuilt video's layers) put on the page.

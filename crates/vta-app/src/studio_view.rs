@@ -1290,7 +1290,11 @@ fn refresh_inspector(app: &AppWindow) {
     }
     s.set_fields(ModelRc::from(ST.with(|st| st.borrow().fields.clone())));
     s.set_show_area(false);
-    s.set_effect_tools(selected_emitter(app).is_some() || (selected_wave(app).is_some() && selected_sub(app).is_none() && !sky_selected(app)));
+    let vary = selected_emitter(app).is_some() || (selected_wave(app).is_some() && selected_sub(app).is_none() && !sky_selected(app));
+    // (a moving picture can be saved as a preset too, its picture with it)
+    let moving = anim::selected_anim(app).is_some_and(|a| !a.is_video() && !a.stream && a.frames <= 1);
+    s.set_effect_tools(vary || moving);
+    s.set_effect_vary(vary);
     if let Some(e) = selected_emitter(app) {
         let was = baseline(e.id).as_ref().and_then(Emitter::read);
         let mut rows = was.as_ref().map(|b| emitter_quick(&e, b)).unwrap_or_default();
@@ -1762,11 +1766,20 @@ fn add_my_preset(app: &AppWindow, kind: &str, key: &str) {
     if kind == "render" {
         return add_wave_render(app, node);
     }
-    let (Some(mut e), Some(pic)) = (Emitter::read(&node), pic) else { return };
-    let want = e.image.rsplit_once('_').filter(|(t, _)| t.chars().all(|c| c.is_ascii_digit())).map_or(e.image.clone(), |(_, n)| n.to_string());
-    let name = theme_picture_name(&want, &pic);
-    e.image = name.clone();
-    e.write(&mut node);
+    let Some(pic) = pic else { return };
+    let unstamp = |image: &str| image.split_once('_').filter(|(t, _)| t.chars().all(|c| c.is_ascii_digit())).map_or(image.to_string(), |(_, n)| n.to_string());
+    let name;
+    if let Some(mut e) = Emitter::read(&node) {
+        name = theme_picture_name(&unstamp(&e.image), &pic);
+        e.image = name.clone();
+        e.write(&mut node);
+    } else if let Some(mut a) = vta_core::anim::Anim::read(&node) {
+        name = theme_picture_name(&unstamp(&a.image), &pic);
+        a.image = name.clone();
+        a.write(&mut node);
+    } else {
+        return;
+    }
     let page = page_no(ST.with(|s| s.borrow().page));
     let known = creator::plugin_file(&name).is_some();
     let added = creator::edit_plugin(app, |p, files| {
@@ -1883,7 +1896,7 @@ fn option(key: String, name: String, about: String, thumb: Image) -> StudioExamp
 /// The starting points for `kind`: Blank first, then the examples.
 fn add_options(page: usize, kind: &str) -> Vec<StudioExample> {
     match kind {
-        "anim" | "bars" => anim::add_options(kind),
+        "anim" | "bars" | "anim-pic" | "anim-motion" => anim::add_options(kind),
         "particles" => {
             let mut out = my_options("particles");
             let tint = |ex: &Example| {
@@ -2088,7 +2101,7 @@ fn option_effect(kind: &str, key: &str) -> Option<(XmlNode, Option<std::path::Pa
             let pic = std::env::temp_dir().join("vta_studio").join(format!("{}.png", ex.key));
             (ex.node(&name), Some(pic))
         }
-        "anim" | "bars" => return anim::option_effect(kind, key),
+        "anim" | "bars" | "anim-pic" | "anim-motion" => return anim::option_effect(kind, key),
         "render" if key == "blank" => (effects::blank_wave_render(), None),
         "render" => (PRESETS.iter().find(|p| p.key == key)?.effect(), None),
         _ => return None,
@@ -2109,6 +2122,10 @@ fn trial_fx(node: &XmlNode, pic: Option<&std::path::PathBuf>) -> Option<crate::f
     if let Some(mut b) = vta_core::anim::Bars::read(node) {
         b.id = TRIAL_ID;
         return pic.map(|f| StageFx::Bars(b, f.clone()));
+    }
+    if let Some(mut a) = vta_core::anim::Anim::read(node) {
+        a.id = TRIAL_ID;
+        return pic.map(|f| StageFx::Anim(a, f.clone()));
     }
     let wr = effects::child_element(node, "WaveRender")?;
     Some(StageFx::Wave { id: TRIAL_ID, fx: waverender::read(wr)?, sky: waverender::read_sky(wr) })
@@ -2149,18 +2166,20 @@ fn save_my_presets(list: &[MyPreset]) -> Result<(), String> {
 fn save_preset(app: &AppWindow, name: &str) {
     let Some(id) = selected_effect_id(app) else { return };
     let Some(node) = creator::plugin(|p| effects::effect(p, id).cloned()) else { return };
-    let (kind, picture) = match Emitter::read(&node) {
-        Some(e) => {
-            let Some(src) = creator::plugin_file(&e.image) else {
-                return crate::show_toast(app, "Couldn't find the particles' picture to save with it.", true);
+    let anim = vta_core::anim::Anim::read(&node).filter(|a| !a.is_video() && !a.stream && a.frames <= 1);
+    let image = Emitter::read(&node).map(|e| e.image).or_else(|| anim.as_ref().map(|a| a.image.clone()));
+    let (kind, picture) = match image {
+        Some(image) => {
+            let Some(src) = creator::plugin_file(&image) else {
+                return crate::show_toast(app, "Couldn't find its picture to save with it.", true);
             };
             let Some(dir) = presets_dir() else { return };
             let _ = std::fs::create_dir_all(&dir);
-            let file = format!("{}_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()), e.image);
+            let file = format!("{}_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()), image);
             if let Err(err) = std::fs::copy(&src, dir.join(&file)) {
                 return crate::show_toast(app, &format!("Couldn't save the picture: {err}"), true);
             }
-            ("particles", Some(file))
+            (if anim.is_some() { "anim" } else { "particles" }, Some(file))
         }
         None => ("render", None),
     };
@@ -2755,7 +2774,7 @@ fn add_option(app: &AppWindow, key: &str) {
                 add_wave_render(app, node);
             }
         }
-        "anim" | "bars" => anim::add_option(app, &kind, key),
+        "anim" | "bars" | "anim-pic" | "anim-motion" => anim::add_option(app, &kind, key),
         "custom" => {
             if let Some(n) = key.strip_prefix("stock:").and_then(|n| n.parse().ok()) {
                 add_custom_wave(app, Some(n), None);

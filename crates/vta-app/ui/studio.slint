@@ -183,6 +183,7 @@ export global Studio {
     in property <bool> any-changed;
     // an effect itself is picked: it can be varied or saved as the user's own preset
     in property <bool> effect-tools;
+    in property <bool> effect-vary: true;
     callback vary();
     callback save-preset();
     // a preset of the user's deleted (by its picker key)
@@ -1310,7 +1311,7 @@ component AddWindow inherits Rectangle {
                         background: Palette.primary.transparentize(70%);
                         Icon {
                             source: Studio.add-kind == "particles" ? Icons.auto-awesome : Studio.add-kind == "render" ? Icons.wave-render
-                                : Studio.add-kind == "custom" ? Icons.waves : Studio.add-kind == "anim" ? Icons.image
+                                : Studio.add-kind == "custom" ? Icons.waves : (Studio.add-kind == "anim" || Studio.add-kind == "anim-pic" || Studio.add-kind == "anim-motion") ? Icons.image
                                 : Studio.add-kind == "bars" ? Icons.music-note : Icons.add;
                             size: 22px;
                             tint: Palette.accent;
@@ -1325,6 +1326,7 @@ component AddWindow inherits Rectangle {
                                 : Studio.add-kind == "particles" ? "Particles: start from"
                                 : Studio.add-kind == "render" ? "Wave render: start from"
                                 : Studio.add-kind == "anim" ? "Animation: what kind" : Studio.add-kind == "bars" ? "Music bars: start from"
+                                : Studio.add-kind == "anim-pic" ? "Animation: its picture" : Studio.add-kind == "anim-motion" ? "A ready-made motion"
                                 : "Custom wave: start from";
                             color: Palette.text-hi;
                             font-size: Type.headline-md;
@@ -1333,7 +1335,9 @@ component AddWindow inherits Rectangle {
                         }
                         Text {
                             text: Studio.add-kind == "" ? "Pick what to put on the page."
-                                : Studio.add-kind == "anim" ? "Click one: you then pick the pictures or the video it uses."
+                                : Studio.add-kind == "anim" ? "Point at a motion to see it on the page; click one, then pick its picture: a sample or your own."
+                                : Studio.add-kind == "anim-pic" ? "Point at one to see it moving on the page beside; click to add it."
+                                : Studio.add-kind == "anim-motion" ? "Point at one to see the picked picture move that way; click to use it (its paths are replaced)."
                                 : "Point at one to see it on the page beside; click to add it.";
                             color: Palette.text-mid;
                             font-size: Type.body-sm;
@@ -3037,7 +3041,7 @@ export component StudioPage inherits Rectangle {
                     if Studio.effect-tools: HorizontalLayout {
                         alignment: start;
                         spacing: 6px;
-                        Btn {
+                        if Studio.effect-vary: Btn {
                             text: "Variation";
                             icon: Icons.sync;
                             has-icon: true;
