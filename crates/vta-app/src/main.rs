@@ -425,6 +425,15 @@ fn dev_preselect(app: &App) {
         };
         app.window.global::<Shell>().invoke_navigate(page);
     }
+    // (VTA_DEV_CSELECT=<index>: that community theme selected once the list has loaded, 6 s in)
+    if let Some(i) = std::env::var("VTA_DEV_CSELECT").ok().and_then(|v| v.parse::<i32>().ok()) {
+        let w = app.window.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_secs(6), move || {
+            if let Some(app) = w.upgrade() {
+                app.global::<Community>().invoke_select(i);
+            }
+        });
+    }
     // (VTA_DEV_CLOSE=<seconds>: the title bar's close button is pressed then, the same call)
     if let Some(secs) = std::env::var("VTA_DEV_CLOSE").ok().and_then(|v| v.parse::<u64>().ok()) {
         let w = app.window.as_weak();

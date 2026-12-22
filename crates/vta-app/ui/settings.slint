@@ -126,6 +126,9 @@ component Card inherits Panel {
     in property <image> icon;
     in property <bool> has-icon: true;
     VerticalLayout {
+        // (top-aligned: beside a taller card the extra height stays empty at the bottom
+        // instead of being spread between the rows)
+        alignment: start;
         padding: Density.compact ? 20px : 28px;
         spacing: 18px;
         if root.title != "": CardHead {
@@ -181,17 +184,39 @@ component PathRow inherits HorizontalLayout {
 
 component GeneralTab inherits VerticalLayout {
     spacing: 18px;
-    Card {
-        title: "You";
-        subtitle: "Put into every new theme you make.";
-        icon: Icons.person;
-        FormRow {
-            label: "Default Author Name";
-            Field {
-                text <=> SettingsState.default-author;
-                placeholder: "Your name (pre-filled as the author of new themes)";
-                icon: Icons.person;
-                has-icon: true;
+    // (side by side: two cards that each need little width)
+    HorizontalLayout {
+        spacing: 18px;
+        Card {
+            horizontal-stretch: 1;
+            title: "You";
+            subtitle: "Put into every new theme you make.";
+            icon: Icons.person;
+            FormRow {
+                label: "Default Author Name";
+                Field {
+                    text <=> SettingsState.default-author;
+                    placeholder: "Your name (pre-filled as the author of new themes)";
+                    icon: Icons.person;
+                    has-icon: true;
+                }
+            }
+        }
+        Card {
+            horizontal-stretch: 1;
+            title: "Appearance";
+            subtitle: "The look of this app, not of your Vita theme.";
+            icon: Icons.palette;
+            FormRow {
+                label: "App Theme";
+                HorizontalLayout {
+                    Dropdown {
+                        options: SettingsState.app-themes;
+                        current-index <=> SettingsState.app-theme-index;
+                        selected(i) => { SettingsState.app-theme-changed(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
             }
         }
     }
@@ -222,62 +247,52 @@ component GeneralTab inherits VerticalLayout {
             }
         }
     }
-    Card {
-        title: "Simulator";
-        subtitle: "How the creator's Vita preview sounds.";
-        icon: Icons.music-note;
-        FormRow {
-            label: "Simulator Music";
-            note: "For themes without BGM";
-            PathRow {
-                text <=> SettingsState.sim-music-path;
-                icon: Icons.music-note;
-                browse => { SettingsState.browse-sim-music(); }
+    // (side by side: two cards that each need little width)
+    HorizontalLayout {
+        spacing: 18px;
+        Card {
+            horizontal-stretch: 1;
+            title: "Simulator";
+            subtitle: "How the creator's Vita preview sounds.";
+            icon: Icons.music-note;
+            FormRow {
+                label: "Simulator Music";
+                note: "For themes without BGM";
+                PathRow {
+                    text <=> SettingsState.sim-music-path;
+                    icon: Icons.music-note;
+                    browse => { SettingsState.browse-sim-music(); }
+                }
+            }
+            Text {
+                text: "Optional: pick an audio file of your own (for example the console's home-screen music) for the simulator to play when a theme has no BGM. It stays on this PC and is never put into a theme. Leave empty for the built-in music.";
+                color: Palette.text-mid;
+                font-size: Type.body-sm;
+                wrap: word-wrap;
             }
         }
-        Text {
-            text: "Optional: pick an audio file of your own (for example the console's home-screen music) for the simulator to play when a theme has no BGM. It stays on this PC and is never put into a theme. Leave empty for the built-in music.";
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-            wrap: word-wrap;
-        }
-    }
-    Card {
-        title: "Drawing Icons";
-        subtitle: "Help for drawing your own system icons.";
-        icon: Icons.edit;
-        FormRow {
-            label: "Icon Template";
-            note: "A guide for drawing system icons";
-            HorizontalLayout {
-                Btn {
-                    text: "Save template PNG…";
-                    compact: true;
-                    clicked => { SettingsState.save-icon-template(); }
+        Card {
+            horizontal-stretch: 1;
+            title: "Drawing Icons";
+            subtitle: "Help for drawing your own system icons.";
+            icon: Icons.edit;
+            FormRow {
+                label: "Icon Template";
+                note: "A guide for drawing system icons";
+                HorizontalLayout {
+                    Btn {
+                        text: "Save template PNG…";
+                        compact: true;
+                        clicked => { SettingsState.save-icon-template(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                Rectangle { horizontal-stretch: 1; }
             }
-        }
-        Text {
-            text: "A 128x128 PNG, the size theme icons are: a white face with a black ring where the bubble's edge is, so you can see what shows on the Vita. Draw over it in your art program.";
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-            wrap: word-wrap;
-        }
-    }
-    Card {
-        title: "Appearance";
-        subtitle: "The look of this app, not of your Vita theme.";
-        icon: Icons.palette;
-        FormRow {
-            label: "App Theme";
-            HorizontalLayout {
-                Dropdown {
-                    options: SettingsState.app-themes;
-                    current-index <=> SettingsState.app-theme-index;
-                    selected(i) => { SettingsState.app-theme-changed(i); }
-                }
-                Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "A 128x128 PNG, the size theme icons are: a white face with a black ring where the bubble's edge is, so you can see what shows on the Vita. Draw over it in your art program.";
+                color: Palette.text-mid;
+                font-size: Type.body-sm;
+                wrap: word-wrap;
             }
         }
     }
@@ -365,146 +380,158 @@ component GuideStep inherits HorizontalLayout {
 
 component ConnectionTab inherits VerticalLayout {
     spacing: 18px;
-    Card {
-        title: "PS Vita Network Connection";
-        subtitle: "Specify the IP and listening port displayed on your console's VitaShell interface.";
-        icon: Icons.devices;
-        FormRow {
-            label: "PS Vita IP Address";
-            note: "IPv4 Local Area Network";
-            required: true;
-            Field {
-                text <=> SettingsState.vita-ip;
-                placeholder: "e.g., 192.168.1.50";
-                icon: Icons.storage;
-                has-icon: true;
-                mono: true;
-                // (blurred until clicked, when the address is hidden)
-                blur-when-idle: SettingsState.hide-vita-address;
-            }
-        }
-        FormRow {
-            label: "PS Vita Port";
-            note: "VitaShell Standard: 1337";
-            required: true;
-            Field {
-                text <=> SettingsState.vita-port;
-                icon: Icons.tag;
-                has-icon: true;
-                mono: true;
-                suffix: "PORT";
-            }
-        }
-        CheckRow {
-            checked <=> SettingsState.hide-vita-address;
-            text: "Hide the PS Vita's address (shown blurred)";
-            hint: "Your Vita's IP address is shown blurred in the app — still visibly there, but not readable — so it doesn't show up in screenshots or streams. Click the address field to see or edit it.";
-        }
-        Rectangle {
-            height: 1px;
-            background: Palette.outline.transparentize(40%);
-        }
-        HorizontalLayout {
-            spacing: 14px;
-            Btn {
-                text: SettingsState.conn-state == 1 ? "Testing…" : "Test Connection";
-                icon: Icons.sync;
-                has-icon: true;
-                enabled: SettingsState.conn-state != 1;
-                clicked => { SettingsState.test-connection(); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            if SettingsState.conn-status != "": VerticalLayout {
-                alignment: center;
-                StatusPill {
-                    text: SettingsState.conn-status;
-                    dot: SettingsState.conn-state == 2 ? Palette.success : SettingsState.conn-state == 3 ? Palette.danger : Palette.text-lo;
-                    fg: SettingsState.conn-state == 2 ? Palette.success-text : SettingsState.conn-state == 3 ? Palette.danger : Palette.text-mid;
+    // (side by side: two cards that each need little width)
+    HorizontalLayout {
+        spacing: 18px;
+        Card {
+            horizontal-stretch: 1;
+            title: "PS Vita Network Connection";
+            subtitle: "Specify the IP and listening port displayed on your console's VitaShell interface.";
+            icon: Icons.devices;
+            FormRow {
+                label: "PS Vita IP Address";
+                note: "IPv4 Local Area Network";
+                required: true;
+                Field {
+                    text <=> SettingsState.vita-ip;
+                    placeholder: "e.g., 192.168.1.50";
+                    icon: Icons.storage;
+                    has-icon: true;
+                    mono: true;
+                    // (blurred until clicked, when the address is hidden)
+                    blur-when-idle: SettingsState.hide-vita-address;
                 }
             }
-        }
-    }
-    Card {
-        title: "Theme Repository User Key";
-        subtitle: "Your psvt.ovh user key, attached for you whenever you submit a theme.";
-        icon: Icons.lock;
-        FormRow {
-            label: "User Key";
-            note: "Created by the repository on your first submission";
-            SecretField {
-                text <=> SettingsState.psvt-user-key;
-                placeholder: "Paste your user key";
-                shown <=> SettingsState.show-psvt-key;
-            }
-        }
-        CheckRow {
-            checked <=> SettingsState.psvt-key-prompt;
-            text: "Ask for a user key when submitting without one";
-            hint: "With a user key attached, your submissions count toward your uploader record; after 5 accepted themes they skip moderation. The key is stored in this app's settings file on this PC.";
-        }
-    }
-    Card {
-        has-icon: false;
-        HorizontalLayout {
-            Caption {
-                text: "TARGET STORAGE PARTITION";
-            }
-        }
-        HorizontalLayout {
-            spacing: 14px;
-            Rectangle {
-                horizontal-stretch: 1;
-                height: 70px;
-                border-radius: 10px;
-                background: Palette.inset;
-                VerticalLayout {
-                    padding: 14px;
-                    spacing: 4px;
-                    Text { text: "Base Mount"; color: Palette.text-mid; font-size: Type.body-sm; }
-                    Text { text: "ux0:"; color: Palette.text-hi; font-family: Palette.mono-font; font-weight: 700; }
+            FormRow {
+                label: "PS Vita Port";
+                note: "VitaShell Standard: 1337";
+                required: true;
+                Field {
+                    text <=> SettingsState.vita-port;
+                    icon: Icons.tag;
+                    has-icon: true;
+                    mono: true;
+                    suffix: "PORT";
                 }
+            }
+            CheckRow {
+                checked <=> SettingsState.hide-vita-address;
+                text: "Hide the PS Vita's address (shown blurred)";
+                hint: "Your Vita's IP address is shown blurred in the app — still visibly there, but not readable — so it doesn't show up in screenshots or streams. Click the address field to see or edit it.";
             }
             Rectangle {
-                horizontal-stretch: 1;
-                height: 70px;
-                border-radius: 10px;
-                background: Palette.inset;
-                VerticalLayout {
-                    padding: 14px;
-                    spacing: 4px;
-                    Text { text: "Target Directory"; color: Palette.text-mid; font-size: Type.body-sm; }
-                    Text { text: "customtheme/"; color: Palette.accent; font-family: Palette.mono-font; font-weight: 700; }
-                }
+                height: 1px;
+                background: Palette.outline.transparentize(40%);
             }
-        }
-    }
-    Card {
-        title: "How to connect to your PS Vita";
-        icon: Icons.info;
-        GuideStep { num: "1"; text: "Connect the PS Vita and this PC to the same Wi-Fi network."; }
-        GuideStep { num: "2"; text: "On the Vita, open VitaShell (install it with HENkaku/h-encore if you haven't)."; }
-        GuideStep { num: "3"; text: "Press SELECT in VitaShell to start the FTP server."; }
-        GuideStep { num: "4"; text: "VitaShell shows an address such as ftp://192.168.1.50:1337. Type the IP (192.168.1.50) and port (1337) into the boxes above."; }
-        GuideStep { num: "5"; text: "Click Test Connection to confirm it works, then use Send to Vita / Import from Vita to transfer themes."; }
-        Rectangle {
-            border-radius: 10px;
-            background: Palette.inset;
             HorizontalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Icon {
-                    source: Icons.info;
-                    size: 20px;
-                    tint: Palette.accent;
+                spacing: 14px;
+                Btn {
+                    text: SettingsState.conn-state == 1 ? "Testing…" : "Test Connection";
+                    icon: Icons.sync;
+                    has-icon: true;
+                    enabled: SettingsState.conn-state != 1;
+                    clicked => { SettingsState.test-connection(); }
                 }
-                VerticalLayout {
-                    spacing: 4px;
-                    Text { text: "Tip"; color: Palette.text-hi; font-weight: 700; font-size: Type.body-sm; }
-                    Text {
-                        text: "If the connection fails, make sure the FTP server is still running in VitaShell (it stops when the app closes or the Vita sleeps) and that no firewall is blocking this PC.";
-                        color: Palette.text-mid;
-                        font-size: Type.body-sm;
-                        wrap: word-wrap;
+                Rectangle { horizontal-stretch: 1; }
+                if SettingsState.conn-status != "": VerticalLayout {
+                    alignment: center;
+                    StatusPill {
+                        text: SettingsState.conn-status;
+                        dot: SettingsState.conn-state == 2 ? Palette.success : SettingsState.conn-state == 3 ? Palette.danger : Palette.text-lo;
+                        fg: SettingsState.conn-state == 2 ? Palette.success-text : SettingsState.conn-state == 3 ? Palette.danger : Palette.text-mid;
+                    }
+                }
+            }
+        }
+        Card {
+            horizontal-stretch: 1;
+            title: "How to connect to your PS Vita";
+            icon: Icons.info;
+            GuideStep { num: "1"; text: "Connect the PS Vita and this PC to the same Wi-Fi network."; }
+            GuideStep { num: "2"; text: "On the Vita, open VitaShell (install it with HENkaku/h-encore if you haven't)."; }
+            GuideStep { num: "3"; text: "Press SELECT in VitaShell to start the FTP server."; }
+            GuideStep { num: "4"; text: "VitaShell shows an address such as ftp://192.168.1.50:1337. Type the IP (192.168.1.50) and port (1337) into the boxes above."; }
+            GuideStep { num: "5"; text: "Click Test Connection to confirm it works, then use Send to Vita / Import from Vita to transfer themes."; }
+            Rectangle {
+                border-radius: 10px;
+                background: Palette.inset;
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    Icon {
+                        source: Icons.info;
+                        size: 20px;
+                        tint: Palette.accent;
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Tip"; color: Palette.text-hi; font-weight: 700; font-size: Type.body-sm; }
+                        Text {
+                            text: "If the connection fails, make sure the FTP server is still running in VitaShell (it stops when the app closes or the Vita sleeps) and that no firewall is blocking this PC.";
+                            color: Palette.text-mid;
+                            font-size: Type.body-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // (side by side: two cards that each need little width)
+    HorizontalLayout {
+        spacing: 18px;
+        Card {
+            horizontal-stretch: 1;
+            title: "Theme Repository User Key";
+            subtitle: "Your psvt.ovh user key, attached for you whenever you submit a theme.";
+            icon: Icons.lock;
+            FormRow {
+                label: "User Key";
+                note: "Created by the repository on your first submission";
+                SecretField {
+                    text <=> SettingsState.psvt-user-key;
+                    placeholder: "Paste your user key";
+                    shown <=> SettingsState.show-psvt-key;
+                }
+            }
+            CheckRow {
+                checked <=> SettingsState.psvt-key-prompt;
+                text: "Ask for a user key when submitting without one";
+                hint: "With a user key attached, your submissions count toward your uploader record; after 5 accepted themes they skip moderation. The key is stored in this app's settings file on this PC.";
+            }
+        }
+        Card {
+            horizontal-stretch: 1;
+            has-icon: false;
+            HorizontalLayout {
+                Caption {
+                    text: "TARGET STORAGE PARTITION";
+                }
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 70px;
+                    border-radius: 10px;
+                    background: Palette.inset;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 4px;
+                        Text { text: "Base Mount"; color: Palette.text-mid; font-size: Type.body-sm; }
+                        Text { text: "ux0:"; color: Palette.text-hi; font-family: Palette.mono-font; font-weight: 700; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 70px;
+                    border-radius: 10px;
+                    background: Palette.inset;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 4px;
+                        Text { text: "Target Directory"; color: Palette.text-mid; font-size: Type.body-sm; }
+                        Text { text: "customtheme/"; color: Palette.accent; font-family: Palette.mono-font; font-weight: 700; }
                     }
                 }
             }
@@ -514,109 +541,115 @@ component ConnectionTab inherits VerticalLayout {
 
 component AiTab inherits VerticalLayout {
     spacing: 18px;
-    Card {
-        title: "Cloud AI Provider (Google Gemini)";
-        subtitle: "Generate icons with Google's Gemini image models instead of on this PC.";
-        icon: Icons.auto-awesome;
-        FormRow {
-            label: "Google API Key";
-            SecretField {
-                text <=> SettingsState.google-api-key;
-                placeholder: "Paste your Gemini API key";
-                shown <=> SettingsState.show-key;
-            }
-        }
-        Text {
-            text: "Used when the icon generator is set to Google Gemini. Gemini image models are paid (no free tier): each icon is billed to this key. The key is stored in this app's settings file on this PC.";
-            color: Palette.text-mid;
-            font-size: Type.body-sm;
-            wrap: word-wrap;
-        }
-        Text {
-            text: "Get a key at aistudio.google.com/apikey";
-            color: Palette.accent;
-            font-size: Type.body-sm;
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { SettingsState.open-gemini-keys(); }
-            }
-        }
-        FormRow {
-            label: "Gemini Image Model";
-            HorizontalLayout {
-                Dropdown {
-                    options: SettingsState.gemini-models;
-                    current-index <=> SettingsState.gemini-model-index;
-                    min-width: 360px;
-                    max-width: 520px;
+    // (side by side: two cards that each need little width)
+    HorizontalLayout {
+        spacing: 18px;
+        Card {
+            horizontal-stretch: 1;
+            title: "Cloud AI Provider (Google Gemini)";
+            subtitle: "Generate icons with Google's Gemini image models instead of on this PC.";
+            icon: Icons.auto-awesome;
+            FormRow {
+                label: "Google API Key";
+                SecretField {
+                    text <=> SettingsState.google-api-key;
+                    placeholder: "Paste your Gemini API key";
+                    shown <=> SettingsState.show-key;
                 }
-                Rectangle { horizontal-stretch: 1; }
             }
-        }
-    }
-    Card {
-        title: "Local AI Model (This PC)";
-        subtitle: "The local generator downloads a default model on first use. To use your own, pick a .safetensors checkpoint (SD 1.5 or SDXL), used in place with no copy.";
-        icon: Icons.memory;
-        FormRow {
-            label: "Custom Model Checkpoint";
-            HorizontalLayout {
-                spacing: 8px;
-                Field {
-                    text <=> SettingsState.custom-base-model;
-                    placeholder: "Default model (downloaded automatically)";
-                    read-only: true;
-                    mono: true;
-                    horizontal-stretch: 1;
+            Text {
+                text: "Used when the icon generator is set to Google Gemini. Gemini image models are paid (no free tier): each icon is billed to this key. The key is stored in this app's settings file on this PC.";
+                color: Palette.text-mid;
+                font-size: Type.body-sm;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Get a key at aistudio.google.com/apikey";
+                color: Palette.accent;
+                font-size: Type.body-sm;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { SettingsState.open-gemini-keys(); }
                 }
-                Btn { text: "File…"; clicked => { SettingsState.browse-model-file(); } }
-                Btn { text: "Folder…"; clicked => { SettingsState.browse-model-folder(); } }
-                Btn { text: "Clear"; kind: ButtonKind.ghost; clicked => { SettingsState.custom-base-model = ""; } }
             }
-        }
-        FormRow {
-            label: "Model Architecture";
-            HorizontalLayout {
-                Dropdown {
-                    options: ["Auto-detect", "SD 1.5", "SDXL"];
-                    current-index <=> SettingsState.custom-arch-index;
+            FormRow {
+                label: "Gemini Image Model";
+                HorizontalLayout {
+                    Dropdown {
+                        options: SettingsState.gemini-models;
+                        current-index <=> SettingsState.gemini-model-index;
+                        min-width: 360px;
+                        max-width: 520px;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                Rectangle { horizontal-stretch: 1; }
             }
         }
-        FormRow {
-            label: "Shared Model Cache";
-            note: "Reuse models other apps downloaded";
-            HorizontalLayout {
-                spacing: 8px;
-                Field {
-                    text <=> SettingsState.shared-model-cache;
-                    placeholder: "Default (inside this app's data folder)";
-                    read-only: true;
-                    mono: true;
-                    horizontal-stretch: 1;
+        Card {
+            horizontal-stretch: 1;
+            title: "Local AI Model (This PC)";
+            subtitle: "The local generator downloads a default model on first use. To use your own, pick a .safetensors checkpoint (SD 1.5 or SDXL), used in place with no copy.";
+            icon: Icons.memory;
+            FormRow {
+                label: "Custom Model Checkpoint";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field {
+                        text <=> SettingsState.custom-base-model;
+                        placeholder: "Default model (downloaded automatically)";
+                        read-only: true;
+                        mono: true;
+                        horizontal-stretch: 1;
+                    }
+                    Btn { text: "File…"; clicked => { SettingsState.browse-model-file(); } }
+                    Btn { text: "Folder…"; clicked => { SettingsState.browse-model-folder(); } }
+                    Btn { text: "Clear"; kind: ButtonKind.ghost; clicked => { SettingsState.custom-base-model = ""; } }
                 }
-                Btn { text: "Browse…"; clicked => { SettingsState.browse-shared-cache(); } }
-                Btn { text: "Clear"; kind: ButtonKind.ghost; clicked => { SettingsState.shared-model-cache = ""; } }
             }
-        }
-        FormRow {
-            label: "Hugging Face User Access Token";
-            note: "Optional • only for the full FLUX.2 (Ultra+) model";
-            SecretField {
-                text <=> SettingsState.hf-token;
-                shown <=> SettingsState.show-token;
+            FormRow {
+                label: "Model Architecture";
+                HorizontalLayout {
+                    Dropdown {
+                        options: ["Auto-detect", "SD 1.5", "SDXL"];
+                        current-index <=> SettingsState.custom-arch-index;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
             }
-        }
-        Rectangle {
-            border-radius: 12px;
-            background: Palette.inset;
-            VerticalLayout {
-                padding: 16px;
-                CheckRow {
-                    checked <=> SettingsState.ai-min-memory;
-                    text: "Minimal VRAM mode (offloads to system RAM to lower GPU memory; slower)";
-                    hint: "Keeps every local model using as little GPU memory as possible by offloading layers to system RAM and decoding in tiles. Uses more RAM and is slower per icon, but frees the GPU for other apps.";
+            FormRow {
+                label: "Shared Model Cache";
+                note: "Reuse models other apps downloaded";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field {
+                        text <=> SettingsState.shared-model-cache;
+                        placeholder: "Default (inside this app's data folder)";
+                        read-only: true;
+                        mono: true;
+                        horizontal-stretch: 1;
+                    }
+                    Btn { text: "Browse…"; clicked => { SettingsState.browse-shared-cache(); } }
+                    Btn { text: "Clear"; kind: ButtonKind.ghost; clicked => { SettingsState.shared-model-cache = ""; } }
+                }
+            }
+            FormRow {
+                label: "Hugging Face User Access Token";
+                note: "Optional • only for the full FLUX.2 (Ultra+) model";
+                SecretField {
+                    text <=> SettingsState.hf-token;
+                    shown <=> SettingsState.show-token;
+                }
+            }
+            Rectangle {
+                border-radius: 12px;
+                background: Palette.inset;
+                VerticalLayout {
+                    padding: 16px;
+                    CheckRow {
+                        checked <=> SettingsState.ai-min-memory;
+                        text: "Minimal VRAM mode (offloads to system RAM to lower GPU memory; slower)";
+                        hint: "Keeps every local model using as little GPU memory as possible by offloading layers to system RAM and decoding in tiles. Uses more RAM and is slower per icon, but frees the GPU for other apps.";
+                    }
                 }
             }
         }

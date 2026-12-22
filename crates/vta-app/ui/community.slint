@@ -274,10 +274,17 @@ component Inspector inherits Panel {
     // panel height without scrolling. `natural` approximates the content height
     // at k = 1 (constant inputs only — no layout loop); scrolling stays as the
     // fallback for unusually long descriptions.
-    property <length> natural: 760px
-        + (Community.d-description != "" ? 100px : 0px)
-        + (Community.d-has-extra ? 50px : 0px)
-        + (Community.d-tags.length > 0 ? 70px : 0px);
+    // (counted from what this theme has: tag rows at the panel's width, the description's and
+    // the title's lines, roughly; a little spare so the last button never ends up cut off)
+    property <length> inner-w: root.width - 36px;
+    property <int> tag-cols: max(1, floor((root.inner-w + 8px) / 128px));
+    property <length> natural: 1.0 * (
+        36px + 34px + 34px + root.inner-w * 9 / 16
+        + (Community.d-title.character-count * 15px > root.inner-w - 130px ? 72px : 36px)
+        + 22px + 140px + 18px + 64px + 56px + 11 * 12px
+        + (Community.d-description != "" ? 30px + ceil(Community.d-description.character-count * 7.5px / root.inner-w) * 20px : 0px)
+        + (Community.d-has-extra ? 52px : 0px)
+        + (Community.d-tags.length > 0 ? 34px + ceil(Community.d-tags.length / root.tag-cols) * 36px : 0px));
     property <float> k: max(0.5, min(1.0, root.height / root.natural));
     width: Density.narrow ? 360px : 440px;
     if Community.selected < 0: VerticalLayout {
@@ -345,6 +352,7 @@ component Inspector inherits Panel {
             }
             // Preview at 16:9, panel width scaled by the fit factor (centred).
             stage-box := Rectangle {
+                vertical-stretch: 0;
                 height: self.width * 9 / 16 * root.k;
             stage := Rectangle {
                 x: (parent.width - self.width) / 2;
@@ -436,6 +444,7 @@ component Inspector inherits Panel {
                 font-size: Type.label-md * root.k;
             }
             if Community.d-description != "": VerticalLayout {
+                vertical-stretch: 0;
                 spacing: 4px * root.k;
                 Text { text: "DESCRIPTION"; color: Palette.text-lo; font-size: Type.label-sm * root.k; font-weight: 600; letter-spacing: 1px; }
                 Text {
@@ -446,13 +455,16 @@ component Inspector inherits Panel {
                 }
             }
             if Community.d-tags.length > 0: VerticalLayout {
+                vertical-stretch: 0;
                 spacing: 6px * root.k;
                 Text { text: "TAGS"; color: Palette.text-lo; font-size: Type.label-sm * root.k; font-weight: 600; letter-spacing: 1px; }
                 // Wrapping row of tag chips (approximate flow layout).
                 tags := Rectangle {
-                    property <length> chip-w: 120px * root.k;
+                    vertical-stretch: 0;
+                    // (the chips keep their width, so the rows are the ones counted for the fit)
+                    property <int> per-row: root.tag-cols;
+                    property <length> chip-w: (self.width - (self.per-row - 1) * 8px * root.k) / self.per-row;
                     property <length> row-h: 36px * root.k;
-                    property <int> per-row: max(1, floor(self.width / (self.chip-w + 8px * root.k)));
                     height: ceil(Community.d-tags.length / self.per-row) * self.row-h;
                     for t[i] in Community.d-tags: Rectangle {
                         x: mod(i, tags.per-row) * (tags.chip-w + 8px * root.k);
@@ -476,6 +488,8 @@ component Inspector inherits Panel {
                     }
                 }
             }
+            // (the room left goes here: the tags stay under their title, the actions at the bottom)
+            Rectangle { vertical-stretch: 1; }
             if Community.d-has-extra: Btn {
                 scale: root.k;
                 text: "Open / Download Extra";

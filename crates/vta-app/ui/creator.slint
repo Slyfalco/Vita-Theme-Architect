@@ -2623,6 +2623,14 @@ export component VitaStage inherits Rectangle {
 
 // The simulator panel, pinned above the right column on every tab.
 component SimPanel inherits Panel {
+    // (fit: the screen is as big as the panel's height allows, centred, so the checks and the
+    // music below always fit beside it; off, it's as wide as the panel)
+    in property <bool> fit;
+    // (with fit: the height it may take, worked out by the column from what's below it)
+    in property <length> room;
+    property <length> rest: 24px + 3 * 8px + 30px + (Creator.sim-uses-plugin ? 40px : 0px) + 36px;
+    property <length> full-w: self.width - 24px;
+    property <length> screen-w: root.fit ? max(160px, min(self.full-w, (self.room - self.rest) * 960 / 544)) : self.full-w;
     VerticalLayout {
         padding: 12px;
         spacing: 8px;
@@ -2714,8 +2722,14 @@ component SimPanel inherits Panel {
                 }
             }
         }
+        // (placed by x, so its size never feeds back into the panel's own)
         Rectangle {
-            height: self.width * 544 / 960;
+        height: root.screen-w * 544 / 960;
+        Rectangle {
+            x: (parent.width - root.screen-w) / 2;
+            y: 0;
+            width: root.screen-w;
+            height: parent.height;
             border-radius: 10px;
             border-width: 1px;
             border-color: Palette.outline;
@@ -2777,6 +2791,7 @@ component SimPanel inherits Panel {
                 motion-x: Creator.sim-motion-x;
                 motion-y: Creator.sim-motion-y;
             }
+        }
         }
         HorizontalLayout {
             spacing: 8px;
@@ -2901,16 +2916,18 @@ component PreviewColumn inherits VerticalLayout {
                 }
             }
         }
-    }    Panel {
+    }
+    // The theme's music: one line (what it is, Browse, Remove), the loop start under it.
+    Panel {
         VerticalLayout {
-            padding: 16px;
-            spacing: 10px;
+            padding: 12px;
+            spacing: 8px;
             HorizontalLayout {
-                spacing: 10px;
+                spacing: 8px;
                 Icon {
                     source: Icons.music-note;
-                    size: 20px;
-                    tint: Palette.accent;
+                    size: 16px;
+                    tint: Creator.has-bgm ? Palette.accent : Palette.text-lo;
                 }
                 Caption {
                     text: "BACKGROUND MUSIC (BGM)";
@@ -2920,39 +2937,49 @@ component PreviewColumn inherits VerticalLayout {
                 Text {
                     text: "Optional";
                     color: Palette.accent;
-                    font-size: Type.body-sm;
+                    font-size: Type.label-sm;
+                    vertical-alignment: center;
                 }
             }
             HorizontalLayout {
-                spacing: 12px;
-                Rectangle {
-                    width: 44px;
-                    height: 44px;
-                    border-radius: 10px;
-                    background: Palette.inset;
-                    Icon {
-                        source: Icons.music-note;
-                        size: 22px;
-                        tint: Creator.has-bgm ? Palette.accent : Palette.text-lo;
-                    }
-                }
+                spacing: 8px;
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
                     Text {
                         text: Creator.has-bgm ? Creator.bgm-name : "No background music";
                         color: Palette.text-hi;
-                        font-size: Type.body-md;
+                        font-size: Type.body-sm;
                         font-weight: 600;
                         overflow: elide;
                     }
                     Text {
                         text: Creator.bgm-info;
                         color: Palette.text-mid;
-                        font-size: Type.body-sm;
-                        wrap: word-wrap;
-                        // (wraps within the column instead of widening it)
+                        font-size: Type.label-sm;
+                        overflow: elide;
+                        // (cut short instead of widening the column)
                         min-width: 1px;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: "Browse...";
+                        icon: Icons.folder-open;
+                        has-icon: true;
+                        compact: true;
+                        clicked => { Creator.browse-bgm(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: Icons.delete;
+                        scale: 0.85;
+                        tooltip: "Remove the music";
+                        enabled: Creator.has-bgm;
+                        clicked => { Creator.clear-bgm(); }
                     }
                 }
             }
@@ -2964,24 +2991,6 @@ component PreviewColumn inherits VerticalLayout {
                     mono: true;
                     edited => { Creator.edited(); }
                 }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Btn {
-                    text: "Browse...";
-                    icon: Icons.folder-open;
-                    has-icon: true;
-                    compact: true;
-                    clicked => { Creator.browse-bgm(); }
-                }
-                Btn {
-                    text: "Remove";
-                    compact: true;
-                    kind: ButtonKind.ghost;
-                    enabled: Creator.has-bgm;
-                    clicked => { Creator.clear-bgm(); }
-                }
-                Rectangle { horizontal-stretch: 1; }
             }
         }
     }
@@ -3190,20 +3199,23 @@ export component CreatorPage inherits Rectangle {
             // under it for the checks) the simulator scrolls with them instead.
             side := Rectangle {
                 width: Density.narrow ? 340px : 420px;
-                property <bool> short: self.height < 600px;
-                if !side.short: VerticalLayout {
-                    spacing: 12px;
-                    HorizontalLayout {
-                        padding-right: 10px;
-                        vertical-stretch: 0;
-                        SimPanel { vertical-stretch: 0; }
+                property <bool> short: self.height < 520px;
+                // (all three on screen at once: the simulator's screen takes the room the
+                // checks and the music leave)
+                if !side.short: Rectangle {
+                    checks := PreviewColumn {
+                        x: 0;
+                        y: parent.height - self.preferred-height;
+                        width: parent.width - 10px;
+                        height: self.preferred-height;
                     }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        content-width: self.visible-width;
-                        PreviewColumn {
-                            padding-right: 10px;
-                        }
+                    SimPanel {
+                        fit: true;
+                        room: parent.height - checks.preferred-height - 12px;
+                        x: 0;
+                        y: 0;
+                        width: parent.width - 10px;
+                        height: self.preferred-height;
                     }
                 }
                 if side.short: ScrollView {
