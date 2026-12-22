@@ -88,7 +88,7 @@ impl Reader {
             file.read_exact(&mut rest).ok()?;
             let mut b = top.to_vec();
             b.extend(rest);
-            timing = SongTiming::parse(&b, info.count);
+            timing = SongTiming::parse(&b, info.count).map(|t| SongTiming { own: u32_at(&hd, 16) & 4 != 0, ..t });
         }
         Some(Reader { file, info, offsets: offsets.to_vec(), sizes: shared.then(|| sizes.to_vec()), timing })
     }
@@ -276,7 +276,7 @@ fn head(info: &Info, frames: &[(u64, u32)], end: u64, shared: bool, timing: Opti
     hd.extend_from_slice(&(count as u32).to_le_bytes());
     hd.extend_from_slice(&((info.fps * 1000.0).round() as u32).to_le_bytes());
     // flags: 1 frames share data, 2 song timing
-    let flags = shared as u32 | if timing.is_some() { 2 } else { 0 };
+    let flags = shared as u32 | if timing.is_some() { 2 } else { 0 } | if timing.is_some_and(|t| t.own) { 4 } else { 0 };
     hd.extend_from_slice(&flags.to_le_bytes());
     hd.extend_from_slice(&info.loop_start.to_le_bytes());
     hd.extend_from_slice(&[0u8; 8]);
@@ -341,6 +341,9 @@ pub const MAX_SECTIONS: usize = 64;
 pub struct SongTiming {
     pub bgm: [f32; 3],
     pub sections: Vec<VSection>,
+    /// Timed on its own clock, not the music's (flags & 4): the sections are on the video's own
+    /// time, which goes round every `bgm[0]` seconds.
+    pub own: bool,
 }
 
 /// A song section: song time `song` (seconds) loops frames `frames[0]..frames[1]`; no frames
@@ -388,7 +391,7 @@ impl SongTiming {
                 sections.push(s);
             }
         }
-        Some(SongTiming { bgm, sections })
+        Some(SongTiming { bgm, sections, own: false })
     }
 
     /// The section playing at song time `song` (None: no music, so the first), as the plugin's
@@ -458,14 +461,14 @@ mod tests {
         let refs: Vec<&[u8]> = frames.iter().map(|f| f.as_slice()).collect();
         let mut pal = Palette::new(&refs);
         let p = dir.join("t.vtv");
-        let t = SongTiming { bgm: [194.9, 31.8, 194.9], sections: vec![VSection { song: [0.0, 31.8], frames: [0, 2] }, VSection { song: [31.8, 194.9], frames: [2, 4] }] };
+        let t = SongTiming { bgm: [194.9, 31.8, 194.9], sections: vec![VSection { song: [0.0, 31.8], frames: [0, 2] }, VSection { song: [31.8, 194.9], frames: [2, 4] }], own: false };
         write(&p, w, h, 10.0, 0, &mut frames.clone().into_iter(), 4, &mut pal, Some(&t), &mut |_, _| {}).unwrap();
         let mut r = Reader::open(&p).unwrap();
         assert_eq!(r.timing.as_ref(), Some(&t));
         let before: Vec<Vec<u8>> = (0..4).map(|f| r.frame(f).unwrap()).collect();
         assert_eq!(r.timing.as_ref().unwrap().section_at(Some(40.0)).unwrap().frames, [2, 4]);
         // the music changed: new timing, the same frames
-        let t2 = SongTiming { bgm: [120.0, 10.0, 120.0], sections: vec![VSection { song: [5.0, 100.0], frames: [1, 4] }] };
+        let t2 = SongTiming { bgm: [12.0, 0.0, 12.0], sections: vec![VSection { song: [5.0, 10.0], frames: [1, 4] }], own: true };
         set_timing(&p, Some(&t2)).unwrap();
         let mut r = Reader::open(&p).unwrap();
         assert_eq!(r.timing.as_ref(), Some(&t2));

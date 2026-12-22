@@ -243,6 +243,8 @@ export global Studio {
     in property <[StudioTlLabel]> tl-labels;
     in property <string> tl-head-text;
     in property <bool> tl-playing;
+    // not timed to the music: the video's own time (no music track)
+    in property <bool> tl-own;
     // how far along the view is (0..1) and how much of the song it shows (0..1)
     in property <float> tl-scroll;
     in property <float> tl-span: 1;
@@ -2128,14 +2130,14 @@ component VideoTimeline inherits VerticalLayout {
         }
         Btn { text: "-"; clicked => { Studio.tl-zoom(0.7); } }
         Btn { text: "+"; clicked => { Studio.tl-zoom(1.4); } }
-        Btn { text: "Whole song"; clicked => { Studio.tl-fit(); } }
+        Btn { text: Studio.tl-own ? "Whole video" : "Whole song"; clicked => { Studio.tl-fit(); } }
     }
     HorizontalLayout {
         spacing: 8px;
         VerticalLayout {
             width: 52px;
             Rectangle { height: 20px; }
-            Text { height: 50px; text: "Music"; color: Palette.text-mid; font-size: Type.label-md; vertical-alignment: center; }
+            Text { height: 50px; text: Studio.tl-own ? "" : "Music"; color: Palette.text-mid; font-size: Type.label-md; vertical-alignment: center; wrap: word-wrap; }
             Rectangle { height: 6px; }
             Text { height: 58px; text: "Video"; color: Palette.text-mid; font-size: Type.label-md; vertical-alignment: center; }
         }
@@ -2197,7 +2199,7 @@ component VideoTimeline inherits VerticalLayout {
         spacing: 14px;
         padding-left: 60px;
         Text { text: "This clip:"; color: Palette.text-hi; font-size: Type.body-sm; vertical-alignment: center; }
-        TlNumber { label: "music from"; value <=> Studio.tl-song-from; edited => { Studio.tl-sel-edit(); } }
+        TlNumber { label: Studio.tl-own ? "shows from" : "music from"; value <=> Studio.tl-song-from; edited => { Studio.tl-sel-edit(); } }
         TlNumber { label: "to"; value <=> Studio.tl-song-to; edited => { Studio.tl-sel-edit(); } }
         TlNumber { label: "plays the clip from"; value <=> Studio.tl-src-from; edited => { Studio.tl-sel-edit(); } }
         TlNumber { label: "to"; value <=> Studio.tl-src-to; edited => { Studio.tl-sel-edit(); } }

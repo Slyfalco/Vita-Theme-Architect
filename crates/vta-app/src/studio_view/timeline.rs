@@ -80,6 +80,10 @@ struct Tl {
     width: f32,
     scale: f32,
     snap: bool,
+    /// Not timed to the music: on the video's own time, going round where the last clip ends
+    /// (no music track; Play runs the playhead by itself).
+    own: bool,
+    own_playing: bool,
 }
 
 thread_local! {
@@ -104,10 +108,12 @@ const MAX_FRAMES: usize = 480;
 /// song to start with.
 /// `piece`: how much of the clip the first clip plays (what fits the size limit), unless
 /// `clips` are given.
-pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips: Option<Vec<Clip>>) {
+/// `own`: not timed to the music (its own time).
+pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips: Option<Vec<Clip>>, own: bool) {
     close();
-    let song = crate::creator_view::theme_song_loop();
-    let song_len = song.map_or(super::video::max_length(), |l| l.end as f32).max(1.0);
+    let song = crate::creator_view::theme_song_loop().filter(|_| !own);
+    let piece = piece.min(src_len).max(0.1);
+    let song_len = if own { piece } else { song.map_or(super::video::max_length(), |l| l.end as f32).max(1.0) };
     let frames = Arc::new(Mutex::new(Frames::default()));
     let cancel = Arc::new(AtomicBool::new(false));
     // the clip, small, on a thread
@@ -130,7 +136,8 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
             frames.lock().unwrap().done = true;
         });
     }
-    let clips = clips.unwrap_or_else(|| vec![Clip { song: [0.0, song_len], src: [0.0, piece.min(src_len).min(song_len).max(0.1)] }]);
+    let clips = clips.unwrap_or_else(|| vec![Clip { song: [0.0, song_len], src: [0.0, piece.min(song_len)] }]);
+    let song_len = if own { own_view(&clips) } else { song_len };
     TL.with(|t| {
         *t.borrow_mut() = Some(Tl {
             clips,
@@ -149,9 +156,61 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
             width: 600.0,
             scale: app.window().scale_factor(),
             snap: true,
+            own,
+            own_playing: false,
         })
     });
-    // the music's waveform (about 50 points a second), on a thread
+    if !own {
+        load_wave(app);
+    }
+    fit(app);
+    start_timer(app);
+    app.global::<Studio>().set_tl_playing(false);
+    app.global::<Studio>().set_tl_own(own);
+}
+
+/// Where its own time goes round: where the last clip ends.
+fn own_end(clips: &[Clip]) -> f32 {
+    clips.iter().map(|c| c.song[1]).fold(0.1, f32::max)
+}
+
+/// How much its own time the timeline shows: the clips and room after them.
+fn own_view(clips: &[Clip]) -> f32 {
+    (own_end(clips) * 1.4).max(4.0)
+}
+
+pub(super) fn is_own() -> bool {
+    TL.with(|t| t.borrow().as_ref().is_some_and(|t| t.own))
+}
+
+/// Timed to the music (false) or on its own time (true): the clips stay.
+pub(super) fn set_own(app: &AppWindow, own: bool) {
+    TL.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            t.own = own;
+            t.own_playing = false;
+            if let Some(p) = t.player.take() {
+                p.pause();
+            }
+            t.song = crate::creator_view::theme_song_loop().filter(|_| !own);
+            t.song_len = if own { own_view(&t.clips) } else { t.song.map_or(super::video::max_length(), |l| l.end as f32).max(1.0) };
+            t.head = t.head.min(t.song_len);
+        }
+    });
+    if !own {
+        load_wave(app);
+    }
+    let s = app.global::<Studio>();
+    s.set_tl_playing(false);
+    s.set_tl_own(own);
+    fit(app);
+}
+
+/// The music's waveform (about 50 points a second), on a thread.
+fn load_wave(app: &AppWindow) {
+    if TL.with(|t| t.borrow().as_ref().is_none_or(|t| !t.wave.is_empty())) {
+        return;
+    }
     if let Some(bgm) = crate::creator_view::theme_bgm_at9() {
         let weak = app.as_weak();
         std::thread::spawn(move || {
@@ -170,19 +229,31 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
             });
         });
     }
-    fit(app);
-    // redraws while the clip is read and while the music plays
+}
+
+/// Redraws while the clip is read and while it plays.
+fn start_timer(app: &AppWindow) {
     let weak = app.as_weak();
     let timer = slint::Timer::default();
     let mut seen = 0usize;
+    let mut last = std::time::Instant::now();
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
         let Some(app) = weak.upgrade() else { return };
         let (n, playing) = TL.with(|t| {
             let mut t = t.borrow_mut();
             let Some(t) = t.as_mut() else { return (0, false) };
-            let playing = t.player.as_ref().is_some_and(|p| p.is_playing());
+            let now = std::time::Instant::now();
+            let dt = (now - last).as_secs_f32().min(0.1);
+            last = now;
+            let playing = t.own_playing || t.player.as_ref().is_some_and(|p| p.is_playing());
             if playing {
-                t.head = t.player.as_ref().unwrap().song_secs() as f32;
+                t.head = if t.own {
+                    // (its own time goes round where the last clip ends)
+                    let end = own_end(&t.clips);
+                    (t.head + dt) % end
+                } else {
+                    t.player.as_ref().unwrap().song_secs() as f32
+                };
                 // (keep the playhead in sight)
                 let span = t.width / t.pps;
                 if t.head < t.left || t.head > t.left + span * 0.9 {
@@ -199,7 +270,6 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
         }
     });
     TIMER.with(|t| *t.borrow_mut() = Some(timer));
-    app.global::<Studio>().set_tl_playing(false);
 }
 
 /// Ends it (the window closed): its reading and music stop.
@@ -229,9 +299,16 @@ pub(super) fn clips() -> Vec<Clip> {
 pub(super) fn plan(clips: &[Clip]) -> (Vec<[f32; 2]>, vi::SongPlan) {
     let used: Vec<[f32; 2]> = clips.iter().map(Clip::used).collect();
     let (pieces, parts) = vi::plan_pieces(&used);
-    let bgm = crate::creator_view::theme_song_loop().map_or([0.0; 3], |l| [l.end as f32, l.start as f32, l.end as f32]);
+    // (on its own time: it goes round where the last clip ends)
+    let own = is_own();
+    let bgm = if own {
+        let end = own_end(clips);
+        [end, 0.0, end]
+    } else {
+        crate::creator_view::theme_song_loop().map_or([0.0; 3], |l| [l.end as f32, l.start as f32, l.end as f32])
+    };
     let gaps = gaps(clips, bgm[2]);
-    (pieces, vi::SongPlan { bgm, sections: clips.iter().zip(parts).map(|(c, p)| (c.song, p)).collect(), gaps })
+    (pieces, vi::SongPlan { bgm, sections: clips.iter().zip(parts).map(|(c, p)| (c.song, p)).collect(), gaps, own })
 }
 
 /// The song with no clip (before, between and after them, to the music's loop end `end`).
@@ -325,7 +402,7 @@ fn snap(t: &Tl, s: f32, skip: usize) -> f32 {
 fn room(t: &Tl, i: usize) -> (f32, f32) {
     let c = t.clips[i];
     let before = t.clips.iter().enumerate().filter(|(k, o)| *k != i && o.song[1] <= c.song[0] + 1e-4).map(|(_, o)| o.song[1]).fold(0.0, f32::max);
-    let after = t.clips.iter().enumerate().filter(|(k, o)| *k != i && o.song[0] >= c.song[1] - 1e-4).map(|(_, o)| o.song[0]).fold(t.song_len, f32::min);
+    let after = t.clips.iter().enumerate().filter(|(k, o)| *k != i && o.song[0] >= c.song[1] - 1e-4).map(|(_, o)| o.song[0]).fold(if t.own { 600.0 } else { t.song_len }, f32::min);
     (before, after)
 }
 
@@ -444,6 +521,9 @@ pub(super) fn wire(app: &AppWindow) {
             if let Some(t) = t.borrow_mut().as_mut() {
                 t.drag = None;
                 sort(t);
+                if t.own {
+                    t.song_len = own_view(&t.clips);
+                }
             }
         });
         selection(&app);
@@ -507,6 +587,11 @@ pub(super) fn wire(app: &AppWindow) {
         let playing = TL.with(|t| {
             let mut t = t.borrow_mut();
             let Some(t) = t.as_mut() else { return false };
+            if t.own {
+                // (no music: the playhead runs by itself)
+                t.own_playing = !t.own_playing;
+                return t.own_playing;
+            }
             if let Some(p) = &t.player {
                 if p.is_playing() {
                     p.pause();
@@ -539,14 +624,15 @@ pub(super) fn wire(app: &AppWindow) {
             // at the playhead if that's free, else after the last clip
             let free = |t: &Tl, s: f32| !t.clips.iter().any(|c| s >= c.song[0] - 1e-4 && s < c.song[1]);
             let start = if free(t, t.head) { t.head } else { t.clips.iter().map(|c| c.song[1]).fold(0.0, f32::max) };
-            if start >= t.song_len - 0.1 {
+            let limit = if t.own { 600.0 } else { t.song_len };
+            if start >= limit - 0.1 {
                 return false;
             }
-            let next = t.clips.iter().map(|c| c.song[0]).filter(|&s| s > start + 1e-4).fold(t.song_len, f32::min);
+            let next = t.clips.iter().map(|c| c.song[0]).filter(|&s| s > start + 1e-4).fold(limit, f32::min);
             // its piece: on from where the clip before it got to, else the start
             let from = t.clips.iter().filter(|c| c.song[1] <= start + 1e-4).max_by(|a, b| a.song[1].total_cmp(&b.song[1])).map_or(0.0, |c| c.src[1]);
             let from = if from >= t.src_len - 0.1 { 0.0 } else { from };
-            let len = (next - start).min(t.src_len - from).max(0.1);
+            let len = (next - start).min(t.src_len - from).min(if t.own { 10.0 } else { 600.0 }).max(0.1);
             t.clips.push(Clip { song: [start, (start + len).min(next)], src: [from, from + len] });
             t.sel = Some(t.clips.len() - 1);
             sort(t);
@@ -613,6 +699,13 @@ pub(super) fn wire(app: &AppWindow) {
 }
 
 fn after_edit(app: &AppWindow) {
+    TL.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            if t.own {
+                t.song_len = own_view(&t.clips);
+            }
+        }
+    });
     selection(app);
     redraw(app);
     super::video::changed(app);
@@ -694,8 +787,10 @@ pub(super) fn redraw(app: &AppWindow) {
             v += step;
         }
         // the music
-        c.rect(0.0, MUSIC_Y, x_of(t, t.song_len).min(t.width), MUSIC_H, [26, 32, 46], 1.0);
-        if !t.wave.is_empty() {
+        if !t.own {
+            c.rect(0.0, MUSIC_Y, x_of(t, t.song_len).min(t.width), MUSIC_H, [26, 32, 46], 1.0);
+        }
+        if !t.own && !t.wave.is_empty() {
             let mid = MUSIC_Y + MUSIC_H / 2.0;
             let n = t.wave.len() as f32;
             let mut x = 0.0;
@@ -756,6 +851,11 @@ pub(super) fn redraw(app: &AppWindow) {
             }
         }
         drop(frames);
+        if t.own {
+            // where its own time goes round
+            let x = x_of(t, own_end(&t.clips));
+            c.rect(x - 1.0, MUSIC_Y, 2.0, VIDEO_Y + VIDEO_H - MUSIC_Y, [255, 170, 80], 0.9);
+        }
         // the playhead
         let x = x_of(t, t.head);
         c.rect(x - 1.0, 0.0, 2.0, HEIGHT, [255, 90, 90], 1.0);

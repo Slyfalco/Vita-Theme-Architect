@@ -70,7 +70,12 @@ pub(super) fn import(app: &AppWindow, replace: Option<i32>) {
 pub(super) fn retime(app: &AppWindow, id: i32) {
     let Some(a) = creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)) else { return };
     let Some(path) = creator::plugin_file(&a.image).filter(|_| a.is_video()) else { return };
-    if creator::theme_song_loop().is_none() {
+    // (on the music, unless it's timed on its own time or the theme has no music)
+    let own = match vta_core::vtv::Reader::open(&path).and_then(|r| r.timing) {
+        Some(t) => t.own,
+        None => !a.timing.song || creator::theme_song_loop().is_none(),
+    };
+    if !own && creator::theme_song_loop().is_none() {
         return crate::show_toast(app, "Pick the theme's music in the creator first: the timing is set on it.", false);
     }
     if !load(app, &path, Some(id)) {
@@ -83,7 +88,7 @@ pub(super) fn retime(app: &AppWindow, id: i32) {
     });
     let s = app.global::<Studio>();
     s.set_video_retime(true);
-    s.set_video_fit(true);
+    s.set_video_fit(!own);
     s.set_video_window(1);
     changed(app);
 }
@@ -303,10 +308,10 @@ fn checker(img: &mut image::RgbaImage) {
     }
 }
 
-/// The timeline is in use: a video (not a rebuild) following the theme's music.
+/// The timeline is in use: a video (not a rebuild), on the theme's music or its own time.
 fn on_timeline(app: &AppWindow) -> bool {
     let s = app.global::<Studio>();
-    s.get_video_window() == 1 && s.get_video_fit() && creator::theme_song_loop().is_some()
+    s.get_video_window() == 1 && (!s.get_video_fit() || creator::theme_song_loop().is_some())
 }
 
 /// The options as the window shows them.
@@ -343,11 +348,14 @@ pub(super) fn changed(app: &AppWindow) {
     // the timeline comes with following the music
     let want = on_timeline(app);
     s.set_video_timeline(want);
+    let own = !s.get_video_fit();
     if want && !timeline::is_open() {
         let (path, len) = (JOB.with(|j| j.borrow().as_ref().map(|j| (j.path.clone(), j.retime))), s.get_video_clip());
         if let Some((path, retime)) = path {
-            timeline::open(app, &path, len, s.get_video_end(), if retime { clips_of(&path) } else { None });
+            timeline::open(app, &path, len, s.get_video_end(), if retime { clips_of(&path) } else { None }, own);
         }
+    } else if want && timeline::is_own() != own {
+        timeline::set_own(app, own);
     } else if !want && timeline::is_open() {
         timeline::close();
     }
@@ -410,7 +418,16 @@ pub(super) fn changed(app: &AppWindow) {
         return;
     }
     let mut text = format!("{n} frames, {:.1} s, about {:.1} MB on the memory card.", o.length, mb);
-    if want {
+    if want && own {
+        let clips = timeline::clips();
+        let end = clips.iter().map(|c| c.song[1]).fold(0.0, f32::max);
+        text = format!(
+            "{} clip{}, going round every {end:.1} s on its own time: {:.1} s of the clip is stored ({n} frames, about {mb:.1} MB on the memory card; a picture used again is stored once).",
+            clips.len(),
+            if clips.len() == 1 { "" } else { "s" },
+            o.length
+        );
+    } else if want {
         let clips = timeline::clips().len();
         text = format!(
             "{clips} clip{} on the music: {:.1} s of the clip is stored ({n} frames, about {mb:.1} MB on the memory card; a picture used again is stored once).",
@@ -569,7 +586,8 @@ fn save_timing(app: &AppWindow) {
         return crate::show_toast(app, "The video can't be read.", true);
     };
     let (fps, count) = (r.info.fps, r.info.count);
-    let bgm = creator::theme_song_loop().map_or([0.0; 3], |l| [l.end as f32, l.start as f32, l.end as f32]);
+    let (_, plan) = timeline::plan(&timeline::clips());
+    let (bgm, own) = (plan.bgm, plan.own);
     let clips = timeline::clips();
     let mut sections: Vec<vta_core::vtv::VSection> = clips
         .iter()
@@ -581,7 +599,7 @@ fn save_timing(app: &AppWindow) {
         })
         .collect();
     // (the song between them: empty sections)
-    sections.extend(timeline::gaps(&clips, bgm[2]).into_iter().map(|g| vta_core::vtv::VSection { song: g, frames: [0, 0] }));
+    sections.extend(plan.gaps.into_iter().map(|g| vta_core::vtv::VSection { song: g, frames: [0, 0] }));
     sections.sort_by(|a, b| a.song[0].total_cmp(&b.song[0]));
     let dir = std::env::temp_dir().join("vta_studio");
     let _ = std::fs::create_dir_all(&dir);
@@ -589,7 +607,7 @@ fn save_timing(app: &AppWindow) {
     let out = dir.join(format!("{stem}_timed_{}.vtv", std::process::id()));
     let done = std::fs::copy(&path, &out)
         .map_err(|e| e.to_string())
-        .and_then(|_| vta_core::vtv::set_timing(&out, Some(&vta_core::vtv::SongTiming { bgm, sections })));
+        .and_then(|_| vta_core::vtv::set_timing(&out, Some(&vta_core::vtv::SongTiming { bgm, sections, own })));
     if let Err(e) = done {
         return crate::show_toast(app, &format!("The timing couldn't be saved: {e}"), true);
     }
@@ -597,7 +615,7 @@ fn save_timing(app: &AppWindow) {
     let file = out.to_string_lossy().into_owned();
     recorded(app, "Change the video's timing".into(), None, || {
         a.image = name.clone();
-        a.timing.song = true;
+        a.timing.song = !own;
         let id = own_effect(app, a.id);
         a.id = id;
         creator::edit_plugin(app, |p, files| {
@@ -649,7 +667,7 @@ pub(super) fn check_music(app: &AppWindow) {
             .filter_map(|a| {
                 let path = creator::plugin_file(&a.image)?;
                 let t = vta_core::vtv::Reader::open(&path)?.timing?;
-                (t.bgm[0] > 0.0 && !t.sections.is_empty() && off(t.bgm)).then_some((a.id, path, t))
+                (!t.own && t.bgm[0] > 0.0 && !t.sections.is_empty() && off(t.bgm)).then_some((a.id, path, t))
             })
             .collect()
     });
@@ -688,7 +706,7 @@ fn fit_videos(app: &AppWindow, list: Vec<(i32, PathBuf, vta_core::vtv::SongTimin
         let Some(a) = creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)) else { continue };
         let stem = a.image.rsplit_once('.').map_or(a.image.as_str(), |(s, _)| s).to_string();
         let out = dir.join(format!("{stem}_refit_{}_{id}.vtv", std::process::id()));
-        let ok = std::fs::copy(&path, &out).is_ok() && vta_core::vtv::set_timing(&out, Some(&vta_core::vtv::SongTiming { bgm: now, sections })).is_ok();
+        let ok = std::fs::copy(&path, &out).is_ok() && vta_core::vtv::set_timing(&out, Some(&vta_core::vtv::SongTiming { bgm: now, sections, own: false })).is_ok();
         if ok {
             made.push((id, theme_picture_name(&format!("{stem}.vtv"), &out), out.to_string_lossy().into_owned()));
         }

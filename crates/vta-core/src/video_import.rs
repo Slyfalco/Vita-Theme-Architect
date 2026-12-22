@@ -404,6 +404,8 @@ pub struct VideoOptions {
 pub struct SongPlan {
     pub bgm: [f32; 3],
     pub sections: Vec<([f32; 2], [f32; 2])>,
+    /// On its own clock, not the music's (`bgm` is then its length, 0, its length).
+    pub own: bool,
     /// Stretches of song with nothing: empty sections (no frames: the plugin shows nothing and
     /// reads nothing there).
     pub gaps: Vec<[f32; 2]>,
@@ -426,7 +428,7 @@ impl SongPlan {
             sections.push(vtv::VSection { song: *g, frames: [0, 0] });
         }
         sections.sort_by(|a, b| a.song[0].total_cmp(&b.song[0]));
-        vtv::SongTiming { bgm: self.bgm, sections }
+        vtv::SongTiming { bgm: self.bgm, sections, own: self.own }
     }
 }
 
@@ -913,7 +915,7 @@ mod tests {
         assert!((o.source_time(5) - 10.5).abs() < 1e-4);
         assert!((o.source_time(35) - 20.5).abs() < 1e-4);
         // the plugin's frame for 3.2 s into the third section: its part 1..3 s at 10 a second
-        let plan = SongPlan { bgm: [60.0, 0.0, 60.0], sections: vec![([0.0, 9.0], parts[2])], gaps: vec![[9.0, 12.0]] };
+        let plan = SongPlan { bgm: [60.0, 0.0, 60.0], sections: vec![([0.0, 9.0], parts[2])], gaps: vec![[9.0, 12.0]], own: false };
         let t = plan.timing(10.0, 40);
         assert_eq!(t.sections[0].frames, [10, 30]);
         // the gap: an empty section
