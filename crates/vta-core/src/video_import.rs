@@ -640,27 +640,41 @@ fn luma(p: &[u8]) -> i32 {
 /// The shift (dx, dy) that best puts frame `b` on frame `a` (both AW x AH grey), within ±r px,
 /// and how far apart they still are then (average difference, 0..255).
 fn best_shift(a: &[u8], b: &[u8], r: i32) -> (i32, i32, f32) {
+    // (judged on the nine tenths of the picture that fit best: what moves on its own, a
+    // figure crossing a plain wall, can't drag the camera along with it; a tie goes to the
+    // smaller shift. The difference given back is over all of it, as scene cuts are judged.)
     let (w, h) = (AW as i32, AH as i32);
-    let mut best = (0, 0, u64::MAX);
+    let mut best = (0, 0, f32::MAX, 0f32);
     for dy in -r..=r {
         for dx in -r..=r {
-            let mut s = 0u64;
-            let mut n = 0u64;
+            let mut hist = [0u32; 256];
+            let (mut s, mut n) = (0u64, 0u32);
             for y in (r..h - r).step_by(2) {
                 for x in (r..w - r).step_by(2) {
                     let pa = a[(y * w + x) as usize] as i32;
                     let pb = b[((y + dy) * w + x + dx) as usize] as i32;
-                    s += (pa - pb).unsigned_abs() as u64;
+                    let d = (pa - pb).unsigned_abs();
+                    hist[d as usize] += 1;
+                    s += d as u64;
                     n += 1;
                 }
             }
-            let s = s * 1024 / n.max(1);
-            if s < best.2 {
-                best = (dx, dy, s);
+            let (mut left, mut sum) = (n * 9 / 10, 0u64);
+            for (d, &c) in hist.iter().enumerate() {
+                let t = c.min(left);
+                sum += t as u64 * d as u64;
+                left -= t;
+                if left == 0 {
+                    break;
+                }
+            }
+            let fit = sum as f32 / (n * 9 / 10).max(1) as f32 + 0.02 * (dx.abs() + dy.abs()) as f32;
+            if fit < best.2 {
+                best = (dx, dy, fit, s as f32 / n.max(1) as f32);
             }
         }
     }
-    (best.0, best.1, best.2 as f32 / 1024.0)
+    (best.0, best.1, best.3)
 }
 
 /// How differently two grey frames' brightness is spread (32 steps; 0 the same .. 2 nothing
