@@ -766,9 +766,10 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let p0 = 0.35 + 0.65 * si as f32 / n_shots as f32;
         let p1 = 0.35 + 0.65 * (si + 1) as f32 / n_shots as f32;
         let sub = |f: f32| p0 + (p1 - p0) * f;
-        // (the more scenes, the fewer looks each part keeps: they all share the memory)
-        let looks = (2 * MAX_LOOKS / n_shots).clamp(4, MAX_LOOKS);
-        let shot = take_apart_shot(&big[a..b], &step[a..b], a as u32, looks, &mut pictures, &|f| progress(sub(f)), cancel)?;
+        // (the parts' looks share what's left of the pictures once each scene has its background,
+        // what stays put and room for the flash patches)
+        let looks = (MAX_PICTURES - MAX_PATCHES - 2 * n_shots) / n_shots;
+        let shot = take_apart_shot(&big[a..b], &step[a..b], a as u32, looks.max(2), &mut pictures, &|f| progress(sub(f)), cancel)?;
         shots.push(shot);
     }
     let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures };
@@ -944,7 +945,7 @@ fn take_apart_shot(
     big: &[RgbaImage],
     step: &[Move],
     first: u32,
-    max_looks: usize,
+    look_budget: usize,
     pictures: &mut Vec<RgbaImage>,
     progress: &dyn Fn(f32),
     cancel: &(dyn Fn() -> bool + Sync),
@@ -1097,7 +1098,9 @@ fn take_apart_shot(
     // (seen a few times: a part, not a speck of noise; the biggest first)
     runs.retain(|r| r.seen.len() >= 3);
     runs.sort_by_key(|r| std::cmp::Reverse(r.seen.len() as u64 * r.seen.iter().map(|s| s.5 as u64).max().unwrap_or(0)));
-    runs.truncate(MAX_PARTS_PER_SHOT);
+    runs.truncate(MAX_PARTS_PER_SHOT.min(look_budget));
+    // (each part's share of the scene's looks)
+    let max_looks = (look_budget / runs.len().max(1)).clamp(1, MAX_LOOKS);
     let mut parts = Vec::new();
     for r in &runs {
         // its look in every frame it's in, cut out where it differs from the background; looks
@@ -1122,9 +1125,17 @@ fn take_apart_shot(
             }
             // (the closest look kept: used again when near enough, or when it has many already)
             let closest = mine.iter().copied().filter_map(|i| look_distance(&pictures[i], &pic).map(|d| (d, i))).min_by(|a, b| a.0.total_cmp(&b.0));
+            // (out of looks: the closest kept, else the one nearest its size, stretched)
+            let nearest_size = || {
+                let area = (pic.width() * pic.height()) as f32;
+                mine.iter().copied().min_by(|&a, &b| {
+                    let d = |i: usize| ((pictures[i].width() * pictures[i].height()) as f32 / area).ln().abs();
+                    d(a).total_cmp(&d(b))
+                })
+            };
             let picture = match closest {
-                Some((d, i)) if d <= 10.0 || (mine.len() >= max_looks && d <= 40.0) => i,
-                _ if mine.len() >= max_looks * 2 => closest.map_or(mine[mine.len() - 1], |c| c.1),
+                Some((d, i)) if d <= 10.0 || mine.len() >= max_looks => i,
+                None if mine.len() >= max_looks => nearest_size().unwrap_or(0),
                 _ => {
                     pictures.push(pic);
                     mine.push(pictures.len() - 1);
@@ -1150,6 +1161,10 @@ fn take_apart_shot(
 
 /// Moving parts kept in one scene at most (the biggest, longest seen).
 const MAX_PARTS_PER_SHOT: usize = 12;
+
+/// The most pictures a layered video has: each is a picture object of the home screen's own
+/// (about 1.3 KB of its memory besides the pixels), so hundreds would be too many.
+pub const MAX_PICTURES: usize = 128;
 
 /// Looks a moving part keeps before it reuses its closest one for a new one.
 const MAX_LOOKS: usize = 16;

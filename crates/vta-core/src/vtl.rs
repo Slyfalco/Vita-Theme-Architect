@@ -6,14 +6,17 @@
 //! `.vtl` (little endian):
 //!   0  "VTL1"          4  u16 width, u16 height (the screen it was made for: 960 x 544)
 //!   8  u32 steps       12 u32 steps a second x 1000   16 u32 flags (2, 4: song timing, as .vtv)
-//!   20 u32 loop start step                            24 u16 pictures, u16 layers   28 u32 0
+//!   20 u32 loop start step                            24 u16 pictures, u16 layers
+//!   28 u32 keys (all layers')
 //!   32 flags & 2: the song timing block, as a .vtv's (sections in steps)
-//!   pictures: u16 w (a multiple of 16), u16 h, u32 stored bytes, then zlib of 256 x RGBA + w*h
-//!     indices (colour 0 clear)
-//!   layers, drawn in turn (later ones in front): u16 keys, u16 0, then keys x
-//!     {u32 step, u16 picture, i16 centre x, i16 centre y, u16 w, u16 h, u16 flags}: from a
-//!     key's step the layer shows that picture there (flags & 1: it's hidden instead), moving in
-//!     a straight line to the next key's place if that one shows too.
+//!   then everything needed to set it up, in one piece (read at once):
+//!     pictures x {u16 w (a multiple of 16), u16 h, u32 offset (from where the picture data
+//!       starts), u32 stored bytes}
+//!     layers x {u16 keys, u16 0}, drawn in turn (later ones in front)
+//!     keys x {u32 step, u16 picture, i16 centre x, i16 centre y, u16 w, u16 h, u16 flags}, each
+//!       layer's in turn: from a key's step the layer shows that picture there (flags & 1: it's
+//!       hidden instead), moving in a straight line to the next key's place if that one shows
+//!   then the picture data: each zlib of 256 x RGBA + w*h indices (colour 0 clear)
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -26,6 +29,9 @@ use crate::vtv::{Palette, SongTiming};
 /// What all of a layered video's pictures may take on the Vita (8-bit: a byte a pixel), so the
 /// plugin's picture memory has room for it beside the page's other pictures.
 pub const MAX_BYTES: u64 = 1200 * 1024;
+/// What each picture costs the home screen besides its pixels and palette (its picture and
+/// palette objects).
+pub const PICTURE_OBJECT: u64 = 1280;
 /// The most it may ever take (all the plugin's own memory but a little; it's only given this on
 /// a page with nothing else).
 pub const MOST_BYTES: u64 = 1700 * 1024;
@@ -157,7 +163,7 @@ impl Layered {
 
     /// What its pictures take on the Vita (a byte a pixel and a palette each).
     pub fn picture_bytes(&self) -> u64 {
-        self.pictures.iter().map(|p| stored_w(p.width()) as u64 * p.height() as u64 + 1024).sum()
+        self.pictures.iter().map(|p| stored_w(p.width()) as u64 * p.height() as u64 + 1024 + PICTURE_OBJECT).sum()
     }
 
     /// Its pictures made to fit the Vita: no side over `MAX_SIDE`, and all of them together
@@ -197,7 +203,7 @@ impl Layered {
                 .map(|(i, &(w, h))| {
                     let k = (c * want[i]).min(most[i]);
                     let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
-                    stored_w(nw) as u64 * nh as u64 + 1024
+                    stored_w(nw) as u64 * nh as u64 + 1024 + PICTURE_OBJECT
                 })
                 .sum()
         };
@@ -265,6 +271,8 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
     if v.pictures.is_empty() || v.pictures.len() > u16::MAX as usize || v.layers.len() > u16::MAX as usize || v.count == 0 {
         return Err("Nothing to save.".into());
     }
+    let keys: Vec<&[Key]> = v.layers.iter().map(|l| &l.keys[..l.keys.len().min(u16::MAX as usize)]).collect();
+    let nkeys: usize = keys.iter().map(|k| k.len()).sum();
     let mut out = Vec::new();
     out.extend_from_slice(b"VTL1");
     out.extend_from_slice(&(v.w as u16).to_le_bytes());
@@ -280,10 +288,12 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
     out.extend_from_slice(&v.loop_start.to_le_bytes());
     out.extend_from_slice(&(v.pictures.len() as u16).to_le_bytes());
     out.extend_from_slice(&(v.layers.len() as u16).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(nkeys as u32).to_le_bytes());
     if let Some(t) = &v.timing {
         out.extend_from_slice(&t.bytes());
     }
+    // the pictures packed first (the table needs their sizes)
+    let mut data = Vec::new();
     for p in &v.pictures {
         let (w, h) = p.dimensions();
         let sw = stored_w(w);
@@ -297,22 +307,24 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
         let packed = z.finish().map_err(|e| e.to_string())?;
         out.extend_from_slice(&(sw as u16).to_le_bytes());
         out.extend_from_slice(&(h as u16).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
-        out.extend_from_slice(&packed);
+        data.extend_from_slice(&packed);
     }
-    for l in &v.layers {
-        out.extend_from_slice(&(l.keys.len().min(u16::MAX as usize) as u16).to_le_bytes());
+    for k in &keys {
+        out.extend_from_slice(&(k.len() as u16).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        for k in l.keys.iter().take(u16::MAX as usize) {
-            out.extend_from_slice(&k.step.to_le_bytes());
-            out.extend_from_slice(&k.picture.to_le_bytes());
-            out.extend_from_slice(&(k.x.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
-            out.extend_from_slice(&(k.y.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
-            out.extend_from_slice(&(k.w.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
-            out.extend_from_slice(&(k.h.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
-            out.extend_from_slice(&(k.hidden as u16).to_le_bytes());
-        }
     }
+    for k in keys.iter().flat_map(|k| k.iter()) {
+        out.extend_from_slice(&k.step.to_le_bytes());
+        out.extend_from_slice(&k.picture.to_le_bytes());
+        out.extend_from_slice(&(k.x.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+        out.extend_from_slice(&(k.y.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+        out.extend_from_slice(&(k.w.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
+        out.extend_from_slice(&(k.h.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
+        out.extend_from_slice(&(k.hidden as u16).to_le_bytes());
+    }
+    out.extend_from_slice(&data);
     let tmp = path.with_extension("vtl.part");
     std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -343,11 +355,16 @@ pub fn read(path: &Path) -> Option<Layered> {
         timing = Some(t);
         at += 16 + n * 16;
     }
+    let table = at;
+    let counts = table + np * 12;
+    let keys_at = counts + nl * 4;
+    let data = keys_at + u32_at(&b, 28)? as usize * 16;
     let mut pictures = Vec::with_capacity(np);
-    for _ in 0..np {
-        let (pw, ph, n) = (u16_at(&b, at)? as u32, u16_at(&b, at + 2)? as u32, u32_at(&b, at + 4)? as usize);
-        let packed = b.get(at + 8..at + 8 + n)?;
-        at += 8 + n;
+    for i in 0..np {
+        let e = table + i * 12;
+        let (pw, ph) = (u16_at(&b, e)? as u32, u16_at(&b, e + 2)? as u32);
+        let (off, n) = (u32_at(&b, e + 4)? as usize, u32_at(&b, e + 8)? as usize);
+        let packed = b.get(data + off..data + off + n)?;
         let mut raw = Vec::new();
         flate2::read::ZlibDecoder::new(packed).read_to_end(&mut raw).ok()?;
         if raw.len() != 1024 + (pw * ph) as usize {
@@ -358,9 +375,9 @@ pub fn read(path: &Path) -> Option<Layered> {
         pictures.push(RgbaImage::from_raw(pw, ph, px)?);
     }
     let mut layers = Vec::with_capacity(nl);
-    for _ in 0..nl {
-        let n = u16_at(&b, at)? as usize;
-        at += 4;
+    let mut at = keys_at;
+    for l in 0..nl {
+        let n = u16_at(&b, counts + l * 4)? as usize;
         let mut keys = Vec::with_capacity(n);
         for _ in 0..n {
             let k = b.get(at..at + 16)?;
@@ -398,14 +415,9 @@ pub fn picture_sizes(path: &Path) -> Option<Vec<(u32, u32)>> {
         let n = (u32_at(&top, 12)? as usize).min(crate::vtv::MAX_SECTIONS);
         f.seek(SeekFrom::Current((n * 16) as i64)).ok()?;
     }
-    let mut out = Vec::with_capacity(np);
-    for _ in 0..np {
-        let mut p = [0u8; 8];
-        f.read_exact(&mut p).ok()?;
-        out.push((u16_at(&p, 0)? as u32, u16_at(&p, 2)? as u32));
-        f.seek(SeekFrom::Current(u32_at(&p, 4)? as i64)).ok()?;
-    }
-    Some(out)
+    let mut table = vec![0u8; np * 12];
+    f.read_exact(&mut table).ok()?;
+    table.chunks(12).map(|p| Some((u16_at(p, 0)? as u32, u16_at(p, 2)? as u32))).collect()
 }
 
 /// Gives an existing layered video new song timing (None: none), keeping the rest as it is.
