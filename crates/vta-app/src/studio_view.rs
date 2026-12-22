@@ -25,6 +25,7 @@ use vta_core::plugin_settings as ps;
 use vta_core::vita_wave::{VitaWave, WaveValues};
 
 mod anim;
+mod timeline;
 mod video;
 
 /// Debug builds: files the next file picker returns instead of asking (VTA_DEV_PICK="a|b|...",
@@ -3184,6 +3185,7 @@ fn show_music(app: &AppWindow) {
 
 pub fn wire(app: &AppWindow) {
     video::wire(app);
+    timeline::wire(app);
     let s = app.global::<Studio>();
     let a = app.as_weak();
     s.on_open(move || {

@@ -82,6 +82,12 @@ export struct StudioField {
 }
 
 // Something the Add picker offers; `reason` says why it can't be added now.
+// A time on the video timeline's ruler: `x` px across.
+export struct StudioTlLabel {
+    x: float,
+    text: string,
+}
+
 export struct StudioAddKind {
     key: string,
     title: string,
@@ -229,6 +235,39 @@ export global Studio {
     // within the limits (size on the card, length): it can be made
     in property <bool> video-ok: true;
     in-out property <int> video-parts: 3;
+    // the timeline (following the music): the music and the video's clips on the song's time
+    in property <bool> video-timeline;
+    in property <image> tl-image;
+    in property <[StudioTlLabel]> tl-labels;
+    in property <string> tl-head-text;
+    in property <bool> tl-playing;
+    // how far along the view is (0..1) and how much of the song it shows (0..1)
+    in property <float> tl-scroll;
+    in property <float> tl-span: 1;
+    in property <bool> tl-has-sel;
+    in property <string> tl-sel-about;
+    in property <float> tl-src-len;
+    in property <float> tl-song-len;
+    in-out property <float> tl-song-from;
+    in-out property <float> tl-song-to;
+    in-out property <float> tl-src-from;
+    in-out property <float> tl-src-to;
+    in-out property <bool> tl-snap-on: true;
+    callback tl-size(float);
+    callback tl-down(float, float);
+    callback tl-move(float, float);
+    callback tl-up();
+    // (x, how far, true: scroll along instead of zooming)
+    callback tl-wheel(float, float, bool);
+    callback tl-zoom(float);
+    callback tl-scroll-to(float);
+    callback tl-fit();
+    callback tl-snap(bool);
+    callback tl-play();
+    callback tl-add();
+    callback tl-cut();
+    callback tl-delete();
+    callback tl-sel-edit();
     // a colour made see-through: 0 none, 1 the colour round the edges, 2 green, 3 blue, 4 black,
     // 5 any colour (video-key-hex, or clicked on the picture); how close a colour still goes
     // clear, and how soft its edges are (0..1)
@@ -2040,6 +2079,137 @@ component VideoNumber inherits VerticalLayout {
 
 // The video window: a clip turned into a video the Vita plays (1), or taken apart into a
 // background and moving pictures (2).
+// A number box for the timeline's selected clip (seconds).
+component TlNumber inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <float> value;
+    callback edited();
+    spacing: 6px;
+    Text { text: root.label; color: Palette.text-mid; font-size: Type.body-sm; vertical-alignment: center; }
+    LineEdit {
+        width: 74px;
+        font-size: Type.body-sm;
+        horizontal-alignment: right;
+        text: round(root.value * 100) / 100;
+        accepted(t) => { root.value = t.to-float(); root.edited(); }
+    }
+    Text { text: "s"; color: Palette.text-lo; font-size: Type.label-md; vertical-alignment: center; }
+}
+
+// The video window's timeline: the music (its loop marked) and the video's clips on the song's
+// time. Click the ruler or the music to move the playhead; drag a clip to move it, its edges to
+// trim it (longer than its piece: the piece goes round); the wheel zooms, Shift+wheel scrolls.
+component VideoTimeline inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        Btn {
+            text: Studio.tl-playing ? "Pause" : "Play";
+            icon: Studio.tl-playing ? Icons.pause : Icons.play-arrow;
+            clicked => { Studio.tl-play(); }
+        }
+        Text {
+            text: Studio.tl-head-text;
+            color: Palette.text-hi;
+            font-size: Type.body-md;
+            vertical-alignment: center;
+            min-width: 70px;
+        }
+        Btn { text: "Add clip"; icon: Icons.add; clicked => { Studio.tl-add(); } }
+        Btn { text: "Cut at playhead"; clicked => { Studio.tl-cut(); } }
+        Btn { text: "Delete clip"; enabled: Studio.tl-has-sel; clicked => { Studio.tl-delete(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: "Snap"; color: Palette.text-mid; font-size: Type.body-sm; vertical-alignment: center; }
+        Toggle {
+            checked <=> Studio.tl-snap-on;
+            toggled => { Studio.tl-snap(Studio.tl-snap-on); }
+        }
+        Btn { text: "-"; clicked => { Studio.tl-zoom(0.7); } }
+        Btn { text: "+"; clicked => { Studio.tl-zoom(1.4); } }
+        Btn { text: "Whole song"; clicked => { Studio.tl-fit(); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            width: 52px;
+            Rectangle { height: 20px; }
+            Text { height: 50px; text: "Music"; color: Palette.text-mid; font-size: Type.label-md; vertical-alignment: center; }
+            Rectangle { height: 6px; }
+            Text { height: 58px; text: "Video"; color: Palette.text-mid; font-size: Type.label-md; vertical-alignment: center; }
+        }
+        area := Rectangle {
+            height: 140px;
+            border-radius: 6px;
+            clip: true;
+            background: #12161f;
+            changed width => { Studio.tl-size(self.width / 1px); }
+            init => { Studio.tl-size(self.width / 1px); }
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: Studio.tl-image;
+                image-fit: fill;
+            }
+            for l in Studio.tl-labels: Text {
+                x: l.x * 1px + 3px;
+                y: 0px;
+                text: l.text;
+                color: Palette.text-lo;
+                font-size: 10px;
+            }
+            TouchArea {
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                        Studio.tl-down(self.mouse-x / 1px, self.mouse-y / 1px);
+                    } else if e.kind == PointerEventKind.up {
+                        Studio.tl-up();
+                    }
+                }
+                moved => {
+                    if self.pressed {
+                        Studio.tl-move(self.mouse-x / 1px, self.mouse-y / 1px);
+                    }
+                }
+                scroll-event(e) => {
+                    if e.delta-x != 0 {
+                        Studio.tl-wheel(self.mouse-x / 1px, e.delta-x / 1px, true);
+                    } else {
+                        Studio.tl-wheel(self.mouse-x / 1px, e.delta-y / 1px, e.modifiers.shift);
+                    }
+                    accept
+                }
+            }
+        }
+    }
+    if Studio.tl-span < 0.999: HorizontalLayout {
+        padding-left: 60px;
+        Slider {
+            height: 20px;
+            minimum: 0;
+            maximum: 1;
+            value: Studio.tl-scroll;
+            changed(v) => { Studio.tl-scroll-to(v); }
+        }
+    }
+    if Studio.tl-has-sel: HorizontalLayout {
+        spacing: 14px;
+        padding-left: 60px;
+        Text { text: "This clip:"; color: Palette.text-hi; font-size: Type.body-sm; vertical-alignment: center; }
+        TlNumber { label: "music from"; value <=> Studio.tl-song-from; edited => { Studio.tl-sel-edit(); } }
+        TlNumber { label: "to"; value <=> Studio.tl-song-to; edited => { Studio.tl-sel-edit(); } }
+        TlNumber { label: "plays the clip from"; value <=> Studio.tl-src-from; edited => { Studio.tl-sel-edit(); } }
+        TlNumber { label: "to"; value <=> Studio.tl-src-to; edited => { Studio.tl-sel-edit(); } }
+        Text {
+            text: Studio.tl-sel-about;
+            color: Palette.text-lo;
+            font-size: Type.body-sm;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+    }
+}
+
 // A short slider on one line (label, slider, value), for the see-through colour's settings.
 component VideoSlider inherits HorizontalLayout {
     in property <string> label;
@@ -2076,7 +2246,7 @@ component VideoWindow inherits Rectangle {
     TouchArea { }
     property <bool> rebuild: Studio.video-window == 2;
     Rectangle {
-        width: min(860px, root.width - 48px);
+        width: min(Studio.video-timeline ? 1180px : 860px, root.width - 48px);
         height: min(col.preferred-height, root.height - 48px);
         border-radius: Palette.radius-card;
         background: Palette.surface1;
@@ -2136,8 +2306,10 @@ component VideoWindow inherits Rectangle {
                 vertical-stretch: 1;
                 min-height: 140px;
                 preferred-height: body.preferred-height;
-            body := HorizontalLayout {
+            body := VerticalLayout {
                 padding: 22px;
+                spacing: 16px;
+                HorizontalLayout {
                 spacing: 22px;
                 VerticalLayout {
                     width: 330px;
@@ -2263,7 +2435,7 @@ component VideoWindow inherits Rectangle {
                         value <=> Studio.video-fps;
                         edited => { Studio.video-changed(); }
                     }
-                    VideoNumber {
+                    if !Studio.video-timeline: VideoNumber {
                         label: "Starts at";
                         unit: "s";
                         minimum: 0;
@@ -2271,7 +2443,7 @@ component VideoWindow inherits Rectangle {
                         value <=> Studio.video-start;
                         edited => { Studio.video-changed(); }
                     }
-                    VideoNumber {
+                    if !Studio.video-timeline: VideoNumber {
                         label: "Ends at";
                         unit: "s";
                         minimum: 0;
@@ -2353,6 +2525,8 @@ component VideoWindow inherits Rectangle {
                         }
                     }
                 }
+                }
+                if Studio.video-timeline: VideoTimeline { }
             }
             }
             Rectangle { height: 1px; background: Palette.outline; }

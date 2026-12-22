@@ -949,6 +949,13 @@ thread_local! {
 
 /// The theme music's loop as the Vita plays it (None: the theme has no music, or it isn't an AT9
 /// yet and the preview hasn't played it).
+/// The theme's music file, when it's an AT9 (the timeline shows and plays it).
+pub(crate) fn theme_bgm_at9() -> Option<std::path::PathBuf> {
+    let bgm = STATE.with(|s| s.borrow().bgm.clone());
+    let p = Path::new(&bgm);
+    (!bgm.is_empty() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("at9")) && p.is_file()).then(|| p.to_path_buf())
+}
+
 pub(crate) fn theme_song_loop() -> Option<vta_core::anim::SongLoop> {
     let bgm = STATE.with(|s| s.borrow().bgm.clone());
     if bgm.is_empty() {

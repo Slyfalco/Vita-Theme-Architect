@@ -377,6 +377,32 @@ pub struct VideoOptions {
     /// Song sections: only these parts of the clip (seconds, in order, not overlapping; see
     /// `plan_pieces`), one after another at their own speed. Empty: `start`..`end`.
     pub pieces: Vec<[f32; 2]>,
+    /// The song timing written into the video (see `vtv::SongTiming`).
+    pub song: Option<SongPlan>,
+}
+
+/// A video's song timing as planned: the music it's timed to (length, loop start, loop end) and
+/// its sections, each a stretch of song and the part of the made video it loops (seconds).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SongPlan {
+    pub bgm: [f32; 3],
+    pub sections: Vec<([f32; 2], [f32; 2])>,
+}
+
+impl SongPlan {
+    /// As frames of a video `count` frames long at `fps`.
+    pub fn timing(&self, fps: f32, count: u32) -> vtv::SongTiming {
+        let sections = self
+            .sections
+            .iter()
+            .map(|(song, part)| {
+                let a = ((part[0] * fps).round() as u32).min(count.saturating_sub(1));
+                let b = ((part[1] * fps).round() as u32).clamp(a + 1, count.max(a + 1));
+                vtv::VSection { song: *song, frames: [a, b] }
+            })
+            .collect();
+        vtv::SongTiming { bgm: self.bgm, sections }
+    }
 }
 
 /// The parts of the clip song sections loop (`clips`, seconds into the clip): sorted, the
@@ -513,7 +539,8 @@ pub fn convert(path: &Path, out: &Path, o: &VideoOptions, progress: &(dyn Fn(f32
         let h = sc.spawn(move || {
             output_frames(path, o, cancel, &mut |_, img| tx.send(img.into_raw()).is_ok())
         });
-        let made = vtv::write(out, o.w, o.h, o.stored_fps(), (o.loop_at * o.stored_fps()).round() as u32, &mut rx.into_iter(), n, &mut pal, &mut |d, t| {
+        let timing = o.song.as_ref().map(|p| p.timing(o.stored_fps(), n));
+        let made = vtv::write(out, o.w, o.h, o.stored_fps(), (o.loop_at * o.stored_fps()).round() as u32, &mut rx.into_iter(), n, &mut pal, timing.as_ref(), &mut |d, t| {
             progress(0.25 + 0.75 * d as f32 / t as f32)
         });
         let read = h.join().map_err(|_| "The clip couldn't be read.".to_string())?;
@@ -585,7 +612,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
     const PH: u32 = 272;
     let span = (end - start).max(0.2);
     let want = ((span * RATE) as usize).clamp(2, 240);
-    let o = VideoOptions { w: PW, h: PH, fps: RATE, start, end, length: span, loop_at: 0.0, key: None, pieces: Vec::new() };
+    let o = VideoOptions { w: PW, h: PH, fps: RATE, start, end, length: span, loop_at: 0.0, key: None, pieces: Vec::new(), song: None };
     let o = VideoOptions { fps: want as f32 / span, ..o };
     let mut big: Vec<RgbaImage> = Vec::new();
     output_frames(path, &o, cancel, &mut |i, img| {
@@ -839,7 +866,7 @@ mod tests {
         let info = probe(&gif).unwrap();
         assert_eq!((info.w, info.h, info.frames), (160, 90, 24));
         assert!((info.seconds - 2.4).abs() < 0.05, "{info:?}");
-        let o = VideoOptions { w: 96, h: 64, fps: 10.0, start: 0.0, end: 2.4, length: 2.4, loop_at: 0.0, key: None, pieces: Vec::new() };
+        let o = VideoOptions { w: 96, h: 64, fps: 10.0, start: 0.0, end: 2.4, length: 2.4, loop_at: 0.0, key: None, pieces: Vec::new(), song: None };
         let out = dir.join("dot.vtv");
         let made = convert(&gif, &out, &o, &|_| {}, &|| false).unwrap();
         assert_eq!(made.count, 24);
@@ -856,12 +883,15 @@ mod tests {
         let (pieces, parts) = plan_pieces(&[[10.0, 12.0], [10.0, 12.0], [11.0, 13.0], [20.0, 21.0]]);
         assert_eq!(pieces, vec![[10.0, 13.0], [20.0, 21.0]]);
         assert_eq!(parts, vec![[0.0, 2.0], [0.0, 2.0], [1.0, 3.0], [3.0, 4.0]]);
-        let o = VideoOptions { w: 16, h: 16, fps: 10.0, start: 0.0, end: 0.0, length: 4.0, loop_at: 0.0, key: None, pieces };
+        let o = VideoOptions { w: 16, h: 16, fps: 10.0, start: 0.0, end: 0.0, length: 4.0, loop_at: 0.0, key: None, pieces, song: None };
         assert_eq!(o.frame_count(), 40);
         assert!((o.source_time(5) - 10.5).abs() < 1e-4);
         assert!((o.source_time(35) - 20.5).abs() < 1e-4);
         // the plugin's frame for 3.2 s into the third section: its part 1..3 s at 10 a second
-        assert_eq!(crate::anim::video_frame_in(40, 10.0, 3.2, parts[2][0], parts[2][1]), 10 + 12);
+        let plan = SongPlan { bgm: [60.0, 0.0, 60.0], sections: vec![([0.0, 9.0], parts[2])] };
+        let t = plan.timing(10.0, 40);
+        assert_eq!(t.sections[0].frames, [10, 30]);
+        assert_eq!(crate::vtv::SongTiming::frame_in(&t.sections[0], 10.0, 3.2), 10 + 12);
     }
 
     #[test]
@@ -888,7 +918,7 @@ mod tests {
         let path = dir.join("k.vtv");
         let frame = image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest).into_raw();
         let mut pal = crate::vtv::Palette::new(&[&frame]);
-        crate::vtv::write(&path, 64, 64, 10.0, 0, &mut std::iter::once(frame.clone()), 1, &mut pal, &mut |_, _| {}).unwrap();
+        crate::vtv::write(&path, 64, 64, 10.0, 0, &mut std::iter::once(frame.clone()), 1, &mut pal, None, &mut |_, _| {}).unwrap();
         let back = crate::vtv::Reader::open(&path).unwrap().frame(0).unwrap();
         assert_eq!(back[(2 * 64 + 2) * 4 + 3], 0);
         assert_eq!(back[(30 * 64 + 30) * 4 + 3], 255);
@@ -908,7 +938,7 @@ mod tests {
         let t = std::time::Instant::now();
         let info = probe(&clip).unwrap();
         println!("{info:?} in {:?}", t.elapsed());
-        let o = VideoOptions { w: 480, h: 272, fps: 15.0, start: 0.0, end: info.seconds.min(8.0), length: info.seconds.min(8.0), loop_at: 0.0, key: None, pieces: Vec::new() };
+        let o = VideoOptions { w: 480, h: 272, fps: 15.0, start: 0.0, end: info.seconds.min(8.0), length: info.seconds.min(8.0), loop_at: 0.0, key: None, pieces: Vec::new(), song: None };
         let made = convert(&clip, &out.join("clip.vtv"), &o, &|_| {}, &|| false).unwrap();
         println!("made {made:?} in {:?}, {} bytes", t.elapsed(), std::fs::metadata(out.join("clip.vtv")).unwrap().len());
         let r = rebuild(&clip, 0.0, info.seconds.min(8.0), 3, &|_| {}, &|| false).unwrap();

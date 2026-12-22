@@ -696,14 +696,18 @@ impl FxStage {
                             Some(f) => {
                                 let count = f.count(anim);
                                 let n = if anim.is_video() {
-                                    let (fps, ls) = match f {
-                                        Frames::Video { reader: Some(r), .. } => (r.info.fps, r.info.loop_start),
-                                        _ => (anim.fps, 0),
+                                    let (fps, ls, timing) = match f {
+                                        Frames::Video { reader: Some(r), .. } => (r.info.fps, r.info.loop_start, r.timing.as_ref()),
+                                        _ => (anim.fps, 0, None),
                                     };
-                                    match anim.section_at(song) {
-                                        // a song section: its piece of the video, round and round
-                                        Some(sec) => anim::video_frame_in(count, fps, song.map_or(clock, |p| p - sec.song[0]), sec.clip[0], sec.clip[1]),
-                                        None => anim::video_frame(count, fps, ls, t),
+                                    match timing {
+                                        // the video's own song sections: the one playing loops its frames
+                                        // (none playing: nothing shows between them)
+                                        Some(tm) if !tm.sections.is_empty() => match tm.section_at(song) {
+                                            Some(sec) => vta_core::vtv::SongTiming::frame_in(sec, fps, song.map_or(clock, |p| p - sec.song[0])),
+                                            None => continue,
+                                        },
+                                        _ => anim::video_frame(count, fps, ls, t),
                                     }
                                 } else {
                                     anim::frame_at(count, anim.fps, anim.frame_pingpong, t)

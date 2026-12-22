@@ -145,11 +145,17 @@ impl Track {
     /// PCM discarded). Meant to run on a background thread; returns `WAVEFORM_RES`
     /// normalised peaks. AT9 only (the chime has no waveform).
     pub fn compute_waveform(&self) -> Vec<f32> {
+        self.waveform(WAVEFORM_RES)
+    }
+
+    /// The same with `res` peaks across the track (the video timeline: about 50 a second).
+    pub fn waveform(&self, res: usize) -> Vec<f32> {
+        let res = res.max(1);
         let TrackSource::At9(bytes) = &self.kind else { return Vec::new() };
         let Ok(mut sd) = at9codec::StreamingDecoder::new(bytes) else { return Vec::new() };
         let ch = self.channels.max(1) as usize;
         let total = self.total_frames.max(1);
-        let mut peaks = vec![0f32; WAVEFORM_RES];
+        let mut peaks = vec![0f32; res];
         let mut frame = 0u64;
         let mut chunk = vec![0i16; 8192 * ch];
         loop {
@@ -158,7 +164,7 @@ impl Track {
                 break;
             }
             for f in chunk[..n].chunks_exact(ch) {
-                let bin = ((frame * WAVEFORM_RES as u64 / total) as usize).min(WAVEFORM_RES - 1);
+                let bin = ((frame * res as u64 / total) as usize).min(res - 1);
                 let peak = f.iter().map(|v| (*v as i32).unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
                 if peak > peaks[bin] {
                     peaks[bin] = peak;

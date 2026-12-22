@@ -37,7 +37,7 @@ const MAX_BYTES: u64 = 24 * 1024 * 1024;
 const MAX_SECONDS: f32 = 60.0;
 
 /// The longest the video may last: the theme music's length, else MAX_SECONDS.
-fn max_length() -> f32 {
+pub(super) fn max_length() -> f32 {
     creator::theme_song_loop().map_or(MAX_SECONDS, |l| (l.end as f32).min(MAX_SECONDS * 5.0)).max(0.5)
 }
 
@@ -144,6 +144,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     let music = creator::theme_song_loop();
     s.set_video_music(music.map(|l| format!("it plays to {:.1} s, then goes back to {:.1} s", l.end, l.start)).unwrap_or_default().into());
     s.set_video_fit(false);
+    timeline::close();
     let used = page_effect_count();
     let free = effects::PER_PAGE.saturating_sub(used + 1) as i32;
     s.set_video_max_parts(free.max(0));
@@ -227,32 +228,63 @@ fn key_at(app: &AppWindow, x: f32, y: f32, w: f32, h: f32) {
     changed(app);
 }
 
-/// The window's picture: the first frame, with its see-through part on a checkerboard.
-fn show_thumb(app: &AppWindow) {
+/// The window's picture: the first frame (with the timeline: the frame at its playhead), with
+/// its see-through part on a checkerboard.
+pub(super) fn show_thumb(app: &AppWindow) {
     let s = app.global::<Studio>();
-    let Some(mut img) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.first.clone())) else {
+    let first = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.first.clone()));
+    let pic = match timeline::frame_at_head() {
+        Some(Some(f)) => Some(f),
+        // (no clip at the playhead: nothing shows there)
+        Some(None) => first.as_ref().map(|f| image::RgbaImage::from_pixel(f.width(), f.height(), image::Rgba([0, 0, 0, 0]))),
+        None => first.clone(),
+    };
+    let Some(mut img) = pic else {
         s.set_video_thumb(Image::default());
         return;
     };
-    if let Some(k) = chroma_key(app, Some(&img)) {
+    let keyed = chroma_key(app, first.as_ref().or(Some(&img)));
+    if keyed.is_none() && img.pixels().any(|p| p[3] < 255) {
+        checker(&mut img);
+    }
+    if let Some(k) = keyed {
         s.set_video_key_color(Color::from_rgb_u8(k.rgb[0], k.rgb[1], k.rgb[2]));
         vi::chroma_key(&mut img, &k);
-        for (x, y, p) in img.enumerate_pixels_mut() {
-            let bg: u32 = if (x / 10 + y / 10) % 2 == 0 { 70 } else { 110 };
-            let a = p[3] as u32;
-            for c in 0..3 {
-                p[c] = ((p[c] as u32 * a + bg * (255 - a)) / 255) as u8;
-            }
-            p[3] = 255;
-        }
+        checker(&mut img);
     }
     s.set_video_thumb(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height())));
+}
+
+/// See-through parts shown on a checkerboard.
+fn checker(img: &mut image::RgbaImage) {
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let bg: u32 = if (x / 10 + y / 10) % 2 == 0 { 70 } else { 110 };
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + bg * (255 - a)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+}
+
+/// The timeline is in use: a video (not a rebuild) following the theme's music.
+fn on_timeline(app: &AppWindow) -> bool {
+    let s = app.global::<Studio>();
+    s.get_video_window() == 1 && s.get_video_fit() && creator::theme_song_loop().is_some()
 }
 
 /// The options as the window shows them.
 fn options(app: &AppWindow) -> Option<VideoOptions> {
     let s = app.global::<Studio>();
     let (w, h) = SIZES[(s.get_video_size().clamp(0, SIZES.len() as i32 - 1)) as usize];
+    if on_timeline(app) && timeline::is_open() {
+        // the clips' pieces, one after another
+        let (pieces, song) = timeline::plan(&timeline::clips());
+        let (first, last) = (pieces.first()?[0], pieces.last()?[1]);
+        let length: f32 = pieces.iter().map(|p| p[1] - p[0]).sum();
+        let key = JOB.with(|j| chroma_key(app, j.borrow().as_ref().and_then(|j| j.first.as_ref())));
+        return Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start: first, end: last, length, loop_at: 0.0, key, pieces, song: Some(song) });
+    }
     let start = s.get_video_start().max(0.0);
     let end = s.get_video_end().min(s.get_video_clip());
     if end - start < 0.05 {
@@ -266,12 +298,23 @@ fn options(app: &AppWindow) -> Option<VideoOptions> {
         _ => 0.0,
     };
     let key = JOB.with(|j| chroma_key(app, j.borrow().as_ref().and_then(|j| j.first.as_ref())));
-    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length: span, loop_at, key, pieces: Vec::new() })
+    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length: span, loop_at, key, pieces: Vec::new(), song: None })
 }
 
 /// A setting changed: what it will make.
-fn changed(app: &AppWindow) {
+pub(super) fn changed(app: &AppWindow) {
     let s = app.global::<Studio>();
+    // the timeline comes with following the music
+    let want = on_timeline(app);
+    s.set_video_timeline(want);
+    if want && !timeline::is_open() {
+        let (path, len) = (JOB.with(|j| j.borrow().as_ref().map(|j| j.path.clone())), s.get_video_clip());
+        if let Some(path) = path {
+            timeline::open(app, &path, len);
+        }
+    } else if !want && timeline::is_open() {
+        timeline::close();
+    }
     show_thumb(app);
     s.set_video_ok(true);
     let Some(o) = options(app) else {
@@ -280,7 +323,7 @@ fn changed(app: &AppWindow) {
         return;
     };
     let longest = max_length();
-    if o.length > longest + 0.01 {
+    if o.length > longest + 0.01 && !want {
         s.set_video_ok(false);
         s.set_video_estimate(
             match creator::theme_song_loop() {
@@ -318,7 +361,17 @@ fn changed(app: &AppWindow) {
         return;
     }
     let mut text = format!("{n} frames, {:.1} s, about {:.1} MB on the memory card.", o.length, mb);
-    if let Some(l) = creator::theme_song_loop().filter(|_| s.get_video_fit()) {
+    if want {
+        let clips = timeline::clips().len();
+        text = format!(
+            "{clips} clip{} on the music: {:.1} s of the clip is stored ({n} frames, about {mb:.1} MB on the memory card; a picture used again is stored once).",
+            if clips == 1 { "" } else { "s" },
+            o.length
+        );
+        if let Some(l) = creator::theme_song_loop() {
+            text += &format!(" When the music goes back to {:.1} s, so does the video.", l.start);
+        }
+    } else if let Some(l) = creator::theme_song_loop().filter(|_| s.get_video_fit()) {
         text += &if o.length + 0.05 >= l.end as f32 {
             format!(" It starts with the music, and when the music goes back to {:.1} s, so does the video.", l.start)
         } else if (l.start as f32) < o.length {
@@ -651,6 +704,7 @@ pub(super) fn wire(app: &AppWindow) {
     s.on_video_close(move || {
         if let Some(app) = a.upgrade() {
             app.global::<Studio>().set_video_window(0);
+            timeline::close();
             JOB.with(|j| *j.borrow_mut() = None);
         }
     });
