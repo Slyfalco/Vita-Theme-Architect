@@ -567,6 +567,8 @@ fn dev_preselect(_: &App) {}
 fn main() -> Result<(), slint::PlatformError> {
     crashlog::install();
     startup_checks();
+    // (MP4 clips: Cisco's H.264 decoder lives here once downloaded)
+    vta_core::video_import::set_codec_dir(vta_core::paths::base_support_dir().join("codecs"));
     #[cfg(all(windows, debug_assertions))]
     // SAFETY: plain Win32 call with a constant argument; failure just means no console.
     unsafe {

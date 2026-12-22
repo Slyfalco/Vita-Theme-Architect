@@ -22,6 +22,8 @@ struct Job {
 
 thread_local! {
     static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
+    /// What happens once the H.264 decoder is downloaded.
+    static AFTER_DECODER: RefCell<Option<Box<dyn FnOnce(&AppWindow)>>> = const { RefCell::new(None) };
 }
 
 /// The sizes offered: bigger than 640 x 368 doesn't fit the plugin's video memory (three frame
@@ -66,9 +68,53 @@ pub(super) fn rebuild(app: &AppWindow) {
 
 fn open(app: &AppWindow, window: i32, replace: Option<i32>) {
     let Some(path) = pick_clip() else { return };
-    if load(app, &path, replace) {
-        app.global::<Studio>().set_video_window(window);
+    let clip = path.clone();
+    with_decoder(app, &clip, move |app| {
+        if load(app, &path, replace) {
+            app.global::<Studio>().set_video_window(window);
+        }
+    });
+}
+
+/// Runs `then` once the clip can be read: an MP4 needs Cisco's H.264 decoder, which is
+/// downloaded from Cisco (once, after asking) so Cisco's patent licence covers it.
+fn with_decoder(app: &AppWindow, path: &Path, then: impl FnOnce(&AppWindow) + 'static) {
+    if !vi::is_h264_clip(path) || vi::h264_ready() {
+        return then(app);
     }
+    if !vi::h264_available() {
+        return crate::show_toast(app, "MP4 clips can't be read on this computer: use a GIF, APNG or WebP clip.", true);
+    }
+    let text = format!(
+        "MP4 clips are read with Cisco's free H.264 decoder (about 0.5 MB). It's downloaded once, straight from Cisco, and kept for next time.\n\n{}",
+        vi::H264_NOTICE
+    );
+    AFTER_DECODER.with(|a| *a.borrow_mut() = Some(Box::new(then)));
+    crate::dialogs::confirm(app, crate::DialogIcon::Info, "Download the H.264 decoder?", &text, "Download", false, move |app| {
+        crate::dialogs::run_with_progress(
+            app,
+            "Downloading Cisco's H.264 decoder…",
+            false,
+            |weak, _| {
+                vi::download_h264(&|done, total| {
+                    if total > 0 {
+                        crate::dialogs::progress_update(&weak, done as f32 / total as f32, format!("{} of {} KB", done / 1024, total / 1024));
+                    }
+                })
+            },
+            |app, r| {
+                let then = AFTER_DECODER.with(|a| a.borrow_mut().take());
+                match r {
+                    Ok(()) => {
+                        if let Some(then) = then {
+                            then(app);
+                        }
+                    }
+                    Err(e) => crate::show_toast(app, &e, true),
+                }
+            },
+        );
+    });
 }
 
 /// Reads the clip and fills the window. False when it can't be read (said in a toast).
@@ -464,7 +510,10 @@ pub(super) fn wire(app: &AppWindow) {
         if let Some(app) = a.upgrade() {
             let replace = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.replace));
             if let Some(p) = pick_clip() {
-                load(&app, &p, replace);
+                let q = p.clone();
+                with_decoder(&app, &p, move |app| {
+                    load(app, &q, replace);
+                });
             }
         }
     });

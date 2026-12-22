@@ -10,6 +10,92 @@ use image::{AnimationDecoder, RgbaImage};
 
 use crate::vtv;
 
+// ------------------------------------------------------------------ the H.264 decoder
+
+/// MP4s are decoded with Cisco's OpenH264, downloaded from Cisco the first time it's needed
+/// (Cisco pays the H.264 patent fees for the copies it hands out; a copy built into the app
+/// wouldn't be covered). Before it's loaded its SHA-256 is checked against Cisco's published one.
+pub const H264_NOTICE: &str = "OpenH264 Video Codec provided by Cisco Systems, Inc.";
+const H264_VERSION: &str = "2.6.0";
+
+static CODEC_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Where the downloaded decoder is kept (set once by the app: its shared data folder).
+pub fn set_codec_dir(dir: std::path::PathBuf) {
+    let _ = CODEC_DIR.set(dir);
+}
+
+/// Cisco's file for this computer, as Cisco names it.
+fn h264_file() -> Option<String> {
+    let v = H264_VERSION;
+    let name = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => format!("openh264-{v}-win64.dll"),
+        ("windows", "x86") => format!("openh264-{v}-win32.dll"),
+        ("windows", "aarch64") => format!("openh264-{v}-win-arm64.dll"),
+        ("macos", "x86_64") => format!("libopenh264-{v}-mac-x64.dylib"),
+        ("macos", "aarch64") => format!("libopenh264-{v}-mac-arm64.dylib"),
+        ("linux", "x86_64") => format!("libopenh264-{v}-linux64.8.so"),
+        ("linux", "x86") => format!("libopenh264-{v}-linux32.8.so"),
+        ("linux", "aarch64") => format!("libopenh264-{v}-linux-arm64.8.so"),
+        ("linux", "arm") => format!("libopenh264-{v}-linux-arm.8.so"),
+        _ => return None,
+    };
+    Some(name)
+}
+
+fn h264_path() -> Option<std::path::PathBuf> {
+    Some(CODEC_DIR.get()?.join(h264_file()?))
+}
+
+/// The decoder is here (MP4s can be read).
+pub fn h264_ready() -> bool {
+    h264_path().is_some_and(|p| p.is_file())
+}
+
+/// Cisco offers a decoder for this computer.
+pub fn h264_available() -> bool {
+    h264_file().is_some() && CODEC_DIR.get().is_some()
+}
+
+fn h264_api() -> Result<openh264::OpenH264API, String> {
+    let path = h264_path().filter(|p| p.is_file()).ok_or("MP4 clips need Cisco's free H.264 decoder, which isn't downloaded yet.")?;
+    // (checks the file is one of Cisco's own before loading it)
+    openh264::OpenH264API::from_blob_path(&path).map_err(|e| format!("Cisco's H.264 decoder couldn't be loaded ({e})."))
+}
+
+/// Downloads Cisco's decoder for this computer (about 0.5 MB). `progress(done, total)`.
+pub fn download_h264(progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    use std::io::Read;
+    let (Some(file), Some(path)) = (h264_file(), h264_path()) else { return Err("Cisco has no H.264 decoder for this computer.".into()) };
+    let url = format!("https://ciscobinary.openh264.org/{file}.bz2");
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).build().into();
+    let mut resp = agent.get(&url).header("User-Agent", "VitaThemeArchitect").call().map_err(|e| format!("Couldn't download the decoder: {e}"))?;
+    let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut reader = resp.body_mut().with_config().limit(16 << 20).reader();
+    let mut packed = Vec::new();
+    let mut buf = vec![0u8; 1 << 15];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("Couldn't download the decoder: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        packed.extend_from_slice(&buf[..n]);
+        progress(packed.len() as u64, total);
+    }
+    let mut lib = Vec::new();
+    bzip2::read::BzDecoder::new(packed.as_slice()).take(64 << 20).read_to_end(&mut lib).map_err(|e| format!("The download was damaged ({e})."))?;
+    let dir = path.parent().ok_or("No folder for the decoder.")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let part = path.with_extension("part");
+    std::fs::write(&part, &lib).map_err(|e| e.to_string())?;
+    // (only Cisco's own file is kept: the same check as before loading it)
+    if let Err(e) = openh264::OpenH264API::from_blob_path(&part) {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("The downloaded decoder isn't Cisco's own ({e}), so it wasn't kept."));
+    }
+    std::fs::rename(&part, &path).map_err(|e| e.to_string())
+}
+
 /// What a clip is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipInfo {
@@ -72,7 +158,7 @@ pub fn frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
     Ok(())
 }
 
-/// MP4 / MOV: its H.264 track decoded (openh264), frames in the order they're shown.
+/// MP4 / MOV: its H.264 track decoded (Cisco's OpenH264), frames in the order they're shown.
 fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result<(), String> {
     use openh264::formats::YUVSource;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -92,7 +178,7 @@ fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
         let sets: Vec<Vec<u8>> = c.sequence_parameter_sets.iter().chain(c.picture_parameter_sets.iter()).map(|p| p.bytes.clone()).collect();
         (t.track_id(), n, fps.max(1.0), (c.length_size_minus_one as usize + 1, sets))
     };
-    let mut dec = openh264::decoder::Decoder::new().map_err(|e| e.to_string())?;
+    let mut dec = openh264::decoder::Decoder::with_api_config(h264_api()?, openh264::decoder::DecoderConfig::new()).map_err(|e| e.to_string())?;
     let (len_size, sets) = avcc;
     let mut annexb = Vec::new();
     let mut shown = 0u32;
@@ -147,6 +233,11 @@ fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
         return Err("No frames could be read from the video.".into());
     }
     Ok(())
+}
+
+/// An MP4 / MOV clip (it needs the H.264 decoder).
+pub fn is_h264_clip(path: &Path) -> bool {
+    is_mp4(path)
 }
 
 /// The clip's size, frame rate and length (reads it through once, except an MP4's header).
@@ -647,6 +738,10 @@ mod tests {
     #[ignore]
     fn a_real_clip() {
         let clip = std::path::PathBuf::from(std::env::var("VTA_VI_CLIP").unwrap());
+        set_codec_dir(std::env::temp_dir().join("vi_codec_test"));
+        if !h264_ready() {
+            download_h264(&|_, _| {}).unwrap();
+        }
         let out = std::path::PathBuf::from(std::env::var("VTA_VI_OUT").unwrap());
         let t = std::time::Instant::now();
         let info = probe(&clip).unwrap();
