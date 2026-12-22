@@ -322,6 +322,8 @@ pub struct FxStage {
     bands: Option<crate::music::Bands>,
     /// Where the sim's BGM is (seconds, in its loop), while it plays: song-timed effects follow it.
     song: Option<f32>,
+    /// The music smoothed, for what changes size with it (as the plugin).
+    smooth: crate::music::Smooth,
 }
 
 fn same_area(a: &[f32; 4], b: &[f32; 4]) -> bool {
@@ -560,6 +562,7 @@ impl FxStage {
         self.poll_textures();
         let b = crate::music::bands();
         self.bands = b.playing.then_some(b);
+        self.smooth.update(self.bands.as_ref(), dt);
         self.song = crate::creator_view::sim_song_secs();
         self.clock += dt;
         let d = dt / crate::wave::SWITCH_SECS;
@@ -664,6 +667,9 @@ impl FxStage {
         let mut bufs: [Option<SharedPixelBuffer<Px>>; 3] = [None, None, None];
         let bands = self.bands;
         let m = |band: usize| bands.map(|b| b.band(band)).unwrap_or(0.0);
+        // (sizes follow the music smoothed, as the plugin: no jitter)
+        let smooth = self.smooth;
+        let ms = |band: usize| if bands.is_some() { smooth.band(band) } else { 0.0 };
         let clock = self.clock;
         let song = self.song;
         let textures = &self.textures;
@@ -707,7 +713,7 @@ impl FxStage {
                         };
                         let Some(tex) = tex else { continue };
                         let (ps, pa) = match anim.pulse {
-                            Some((b, size, a)) => (1.0 + size * m(b), (1.0 - a + a * m(b)).max(0.0)),
+                            Some((b, size, a)) => (1.0 + size * ms(b), (1.0 - a + a * m(b)).max(0.0)),
                             None => (1.0, 1.0),
                         };
                         let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
@@ -734,7 +740,7 @@ impl FxStage {
                         let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
                         // pulse="band size alpha": size x (1 + size x value), alpha x (1 - alpha + alpha x value)
                         let (ps, pa) = match emitter.pulse {
-                            Some((b, size, alpha)) => (1.0 + size * m(b), (1.0 - alpha + alpha * m(b)).max(0.0)),
+                            Some((b, size, alpha)) => (1.0 + size * ms(b), (1.0 - alpha + alpha * m(b)).max(0.0)),
                             None => (1.0, 1.0),
                         };
                         for s in sim.sprites(emitter, alpha) {

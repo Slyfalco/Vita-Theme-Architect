@@ -1149,11 +1149,16 @@ fn sim_page_wave(c: &Creator, page: usize) -> WaveValues {
     custom.unwrap_or_else(|| crate::wave::stock(SIM_WAVES.with(|w| w.borrow().get(page).copied().unwrap_or(DEFAULT_WAVE))))
 }
 
+thread_local! {
+    /// The music smoothed for the simulator's icon pulse.
+    static ICON_SMOOTH: RefCell<crate::music::Smooth> = RefCell::new(crate::music::Smooth::default());
+}
+
 /// Shows the simulator's pages with the plugin look or the stock look: with the plugin, a page
 /// that hides its picture (`m_hideImage`) shows only its wave and effects.
 /// The theme's MusicUI this frame, as the plugin applies it: the icons' size, and the colours the
 /// icons and the status bar are multiplied by (white: unchanged).
-fn music_ui(p: &PluginData, bands: &crate::music::Bands) -> (f32, [f32; 3], [f32; 3]) {
+fn music_ui(p: &PluginData, bands: &crate::music::Bands, smooth: &crate::music::Smooth) -> (f32, [f32; 3], [f32; 3]) {
     use vta_core::plugin_settings as ps;
     // (band, numbers clamped as the plugin's band_attr: -1..10)
     let get = |key: &str| {
@@ -1162,7 +1167,13 @@ fn music_ui(p: &PluginData, bands: &crate::music::Bands) -> (f32, [f32; 3], [f32
         let nums: Vec<f32> = nums.iter().map(|v| v.clamp(-1.0, 10.0)).collect();
         Some((bands.band(b), nums))
     };
-    let scale = get("iconPulse").map(|(v, n)| 1.0 + n.first().copied().unwrap_or(0.0).clamp(-0.3, 0.3) * v).unwrap_or(1.0);
+    let scale = ps::music_ui(p, "iconPulse")
+        .and_then(|(band, n)| Some((crate::music::Bands::index(&band)?, n)))
+        .map(|(b, n)| {
+            let v = if bands.playing { smooth.band(b) } else { 0.0 };
+            1.0 + n.first().copied().unwrap_or(0.0).clamp(-1.0, 10.0).clamp(-0.3, 0.3) * v
+        })
+        .unwrap_or(1.0);
     let tint = |key: &str| {
         get(key)
             .map(|(v, n)| {
@@ -1858,7 +1869,13 @@ pub fn wire(app: &AppWindow, library: &SharedLibrary, settings: &SharedSettings)
         c.set_sim_motion_y(my);
         // MusicUI: the icons and the status bar follow the music (either preview's)
         let bands = crate::music::bands();
-        let (scale, icon, status) = STATE.with(|s| music_ui(&s.borrow().plugin, &bands));
+        // (the icons' size follows the music smoothed, as the plugin: no jitter)
+        let smooth = ICON_SMOOTH.with(|m| {
+            let mut m = m.borrow_mut();
+            m.update(bands.playing.then_some(&bands), dt);
+            *m
+        });
+        let (scale, icon, status) = STATE.with(|s| music_ui(&s.borrow().plugin, &bands, &smooth));
         c.set_sim_mu_scale(scale);
         c.set_sim_mu_icon(rgb(icon));
         c.set_sim_mu_status(rgb(status));

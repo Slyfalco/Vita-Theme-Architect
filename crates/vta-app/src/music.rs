@@ -11,6 +11,34 @@ pub const BARS: usize = 16;
 const RING: usize = 8192;
 const N: usize = 1024;
 
+/// The music as what changes size follows it (the plugin's `music_smooth`): rises over ~55 ms,
+/// settles over ~140 ms, so pulsing things swell with the beat instead of jittering.
+#[derive(Clone, Copy, Debug)]
+pub struct Smooth {
+    v: [f32; 6 + BARS],
+}
+
+impl Default for Smooth {
+    fn default() -> Smooth {
+        Smooth { v: [0.0; 6 + BARS] }
+    }
+}
+
+impl Smooth {
+    /// Once a frame: follows `b` (None: no music, it settles to 0).
+    pub fn update(&mut self, b: Option<&Bands>, dt: f32) {
+        for (i, c) in self.v.iter_mut().enumerate() {
+            let v = b.map_or(0.0, |b| b.band(i));
+            let k = if v > *c { 18.0 } else { 7.0 };
+            *c += (v - *c) * (dt * k).clamp(0.0, 1.0);
+        }
+    }
+
+    pub fn band(&self, i: usize) -> f32 {
+        self.v.get(i).copied().unwrap_or(0.0)
+    }
+}
+
 /// The bands (the plugin's `vta_music`).
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Bands {
