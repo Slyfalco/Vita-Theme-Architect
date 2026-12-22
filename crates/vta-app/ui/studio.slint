@@ -1480,13 +1480,13 @@ component AddWindow inherits Rectangle {
                         alignment: start;
                         grid := Rectangle {
                             property <bool> wide: Studio.add-kind != "particles";
-                            property <int> cols: max(2, floor((options.visible-width - 12px + 12px) / (150px + 12px)));
-                            property <length> cw: (options.visible-width - 12px - (self.cols - 1) * 12px) / self.cols;
+                            property <int> cols: max(2, floor((options.visible-width - 12px + 10px) / (118px + 10px)));
+                            property <length> cw: (options.visible-width - 12px - (self.cols - 1) * 10px) / self.cols;
                             property <length> ch: 8px + (self.cw - 16px) * 9 / 16 + 8px + Type.body-sm * 1.4 + 2px + 4.6 * Type.label-sm * 1.25 + 8px;
-                            height: ceil(Studio.add-options.length / self.cols) * (self.ch + 12px);
+                            height: ceil(Studio.add-options.length / self.cols) * (self.ch + 10px);
                             for o[i] in Studio.add-options: ExampleCard {
-                                x: mod(i, grid.cols) * (grid.cw + 12px);
-                                y: floor(i / grid.cols) * (grid.ch + 12px);
+                                x: mod(i, grid.cols) * (grid.cw + 10px);
+                                y: floor(i / grid.cols) * (grid.ch + 10px);
                                 width: grid.cw;
                                 height: grid.ch;
                                 item: o;
