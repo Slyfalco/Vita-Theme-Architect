@@ -1232,19 +1232,6 @@ fn motion_thumb(m: &motions::Motion) -> Image {
     super::rgba_image(&card)
 }
 
-/// A new animation made elsewhere (a video, a rebuilt video's layers) put on the page.
-pub(super) fn add_made(app: &AppWindow, list: Vec<XmlNode>) {
-    let page = page_no(ST.with(|s| s.borrow().page));
-    let mut last = Ok(0);
-    for n in list {
-        last = creator::edit_plugin(app, |p, _| effects::add_effect(p, page, n));
-        if last.is_err() {
-            break;
-        }
-    }
-    after_add(app, last);
-}
-
 // ------------------------------------------------------------------ the picker's pictures
 
 enum Look {

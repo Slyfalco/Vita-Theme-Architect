@@ -2538,7 +2538,8 @@ component VideoWindow inherits Rectangle {
                             edited => { Studio.video-changed(); }
                         }
                     }
-                    if root.rebuild && Studio.video-max-parts > 0: VideoNumber {
+                    // (the parts are found by themselves now: as many as move)
+                    if false: VideoNumber {
                         label: "Moving parts kept (at most)";
                         unit: "";
                         minimum: 0;

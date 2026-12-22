@@ -1,0 +1,399 @@
+//! Layered videos (`.vtl`): a clip rebuilt from pictures (backgrounds, the parts that move, what
+//! stays put on the screen) and where each one is at every step. The plugin reads the file once
+//! when its page's effects load and keeps it in memory: nothing more is read while it plays,
+//! however long that is. Song timing works as a `.vtv`'s (the same block), on its steps.
+//!
+//! `.vtl` (little endian):
+//!   0  "VTL1"          4  u16 width, u16 height (the screen it was made for: 960 x 544)
+//!   8  u32 steps       12 u32 steps a second x 1000   16 u32 flags (2, 4: song timing, as .vtv)
+//!   20 u32 loop start step                            24 u16 pictures, u16 layers   28 u32 0
+//!   32 flags & 2: the song timing block, as a .vtv's (sections in steps)
+//!   pictures: u16 w (a multiple of 16), u16 h, u32 stored bytes, then zlib of 256 x RGBA + w*h
+//!     indices (colour 0 clear)
+//!   layers, drawn in turn (later ones in front): u16 keys, u16 0, then keys x
+//!     {u32 step, u16 picture, i16 centre x, i16 centre y, u16 w, u16 h, u16 flags}: from a
+//!     key's step the layer shows that picture there (flags & 1: it's hidden instead), moving in
+//!     a straight line to the next key's place if that one shows too.
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use image::RgbaImage;
+
+use crate::video_import::Rebuilt;
+use crate::vtv::{Palette, SongTiming};
+
+/// What all of a layered video's pictures may take on the Vita (8-bit: a byte a pixel), so the
+/// plugin's picture memory has room for it beside the page's other pictures.
+pub const MAX_BYTES: u64 = 1200 * 1024;
+/// The longest side a picture may have.
+pub const MAX_SIDE: u32 = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Key {
+    pub step: u32,
+    pub picture: u16,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Layer {
+    pub keys: Vec<Key>,
+}
+
+impl Layer {
+    /// Where it is at `step` (a fraction between steps moves it on): picture, centre x, y, w, h.
+    pub fn at(&self, step: f32) -> Option<(u16, f32, f32, f32, f32)> {
+        let i = self.keys.iter().rposition(|k| k.step as f32 <= step + 1e-4)?;
+        let k = self.keys[i];
+        if k.hidden {
+            return None;
+        }
+        match self.keys.get(i + 1).filter(|n| !n.hidden && n.step > k.step) {
+            Some(n) => {
+                let f = ((step - k.step as f32) / (n.step - k.step) as f32).clamp(0.0, 1.0);
+                let l = |a: f32, b: f32| a + (b - a) * f;
+                Some((k.picture, l(k.x, n.x), l(k.y, n.y), l(k.w, n.w), l(k.h, n.h)))
+            }
+            None => Some((k.picture, k.x, k.y, k.w, k.h)),
+        }
+    }
+}
+
+/// A layered video (pictures straight RGBA, as they'll show).
+#[derive(Debug, Clone, Default)]
+pub struct Layered {
+    pub w: u32,
+    pub h: u32,
+    pub fps: f32,
+    pub count: u32,
+    pub loop_start: u32,
+    pub pictures: Vec<RgbaImage>,
+    pub layers: Vec<Layer>,
+    pub timing: Option<SongTiming>,
+}
+
+impl Layered {
+    /// What a rebuilt clip becomes: each scene's background on the camera's path, its moving
+    /// parts, then what stays put, each shown only in its own scene.
+    pub fn from_rebuilt(r: &Rebuilt) -> Layered {
+        let mut layers = Vec::new();
+        for s in &r.shots {
+            // the background, every step of the scene (the camera's path), hidden after it
+            let (bw, bh) = r.pictures[s.plate].dimensions();
+            let mut keys: Vec<Key> = s
+                .path
+                .iter()
+                .enumerate()
+                .map(|(k, p)| Key { step: s.from + k as u32, picture: s.plate as u16, x: p.0, y: p.1, w: bw as f32, h: bh as f32, hidden: false })
+                .collect();
+            // (a step that only carries the line on is left out)
+            keys = thin(keys);
+            keys.push(hide(s.to, s.plate));
+            layers.push(Layer { keys });
+            for part in &s.parts {
+                let mut keys = Vec::new();
+                for (i, k) in part.keys.iter().enumerate() {
+                    // (gone for a while: hidden until it's back)
+                    if i > 0 && k.step > part.keys[i - 1].step + 3 {
+                        keys.push(hide(part.keys[i - 1].step + 1, part.keys[i - 1].picture));
+                    }
+                    keys.push(Key { step: k.step, picture: k.picture as u16, x: k.x, y: k.y, w: k.w, h: k.h, hidden: false });
+                }
+                if let Some(l) = part.keys.last() {
+                    keys.push(hide(l.step + 1, l.picture));
+                }
+                layers.push(Layer { keys });
+            }
+            if let Some((pic, x, y)) = s.fixed {
+                let (w, h) = r.pictures[pic].dimensions();
+                let at = Key { step: s.from, picture: pic as u16, x: x as f32 + w as f32 * 0.5, y: y as f32 + h as f32 * 0.5, w: w as f32, h: h as f32, hidden: false };
+                layers.push(Layer { keys: vec![at, hide(s.to, pic)] });
+            }
+        }
+        Layered { w: 960, h: 544, fps: r.fps, count: r.count, loop_start: 0, pictures: r.pictures.clone(), layers, timing: None }
+    }
+
+    /// Step `step` drawn (straight RGBA, w x h; clear where no layer shows), as the plugin
+    /// shows it: each layer's picture stretched over its place, later ones in front.
+    pub fn draw(&self, step: f32) -> RgbaImage {
+        let mut img = RgbaImage::new(self.w, self.h);
+        let (dw, dh) = (self.w as i32, self.h as i32);
+        for l in &self.layers {
+            let Some((pic, cx, cy, w, h)) = l.at(step) else { continue };
+            let Some(p) = self.pictures.get(pic as usize) else { continue };
+            let (pw, ph) = p.dimensions();
+            let (x0, y0) = ((cx - w * 0.5).round() as i32, (cy - h * 0.5).round() as i32);
+            let (wi, hi) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
+            for y in y0.max(0)..(y0 + hi).min(dh) {
+                let sy = (((y - y0) as f32 + 0.5) * ph as f32 / hi as f32) as u32;
+                for x in x0.max(0)..(x0 + wi).min(dw) {
+                    let sx = (((x - x0) as f32 + 0.5) * pw as f32 / wi as f32) as u32;
+                    let s = p.get_pixel(sx.min(pw - 1), sy.min(ph - 1));
+                    if s[3] == 0 {
+                        continue;
+                    }
+                    let d = img.get_pixel_mut(x as u32, y as u32);
+                    if s[3] == 255 {
+                        *d = *s;
+                    } else {
+                        let a = s[3] as u32;
+                        for c in 0..3 {
+                            d[c] = ((s[c] as u32 * a + d[c] as u32 * (255 - a)) / 255) as u8;
+                        }
+                        d[3] = d[3].max(s[3]);
+                    }
+                }
+            }
+        }
+        img
+    }
+
+    /// What its pictures take on the Vita (a byte a pixel and a palette each).
+    pub fn picture_bytes(&self) -> u64 {
+        self.pictures.iter().map(|p| stored_w(p.width()) as u64 * p.height() as u64 + 1024).sum()
+    }
+
+    /// Its pictures made to fit the Vita: no side over `MAX_SIDE`, and all of them together
+    /// within `MAX_BYTES` (the biggest made smaller first; they're drawn at the same size).
+    pub fn fit_pictures(&mut self) {
+        for p in &mut self.pictures {
+            let (w, h) = p.dimensions();
+            if w.max(h) > MAX_SIDE {
+                let k = MAX_SIDE as f32 / w.max(h) as f32;
+                *p = image::imageops::resize(p, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle);
+            }
+        }
+        // (all of them a little smaller alike, until they fit: the screen size of each stays)
+        for _ in 0..8 {
+            let total = self.picture_bytes();
+            if total <= MAX_BYTES {
+                break;
+            }
+            let k = (MAX_BYTES as f32 / total as f32).sqrt() * 0.97;
+            for p in &mut self.pictures {
+                let (w, h) = p.dimensions();
+                let (nw, nh) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+                if (nw, nh) != (w, h) && w > 8 {
+                    *p = image::imageops::resize(p, nw, nh, image::imageops::FilterType::Triangle);
+                }
+            }
+        }
+    }
+}
+
+fn hide(step: u32, picture: usize) -> Key {
+    Key { step, picture: picture as u16, x: 0.0, y: 0.0, w: 0.0, h: 0.0, hidden: true }
+}
+
+/// Leaves out keys that lie on the straight line between their neighbours (within half a px).
+fn thin(keys: Vec<Key>) -> Vec<Key> {
+    if keys.len() < 3 {
+        return keys;
+    }
+    let mut out = vec![keys[0]];
+    for i in 1..keys.len() - 1 {
+        let (a, k, b) = (*out.last().unwrap(), keys[i], keys[i + 1]);
+        let f = (k.step - a.step) as f32 / (b.step - a.step).max(1) as f32;
+        let off = (k.x - (a.x + (b.x - a.x) * f)).abs().max((k.y - (a.y + (b.y - a.y) * f)).abs());
+        if off > 0.5 || k.picture != a.picture {
+            out.push(k);
+        }
+    }
+    out.push(*keys.last().unwrap());
+    out
+}
+
+/// A picture's width as stored: a multiple of 16 (it's resized to it; drawn at its own size).
+fn stored_w(w: u32) -> u32 {
+    w.div_ceil(16).max(1) * 16
+}
+
+fn u16_at(b: &[u8], i: usize) -> Option<u16> {
+    b.get(i..i + 2).map(|v| u16::from_le_bytes([v[0], v[1]]))
+}
+
+fn u32_at(b: &[u8], i: usize) -> Option<u32> {
+    b.get(i..i + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+}
+
+/// Writes `v` (its pictures fitted first) as a `.vtl`.
+pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
+    if v.pictures.is_empty() || v.pictures.len() > u16::MAX as usize || v.layers.len() > u16::MAX as usize || v.count == 0 {
+        return Err("Nothing to save.".into());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"VTL1");
+    out.extend_from_slice(&(v.w as u16).to_le_bytes());
+    out.extend_from_slice(&(v.h as u16).to_le_bytes());
+    out.extend_from_slice(&v.count.to_le_bytes());
+    out.extend_from_slice(&((v.fps * 1000.0).round() as u32).to_le_bytes());
+    let flags: u32 = match &v.timing {
+        Some(t) if t.own => 6,
+        Some(_) => 2,
+        None => 0,
+    };
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&v.loop_start.to_le_bytes());
+    out.extend_from_slice(&(v.pictures.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(v.layers.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    if let Some(t) = &v.timing {
+        out.extend_from_slice(&t.bytes());
+    }
+    for p in &v.pictures {
+        let (w, h) = p.dimensions();
+        let sw = stored_w(w);
+        let img = if sw != w { image::imageops::resize(p, sw, h, image::imageops::FilterType::Triangle) } else { p.clone() };
+        let mut pal = Palette::new(&[img.as_raw().as_slice()]);
+        let mut raw = Vec::with_capacity(1024 + (sw * h) as usize);
+        raw.extend_from_slice(&pal_rgba(&pal));
+        raw.extend(img.pixels().map(|px| pal.index(&px.0)));
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+        z.write_all(&raw).map_err(|e| e.to_string())?;
+        let packed = z.finish().map_err(|e| e.to_string())?;
+        out.extend_from_slice(&(sw as u16).to_le_bytes());
+        out.extend_from_slice(&(h as u16).to_le_bytes());
+        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&packed);
+    }
+    for l in &v.layers {
+        out.extend_from_slice(&(l.keys.len().min(u16::MAX as usize) as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        for k in l.keys.iter().take(u16::MAX as usize) {
+            out.extend_from_slice(&k.step.to_le_bytes());
+            out.extend_from_slice(&k.picture.to_le_bytes());
+            out.extend_from_slice(&(k.x.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+            out.extend_from_slice(&(k.y.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+            out.extend_from_slice(&(k.w.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
+            out.extend_from_slice(&(k.h.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
+            out.extend_from_slice(&(k.hidden as u16).to_le_bytes());
+        }
+    }
+    let tmp = path.with_extension("vtl.part");
+    std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// The palette as stored (256 x RGBA).
+fn pal_rgba(p: &Palette) -> Vec<u8> {
+    p.rgba().to_vec()
+}
+
+/// Reads a `.vtl` (its pictures unpacked to straight RGBA).
+pub fn read(path: &Path) -> Option<Layered> {
+    let b = std::fs::read(path).ok()?;
+    if b.get(0..4)? != b"VTL1" {
+        return None;
+    }
+    let (w, h, count) = (u16_at(&b, 4)? as u32, u16_at(&b, 6)? as u32, u32_at(&b, 8)?);
+    let fps = u32_at(&b, 12)? as f32 / 1000.0;
+    let flags = u32_at(&b, 16)?;
+    let loop_start = u32_at(&b, 20)?;
+    let (np, nl) = (u16_at(&b, 24)? as usize, u16_at(&b, 26)? as usize);
+    let mut at = 32;
+    let mut timing = None;
+    if flags & 2 != 0 {
+        let n = (u32_at(&b, at + 12)? as usize).min(crate::vtv::MAX_SECTIONS);
+        let mut t = SongTiming::parse(b.get(at..at + 16 + n * 16)?, count)?;
+        t.own = flags & 4 != 0;
+        timing = Some(t);
+        at += 16 + n * 16;
+    }
+    let mut pictures = Vec::with_capacity(np);
+    for _ in 0..np {
+        let (pw, ph, n) = (u16_at(&b, at)? as u32, u16_at(&b, at + 2)? as u32, u32_at(&b, at + 4)? as usize);
+        let packed = b.get(at + 8..at + 8 + n)?;
+        at += 8 + n;
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(packed).read_to_end(&mut raw).ok()?;
+        if raw.len() != 1024 + (pw * ph) as usize {
+            return None;
+        }
+        let (pal, idx) = raw.split_at(1024);
+        let px: Vec<u8> = idx.iter().flat_map(|&i| pal[i as usize * 4..i as usize * 4 + 4].iter().copied()).collect();
+        pictures.push(RgbaImage::from_raw(pw, ph, px)?);
+    }
+    let mut layers = Vec::with_capacity(nl);
+    for _ in 0..nl {
+        let n = u16_at(&b, at)? as usize;
+        at += 4;
+        let mut keys = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k = b.get(at..at + 16)?;
+            let i16_at = |i: usize| i16::from_le_bytes([k[i], k[i + 1]]) as f32;
+            let u16k = |i: usize| u16::from_le_bytes([k[i], k[i + 1]]);
+            keys.push(Key {
+                step: u32::from_le_bytes([k[0], k[1], k[2], k[3]]),
+                picture: u16k(4),
+                x: i16_at(6),
+                y: i16_at(8),
+                w: u16k(10) as f32,
+                h: u16k(12) as f32,
+                hidden: u16k(14) & 1 != 0,
+            });
+            at += 16;
+        }
+        layers.push(Layer { keys });
+    }
+    Some(Layered { w, h, fps, count, loop_start, pictures, layers, timing })
+}
+
+/// The size of each picture in a `.vtl` (headers only: nothing unpacked).
+pub fn picture_sizes(path: &Path) -> Option<Vec<(u32, u32)>> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hd = [0u8; 32];
+    f.read_exact(&mut hd).ok()?;
+    if &hd[0..4] != b"VTL1" {
+        return None;
+    }
+    let np = u16_at(&hd, 24)? as usize;
+    if u32_at(&hd, 16)? & 2 != 0 {
+        let mut top = [0u8; 16];
+        f.read_exact(&mut top).ok()?;
+        let n = (u32_at(&top, 12)? as usize).min(crate::vtv::MAX_SECTIONS);
+        f.seek(SeekFrom::Current((n * 16) as i64)).ok()?;
+    }
+    let mut out = Vec::with_capacity(np);
+    for _ in 0..np {
+        let mut p = [0u8; 8];
+        f.read_exact(&mut p).ok()?;
+        out.push((u16_at(&p, 0)? as u32, u16_at(&p, 2)? as u32));
+        f.seek(SeekFrom::Current(u32_at(&p, 4)? as i64)).ok()?;
+    }
+    Some(out)
+}
+
+/// Gives an existing layered video new song timing (None: none), keeping the rest as it is.
+pub fn set_timing(path: &Path, timing: Option<&SongTiming>) -> Result<(), String> {
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    if b.get(0..4) != Some(b"VTL1".as_slice()) {
+        return Err("Not a layered video the plugin plays.".into());
+    }
+    let short = || "The layered video is cut short.".to_string();
+    let flags = u32_at(&b, 16).ok_or_else(short)?;
+    let mut rest = 32;
+    if flags & 2 != 0 {
+        let n = (u32_at(&b, 44).ok_or_else(short)? as usize).min(crate::vtv::MAX_SECTIONS);
+        rest += 16 + n * 16;
+    }
+    let mut out = b.get(..32).ok_or_else(short)?.to_vec();
+    let flags = (flags & !6) | match timing {
+        Some(t) if t.own => 6,
+        Some(_) => 2,
+        None => 0,
+    };
+    out[16..20].copy_from_slice(&flags.to_le_bytes());
+    if let Some(t) = timing {
+        out.extend_from_slice(&t.bytes());
+    }
+    out.extend_from_slice(b.get(rest..).ok_or_else(short)?);
+    let tmp = path.with_extension("vtl.part");
+    std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}

@@ -534,7 +534,8 @@ impl Anim {
     }
 
     pub fn is_video(&self) -> bool {
-        self.image.to_ascii_lowercase().ends_with(".vtv")
+        let i = self.image.to_ascii_lowercase();
+        i.ends_with(".vtv") || i.ends_with(".vtl")
     }
 
     /// Sprites it uses (`x->max`): one per copy, or a tiling's grid.

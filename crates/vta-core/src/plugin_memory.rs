@@ -196,6 +196,14 @@ pub fn effect_cost(node: &XmlNode, file: &dyn Fn(&str) -> Option<PathBuf>) -> Co
             let rowb = 2 * ((w + 16) & !15);
             c.own = video_cost(w, h, ((biggest + 15) & !15) + rowb + VID_ZMEM) + round4k((count as u64 + 1) * 4);
         }
+        "vtl" => {
+            // a layered video: all its pictures, kept while it shows (nothing read as it plays)
+            let Some(sizes) = crate::vtl::picture_sizes(&path) else {
+                c.problem = Some(format!("{image} isn't a layered video the plugin reads"));
+                return c;
+            };
+            c.own = round4k(sizes.iter().map(|&(w, h)| w as u64 * h as u64 + 1024 + 64).sum::<u64>() + OWN_SLACK);
+        }
         "png" if stream => {
             let Some((w, h, ..)) = png_header(&bytes) else {
                 c.problem = Some(format!("{image} isn't a PNG"));

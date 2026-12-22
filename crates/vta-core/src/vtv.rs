@@ -56,9 +56,11 @@ pub fn parse_info(hd: &[u8]) -> Option<Info> {
     ok.then_some(i)
 }
 
-/// An open video, read a frame at a time.
+/// An open video, read a frame at a time. A layered video (`.vtl`) opens too: its frames are
+/// drawn from its layers.
 pub struct Reader {
-    file: File,
+    file: Option<File>,
+    layered: Option<crate::vtl::Layered>,
     pub info: Info,
     offsets: Vec<u32>,
     /// (frames that share data) each frame's size
@@ -72,6 +74,11 @@ impl Reader {
         let mut file = File::open(path).ok()?;
         let mut hd = [0u8; 32];
         file.read_exact(&mut hd).ok()?;
+        if &hd[0..4] == b"VTL1" {
+            let v = crate::vtl::read(path)?;
+            let info = Info { w: v.w, h: v.h, count: v.count, fps: v.fps, loop_start: v.loop_start };
+            return Some(Reader { file: None, timing: v.timing.clone(), layered: Some(v), info, offsets: Vec::new(), sizes: None });
+        }
         let info = parse_info(&hd)?;
         let shared = u32_at(&hd, 16) & 1 != 0;
         let n = info.count as usize + 1 + if shared { info.count as usize } else { 0 };
@@ -90,11 +97,19 @@ impl Reader {
             b.extend(rest);
             timing = SongTiming::parse(&b, info.count).map(|t| SongTiming { own: u32_at(&hd, 16) & 4 != 0, ..t });
         }
-        Some(Reader { file, info, offsets: offsets.to_vec(), sizes: shared.then(|| sizes.to_vec()), timing })
+        Some(Reader { file: Some(file), layered: None, info, offsets: offsets.to_vec(), sizes: shared.then(|| sizes.to_vec()), timing })
+    }
+
+    /// A layered video (its frames are drawn).
+    pub fn is_layered(&self) -> bool {
+        self.layered.is_some()
     }
 
     /// Frame `f` as straight RGBA (w x h). None if it can't be read.
     pub fn frame(&mut self, f: u32) -> Option<Vec<u8>> {
+        if let Some(v) = &self.layered {
+            return (f < v.count).then(|| v.draw(f as f32).into_raw());
+        }
         let at = *self.offsets.get(f as usize)?;
         let n = match &self.sizes {
             Some(sz) => *sz.get(f as usize)? as usize,
@@ -103,9 +118,10 @@ impl Reader {
         if n < 8 || n > 8 + 1024 + (MAX_W * MAX_H) as usize + 65536 {
             return None;
         }
-        self.file.seek(SeekFrom::Start(at as u64)).ok()?;
+        let file = self.file.as_mut()?;
+        file.seek(SeekFrom::Start(at as u64)).ok()?;
         let mut packed = vec![0u8; n];
-        self.file.read_exact(&mut packed).ok()?;
+        file.read_exact(&mut packed).ok()?;
         let (kind, bytes) = (u32_at(&packed, 0) & 0xFFFF, u32_at(&packed, 4) & 0xFF_FFFF);
         if bytes as usize != n - 8 {
             return None;
@@ -163,7 +179,12 @@ impl Palette {
         Palette { nq, rgba, cache: Default::default() }
     }
 
-    fn index(&mut self, p: &[u8]) -> u8 {
+    /// Its colours (256 x RGBA, colour 0 clear).
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    pub fn index(&mut self, p: &[u8]) -> u8 {
         if p[3] < CLEAR {
             return 0;
         }
@@ -296,6 +317,9 @@ fn head(info: &Info, frames: &[(u64, u32)], end: u64, shared: bool, timing: Opti
 /// Gives an existing video new song timing (None: none), keeping its frames.
 pub fn set_timing(path: &Path, timing: Option<&SongTiming>) -> Result<(), String> {
     let all = std::fs::read(path).map_err(|e| e.to_string())?;
+    if all.get(0..4) == Some(b"VTL1".as_slice()) {
+        return crate::vtl::set_timing(path, timing);
+    }
     let info = parse_info(&all).ok_or("Not a video the plugin plays.")?;
     let n = info.count as usize;
     let flags = u32_at(&all, 16);
@@ -361,7 +385,7 @@ impl VSection {
 }
 
 impl SongTiming {
-    fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut b = Vec::new();
         for v in self.bgm {
             b.extend_from_slice(&v.to_le_bytes());
@@ -377,7 +401,7 @@ impl SongTiming {
         b
     }
 
-    fn parse(b: &[u8], count: u32) -> Option<SongTiming> {
+    pub(crate) fn parse(b: &[u8], count: u32) -> Option<SongTiming> {
         let f = |i: usize| -> Option<f32> { b.get(i..i + 4).map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]])) };
         let bgm = [f(0)?, f(4)?, f(8)?];
         let n = (b.get(12..16).map(|_| u32_at(b, 12))? as usize).min(MAX_SECTIONS);

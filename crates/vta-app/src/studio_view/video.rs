@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::*;
-use vta_core::anim::{self, Anim, Ease, Key, Loop, Track};
-use vta_core::video_import::{self as vi, Rebuilt, VideoOptions};
+use vta_core::anim::{self, Anim};
+use vta_core::video_import::{self as vi, VideoOptions};
 
 struct Job {
     path: PathBuf,
@@ -17,7 +17,7 @@ struct Job {
     replace: Option<i32>,
     cancel: Arc<AtomicBool>,
     /// (rebuild) what the clip came apart into
-    rebuilt: Option<Arc<Rebuilt>>,
+    rebuilt: Option<PathBuf>,
     /// Its first frame (320 x 184), for the picture in the window.
     first: Option<image::RgbaImage>,
     /// Editing an existing video's timing (the clip is the video: its frames stay).
@@ -57,7 +57,7 @@ fn pick_clip(ours: bool) -> Option<PathBuf> {
     }
     let mut kinds: Vec<&str> = vi::EXTENSIONS.to_vec();
     if ours {
-        kinds.push("vtv");
+        kinds.extend(["vtv", "vtl"]);
     }
     rfd::FileDialog::new()
         .set_title("Choose a video clip")
@@ -361,7 +361,12 @@ fn checker(img: &mut image::RgbaImage) {
 /// The timeline is in use: a video (not a rebuild), on the theme's music or its own time.
 fn on_timeline(app: &AppWindow) -> bool {
     let s = app.global::<Studio>();
-    s.get_video_window() == 1 && (!s.get_video_fit() || creator::theme_song_loop().is_some())
+    match s.get_video_window() {
+        1 => !s.get_video_fit() || creator::theme_song_loop().is_some(),
+        // (taken apart: on the music only, the layers' own time is the clip's)
+        2 => s.get_video_fit() && creator::theme_song_loop().is_some(),
+        _ => false,
+    }
 }
 
 /// The options as the window shows them.
@@ -445,13 +450,14 @@ pub(super) fn changed(app: &AppWindow) {
         return;
     }
     if s.get_video_window() == 2 {
+        let what = "a background for each scene (following the camera), what stays put on the screen, and the parts that move, at the Vita's full 960 x 544";
         s.set_video_estimate(
-            format!(
-                "Takes {:.1} s of the clip apart: a still background (scrolling if the clip pans) and up to {} moving part{}.",
-                o.end - o.start,
-                s.get_video_parts(),
-                if s.get_video_parts() == 1 { "" } else { "s" }
-            )
+            if want {
+                let clips = timeline::clips().len();
+                format!("{clips} clip{} on the music. The part of the clip they use is taken apart into {what}.", if clips == 1 { "" } else { "s" })
+            } else {
+                format!("Takes {:.1} s of the clip apart into {what}.", o.end - o.start)
+            }
             .into(),
         );
         return;
@@ -541,7 +547,20 @@ fn go(app: &AppWindow) {
     s.set_video_progress(0.0);
     let rebuild = s.get_video_window() == 2;
     s.set_video_status(if rebuild { "Taking it apart..." } else { "Making the video..." }.into());
-    let parts = s.get_video_parts().max(0) as usize;
+    // (taken apart on the timeline: the whole stretch of the clip its pieces use, then each
+    // piece's steps put on the music as the timeline has them)
+    let on_music = (rebuild && on_timeline(app) && timeline::is_open()).then(|| {
+        let clips = timeline::clips();
+        let (_, plan) = timeline::plan(&clips);
+        (clips, plan)
+    });
+    let (from, to) = match &on_music {
+        Some((clips, _)) if !clips.is_empty() => {
+            let used: Vec<[f32; 2]> = clips.iter().map(|c| c.used()).collect();
+            (used.iter().map(|u| u[0]).fold(f32::MAX, f32::min), used.iter().map(|u| u[1]).fold(0.0, f32::max))
+        }
+        _ => (o.start, o.end),
+    };
     let weak = app.as_weak();
     std::thread::spawn(move || {
         let progress = {
@@ -564,29 +583,77 @@ fn go(app: &AppWindow) {
         };
         let stop = || cancel.load(Ordering::Relaxed);
         if rebuild {
-            let r = vi::rebuild(&path, o.start, o.end, parts, &progress, &stop);
+            let made = vi::rebuild(&path, from, to, &progress, &stop).and_then(|r| {
+                let mut v = vta_core::vtl::Layered::from_rebuilt(&r);
+                v.fit_pictures();
+                if let Some((clips, plan)) = &on_music {
+                    let step = |t: f32| ((t - from) * v.fps).round().clamp(0.0, v.count as f32) as u32;
+                    let mut sections: Vec<vta_core::vtv::VSection> = clips
+                        .iter()
+                        .map(|c| {
+                            let u = c.used();
+                            let (a, b) = (step(u[0]), step(u[1]));
+                            vta_core::vtv::VSection { song: c.song, frames: [a, b.max(a + 1).min(v.count)] }
+                        })
+                        .collect();
+                    sections.extend(plan.gaps.iter().map(|g| vta_core::vtv::VSection { song: *g, frames: [0, 0] }));
+                    v.timing = Some(vta_core::vtv::SongTiming { bgm: plan.bgm, sections, own: plan.own });
+                }
+                let dir = std::env::temp_dir().join("vta_studio");
+                let _ = std::fs::create_dir_all(&dir);
+                let out = dir.join(format!("{}_{}.vtl", clip_stem(&path), std::process::id() ^ v.count));
+                vta_core::vtl::write(&out, &v)?;
+                let parts: usize = r.shots.iter().map(|s| s.parts.len()).sum();
+                let thumb = vi::cover(&v.draw(0.0), 320, 184);
+                // how close it comes: every half second drawn from the layers against the clip
+                let mut errs: Vec<f64> = Vec::new();
+                let mut next = from;
+                let _ = vi::frames(&path, &mut |t, img| {
+                    if stop() || t > to {
+                        return false;
+                    }
+                    if t + 1e-3 >= next {
+                        let real = vi::cover(img, 960, 544);
+                        let made = v.draw(((t - from) * v.fps).min(v.count as f32 - 1.0));
+                        let d: u64 = real.pixels().zip(made.pixels()).step_by(7).map(|(p, q)| (0..3).map(|c| (p[c] as i32 - q[c] as i32).unsigned_abs() as u64).sum::<u64>()).sum();
+                        errs.push(d as f64 / ((960 * 544 / 7) * 3) as f64);
+                        next += 0.5;
+                    }
+                    true
+                });
+                errs.sort_by(|a, b| a.total_cmp(b));
+                let typical = errs.get(errs.len() / 2).copied().unwrap_or(0.0);
+                Ok((out, r.shots.len(), parts, v.picture_bytes(), thumb, typical))
+            });
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(app) = weak.upgrade() else { return };
                 let s = app.global::<Studio>();
                 s.set_video_busy(false);
-                match r {
-                    Ok(r) => {
+                match made {
+                    Ok((out, shots, parts, bytes, thumb, typical)) => {
+                        // (the clip's own frames against the layers: average difference 0..255)
+                        let close = if typical < 4.0 {
+                            "It looks just like the clip."
+                        } else if typical < 9.0 {
+                            "It looks close to the clip."
+                        } else if typical < 16.0 {
+                            "It's a rough copy of the clip: parts of it don't match."
+                        } else {
+                            "It doesn't come out like the clip (it isn't a background with things moving over it): add it as a normal video instead."
+                        };
                         s.set_video_status(
                             format!(
-                                "Came apart into a background{} and {} moving part{}. It loops every {:.1} s.",
-                                if r.scroll != [0.0; 2] { " that scrolls" } else { "" },
-                                r.parts.len(),
-                                if r.parts.len() == 1 { "" } else { "s" },
-                                r.cycle
+                                "{close} Came apart into {}{parts} moving part{}. Its pictures take {} KB of the Vita's memory, read once when the page loads: nothing more is read while it plays.",
+                                if shots > 1 { format!("{shots} scenes and ") } else { String::new() },
+                                if parts == 1 { "" } else { "s" },
+                                bytes / 1024
                             )
                             .into(),
                         );
-                        let (w, h) = r.plate.dimensions();
-                        let thumb = vi::cover(&r.plate, 320, 184.min(h * 320 / w.max(1)).max(1));
                         s.set_video_thumb(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(thumb.as_raw(), thumb.width(), thumb.height())));
                         JOB.with(|j| {
                             if let Some(j) = j.borrow_mut().as_mut() {
-                                j.rebuilt = Some(Arc::new(r));
+                                j.rebuilt = Some(out);
                             }
                         });
                         s.set_video_ready(true);
@@ -813,7 +880,8 @@ fn placement(moves: bool, layer: i32, keyed: bool) -> (Attach, bool, bool) {
 fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool, keyed: bool, moves: bool, layer: i32) {
     let (attach, front, hide_wave) = placement(moves, layer, keyed);
     let replace = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.replace));
-    let name = theme_picture_name(&format!("vid_{stem}.vtv"), made);
+    let kind = made.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).filter(|e| e == "vtl").unwrap_or_else(|| "vtv".into());
+    let name = theme_picture_name(&format!("vid_{stem}.{kind}"), made);
     let file = made.to_string_lossy().into_owned();
     let timing = vta_core::anim::Timing { song: fit, from: 0.0, to: None };
     if let Some(id) = replace {
@@ -854,107 +922,13 @@ fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool, keyed: bool, m
     });
 }
 
-/// The rebuilt layers put on the page: the background, then each moving part.
+/// The layered video put on the page, as one effect (like a video).
 fn add_layers(app: &AppWindow) {
-    let Some(r) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.rebuilt.clone())) else { return };
+    let Some(made) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.rebuilt.clone())) else { return };
     let s = app.global::<Studio>();
-    let fit = s.get_video_fit();
-    let music = creator::theme_song_loop().filter(|_| fit);
-    // (it plays at its own speed: following the music, its time is the song's)
-    let k = 1.0f32;
-    let timing = vta_core::anim::Timing { song: fit, from: 0.0, to: None };
     let stem = JOB.with(|j| j.borrow().as_ref().map(|j| clip_stem(&j.path))).unwrap_or_else(|| "video".into());
-    let mut nodes = Vec::new();
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    // the background: full screen, or tiles that scroll when it pans
-    let (pw, ph) = r.plate.dimensions();
-    let plate = image::DynamicImage::ImageRgba8(r.plate.clone());
-    let want = format!("rb_{stem}_bg.png");
-    let Ok((made, w, h)) = super::anim::plugin_picture(plate, 1024, 1024, &want) else {
-        return crate::show_toast(app, "Couldn't make the background picture.", true);
-    };
-    let bg_name = theme_picture_name(&want, &made);
-    files.push((bg_name.clone(), made));
-    // (it was taken apart at 480 x 272: twice that on the screen, whatever size it's saved at)
-    let _ = (w, h);
-    let (bw, bh) = (pw as f32 * 2.0, ph as f32 * 2.0);
-    let mut bg = if r.scroll != [0.0; 2] {
-        // (its left edge on the screen's at the start, as the clip's first frame shows it)
-        let mut a = anim::new_anim(&bg_name, bw * 0.5, bh * 0.5, bw, bh);
-        a.tile = true;
-        a.scroll = r.scroll;
-        // (the music going back to its loop point moves the tiles back by whole tiles: no jump)
-        if let Some(l) = music {
-            super::anim::fit_scroll(&mut a, l.length() as f32);
-        }
-        a
-    } else if !r.path.is_empty() {
-        // (the camera moves about: the background follows its path, then starts again)
-        let mut a = anim::new_anim(&bg_name, r.path[0].1, r.path[0].2, bw, bh);
-        let keys: Vec<Key> = r.path.iter().take(anim::KEYS).map(|p| Key { t: (p.0 * k * 1000.0).round() / 1000.0, x: p.1, y: p.2, w: bw, h: bh, alpha: 1.0, ease: Ease::Linear, ..anim::FIRST_KEY }).collect();
-        let mut keys = keys;
-        keys[0].t = 0.0;
-        if keys.len() < anim::KEYS && keys.last().is_some_and(|l| l.t < r.cycle * k - 0.05) {
-            keys.push(Key { t: r.cycle * k, ..*keys.last().unwrap() });
-        }
-        a.tracks = vec![Track { keys, looping: Loop::Repeat, ..Track::default() }];
-        a
-    } else {
-        anim::new_anim(&bg_name, 480.0, 272.0, 960.0, 544.0)
-    };
-    (bg.attach, bg.hide_wave, bg.timing) = (Attach::BehindImage, true, timing);
-    nodes.push(anim::anim_node(&bg));
-    // the moving parts, each on its path over the clip's loop
-    let cycle = r.cycle * k;
-    for (i, part) in r.parts.iter().enumerate() {
-        let want = format!("rb_{stem}_{}.png", i + 1);
-        let pic = image::DynamicImage::ImageRgba8(part.picture.clone());
-        let Ok((made, ..)) = super::anim::plugin_picture(pic, 256, 256, &want) else { continue };
-        let name = theme_picture_name(&want, &made);
-        files.push((name.clone(), made));
-        let mut keys: Vec<Key> = Vec::new();
-        let at = |t: f32, (x, y, w, h): (f32, f32, f32, f32), alpha: f32, ease: Ease| Key { t: (t * k * 1000.0).round() / 1000.0, x, y, w, h, alpha, ease, ..anim::FIRST_KEY };
-        let first = part.keys[0];
-        let last = *part.keys.last().unwrap();
-        let place = |p: &(f32, f32, f32, f32, f32)| (p.1, p.2, p.3, p.4);
-        if first.0 > 0.05 {
-            keys.push(at(0.0, place(&first), 0.0, Ease::Step));
-        }
-        for p in part.keys.iter().take(anim::KEYS - 3) {
-            keys.push(at(p.0, place(p), 1.0, Ease::Linear));
-        }
-        if last.0 * k < cycle - 0.1 && keys.len() + 2 <= anim::KEYS {
-            keys.last_mut().unwrap().ease = Ease::Step;
-            keys.push(at(last.0 + 0.05, place(&last), 0.0, Ease::Step));
-            keys.push(Key { t: cycle, ..at(last.0, place(&last), 0.0, Ease::Step) });
-        }
-        keys[0].t = 0.0;
-        let mut a = anim::new_anim(&name, 0.0, 0.0, 1.0, 1.0);
-        a.tracks = vec![Track { keys, looping: Loop::Repeat, ..Track::default() }];
-        (a.attach, a.timing) = (Attach::BehindImage, timing);
-        nodes.push(anim::anim_node(&a));
-    }
-    // what stays put on the screen (a HUD), in front of the rest
-    if let Some((pic, x, y)) = &r.fixed {
-        let want = format!("rb_{stem}_still.png");
-        if let Ok((made, ..)) = super::anim::plugin_picture(image::DynamicImage::ImageRgba8(pic.clone()), 512, 512, &want) {
-            let name = theme_picture_name(&want, &made);
-            files.push((name.clone(), made));
-            let (w, h) = (pic.width() as f32 * 2.0, pic.height() as f32 * 2.0);
-            let mut a = anim::new_anim(&name, *x as f32 * 2.0 + w * 0.5, *y as f32 * 2.0 + h * 0.5, w, h);
-            (a.attach, a.timing) = (Attach::BehindImage, timing);
-            nodes.push(anim::anim_node(&a));
-        }
-    }
     s.set_video_window(0);
-    recorded(app, "Rebuild a video from layers".into(), None, || {
-        creator::edit_plugin(app, |_, map| {
-            for (n, p) in &files {
-                map.insert(n.clone(), p.to_string_lossy().into_owned());
-            }
-        });
-        super::anim::add_made(app, nodes);
-    });
+    add_video(app, &made, &format!("{stem}_layers"), s.get_video_fit(), false, s.get_video_moves(), s.get_video_layer());
 }
 
 /// Hooks up the video window's buttons.

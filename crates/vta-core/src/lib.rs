@@ -27,6 +27,7 @@ pub mod home_anim;
 pub mod vita_wave_stock;
 pub mod waverender;
 pub mod vtv;
+pub mod vtl;
 pub mod video_import;
 mod xml_util;
 pub mod vita;
