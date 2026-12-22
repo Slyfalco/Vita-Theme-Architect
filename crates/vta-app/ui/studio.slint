@@ -290,6 +290,10 @@ export global Studio {
     // icons / 1 in front of them
     in-out property <bool> video-moves;
     in-out property <int> video-layer;
+    // its music reaction: 0 off, then bass, beat, mids, treble, loudness; how much it grows and fades
+    in-out property <int> video-react;
+    in-out property <float> video-react-size: 0.3;
+    in-out property <float> video-react-alpha;
     in property <int> video-max-parts: 3;
     in property <bool> video-busy;
     in property <float> video-progress;
@@ -2482,6 +2486,28 @@ component VideoWindow inherits Rectangle {
                                 selected: Studio.video-layer == 1;
                                 clicked => { Studio.video-layer = 1; Studio.video-changed(); }
                             }
+                        }
+                    }
+                    if !root.rebuild && !Studio.video-retime: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Reacts to the music"; color: Palette.text-mid; font-size: Type.body-sm; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for name[i] in ["Off", "Bass", "Beat", "Mids", "Treble", "Loudness"]: Segment {
+                                text: name;
+                                selected: Studio.video-react == i;
+                                clicked => { Studio.video-react = i; Studio.video-changed(); }
+                            }
+                        }
+                        if Studio.video-react > 0: VideoSlider {
+                            label: "Grows with it";
+                            value <=> Studio.video-react-size;
+                            edited => { Studio.video-changed(); }
+                        }
+                        if Studio.video-react > 0: VideoSlider {
+                            label: "Fades with it";
+                            value <=> Studio.video-react-alpha;
+                            edited => { Studio.video-changed(); }
                         }
                     }
                     if root.rebuild && Studio.video-max-parts > 0: VideoNumber {

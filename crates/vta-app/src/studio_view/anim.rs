@@ -74,6 +74,15 @@ const SHOW_DEFS: &[Def] = &[
     switch("an.after_fade", "Waits for the page to fade in", SHOWS),
 ];
 
+const MUSIC_G: &str = "WITH THE MUSIC";
+/// The bands a music reaction can follow, as the choice lists them (the bands' numbers).
+const REACT_BANDS: [Option<usize>; 6] = [None, Some(1), Some(4), Some(2), Some(3), Some(0)];
+const REACT_DEFS: &[Def] = &[
+    choice("an.react", "Reacts to", MUSIC_G, &["Nothing", "Bass", "Beat", "Mids", "Treble", "Loudness"]),
+    num("an.react.size", "Grows with it", MUSIC_G, 0.0, 2.0, 0.01, "").tip("How much bigger it gets when the music is strong: 0.3 is up to 30% bigger."),
+    num("an.react.alpha", "Fades with it", MUSIC_G, 0.0, 1.0, 0.01, "").tip("0: always fully shown; 1: shows only as strongly as the music."),
+];
+
 const TIME_DEFS: &[Def] = &[
     switch("t.song", "Follows the music", TIME).tip("Its time is the theme music's: it stays with the song every time the song loops."),
     num("t.from", "Starts at", TIME, 0.0, 3600.0, 0.05, "s").tip("The song's time it comes in (its path starts here)."),
@@ -302,6 +311,18 @@ fn anim_rows(a: &Anim) -> Vec<StudioField> {
         };
         out.push(row(d, v, Color::default(), false, Vec::new()));
     }
+    let pick = a.pulse.and_then(|p| REACT_BANDS.iter().position(|b| *b == Some(p.0))).unwrap_or(0);
+    for d in REACT_DEFS {
+        let v = match d.key {
+            "an.react" => pick as f32,
+            "an.react.size" => a.pulse.map_or(0.0, |p| p.1),
+            _ => a.pulse.map_or(0.0, |p| p.2),
+        };
+        if d.key != "an.react" && pick == 0 {
+            continue;
+        }
+        out.push(row(d, v, Color::default(), false, Vec::new()));
+    }
     out.extend(timing_rows(&a.timing, true, a.is_video()));
     out
 }
@@ -361,6 +382,7 @@ pub(super) fn inspect(app: &AppWindow) -> bool {
             rows
         });
         let key = format!("anim:{}:{ti}:{ki}:{}:{}:{}:{}:{}:{}", a.id, a.tracks.len(), a.tracks[ti].keys.len(), a.tile, a.timing.song, a.timing.to.is_some(), a.tracks[ti].copies > 1);
+        let key = format!("{key}:{}", a.pulse.is_some());
         show_rows(app, key, anim_rows(&a), base);
         s.set_inspector_title(anim_title(&a).into());
         let what = if a.is_video() {
@@ -589,6 +611,12 @@ pub(super) fn set_field(app: &AppWindow, key: &str, v: f32) -> bool {
         "an.hide_wave" => a.hide_wave = on,
         "an.prewarm" => a.prewarm = on,
         "an.after_fade" => a.start_after_fade = on,
+        "an.react" => {
+            let (size, alpha) = a.pulse.map_or((0.3, 0.0), |p| (p.1, p.2));
+            a.pulse = REACT_BANDS.get(v.round().max(0.0) as usize).copied().flatten().map(|b| (b, size, alpha));
+        }
+        "an.react.size" => a.pulse = a.pulse.map(|p| (p.0, v.clamp(0.0, 2.0), p.2)),
+        "an.react.alpha" => a.pulse = a.pulse.map(|p| (p.0, p.1, v.clamp(0.0, 1.0))),
         _ => return true,
     }
     if a.tile {

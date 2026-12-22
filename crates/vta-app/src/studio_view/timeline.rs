@@ -52,6 +52,8 @@ struct Drag {
     clip: usize,
     x0: f32,
     orig: Clip,
+    /// Dragged further than a click.
+    moved: bool,
 }
 
 /// The source clip read small, for the tracks and the window's picture.
@@ -71,6 +73,8 @@ struct Tl {
     song_len: f32,
     song: Option<SongLoop>,
     wave: Vec<f32>,
+    /// The music's bands, 50 a second (`music::envelope`): what a music reaction follows.
+    env: Vec<[f32; 6]>,
     src_len: f32,
     frames: Arc<Mutex<Frames>>,
     cancel: Arc<AtomicBool>,
@@ -84,6 +88,11 @@ struct Tl {
     /// (no music track; Play runs the playhead by itself).
     own: bool,
     own_playing: bool,
+    /// The clips as first made (not changed yet): switching between the music and its own time
+    /// makes them again for that.
+    untouched: bool,
+    /// How much of the clip the first clip plays.
+    piece: f32,
 }
 
 thread_local! {
@@ -119,7 +128,8 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
     // the clip, small, on a thread
     {
         let (frames, cancel, path) = (frames.clone(), cancel.clone(), path.to_path_buf());
-        let every = (src_len / MAX_FRAMES as f32).max(1.0 / 8.0);
+        // (as many as 30 a second, so a short clip plays smoothly in the window)
+        let every = (src_len / MAX_FRAMES as f32).max(1.0 / 30.0);
         std::thread::spawn(move || {
             let mut next = 0.0f32;
             let _ = vi::frames(&path, &mut |t, img| {
@@ -136,6 +146,7 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
             frames.lock().unwrap().done = true;
         });
     }
+    let untouched = clips.is_none();
     let clips = clips.unwrap_or_else(|| vec![Clip { song: [0.0, song_len], src: [0.0, piece.min(song_len)] }]);
     let song_len = if own { own_view(&clips) } else { song_len };
     TL.with(|t| {
@@ -148,6 +159,7 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
             song_len,
             song,
             wave: Vec::new(),
+            env: Vec::new(),
             src_len,
             frames,
             cancel,
@@ -158,6 +170,8 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
             snap: true,
             own,
             own_playing: false,
+            untouched,
+            piece,
         })
     });
     if !own {
@@ -179,6 +193,16 @@ fn own_view(clips: &[Clip]) -> f32 {
     (own_end(clips) * 1.4).max(4.0)
 }
 
+/// Music band `band` (0..1, as what grows with it follows it) at the playhead's moment of the
+/// song; None before the music is analysed or on the video's own time.
+pub(super) fn band_at_head(band: usize) -> Option<f32> {
+    TL.with(|t| {
+        let t = t.borrow();
+        let t = t.as_ref().filter(|t| !t.own)?;
+        t.env.get((t.head * 50.0) as usize).map(|e| e[band])
+    })
+}
+
 pub(super) fn is_own() -> bool {
     TL.with(|t| t.borrow().as_ref().is_some_and(|t| t.own))
 }
@@ -193,7 +217,13 @@ pub(super) fn set_own(app: &AppWindow, own: bool) {
                 p.pause();
             }
             t.song = crate::creator_view::theme_song_loop().filter(|_| !own);
-            t.song_len = if own { own_view(&t.clips) } else { t.song.map_or(super::video::max_length(), |l| l.end as f32).max(1.0) };
+            let full = if own { t.piece } else { t.song.map_or(super::video::max_length(), |l| l.end as f32).max(1.0) };
+            if t.untouched {
+                // (as first made: one clip filling the song, or the piece once on its own time)
+                t.clips = vec![Clip { song: [0.0, full], src: [0.0, t.piece.min(full)] }];
+                t.sel = Some(0);
+            }
+            t.song_len = if own { own_view(&t.clips) } else { full };
             t.head = t.head.min(t.song_len);
         }
     });
@@ -217,10 +247,23 @@ fn load_wave(app: &AppWindow) {
             let Ok(track) = crate::audio::decode_file(&bgm) else { return };
             let res = (track.duration_secs() * 50.0).clamp(64.0, 60_000.0) as usize;
             let wave = track.waveform(res);
+            let w2 = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 TL.with(|t| {
                     if let Some(t) = t.borrow_mut().as_mut() {
                         t.wave = wave;
+                    }
+                });
+                if let Some(app) = w2.upgrade() {
+                    redraw(&app);
+                }
+            });
+            // then how the music's bands move through it
+            let env = track.envelope();
+            let _ = slint::invoke_from_event_loop(move || {
+                TL.with(|t| {
+                    if let Some(t) = t.borrow_mut().as_mut() {
+                        t.env = env;
                     }
                 });
                 if let Some(app) = weak.upgrade() {
@@ -442,14 +485,14 @@ pub(super) fn wire(app: &AppWindow) {
                     let (l, r) = (x_of(t, c.song[0]), x_of(t, c.song[1]));
                     let grab = if (x - r).abs() < NEAR { Grab::Right } else if (x - l).abs() < NEAR { Grab::Left } else { Grab::Move };
                     t.sel = Some(i);
-                    t.drag = Some(Drag { grab, clip: i, x0: x, orig: c });
+                    t.drag = Some(Drag { grab, clip: i, x0: x, orig: c, moved: false });
                     return;
                 }
                 t.sel = None;
             }
             // the ruler or the music: the playhead goes there
             t.head = at.clamp(0.0, t.song_len);
-            t.drag = Some(Drag { grab: Grab::Head, clip: 0, x0: x, orig: Clip { song: [0.0; 2], src: [0.0; 2] } });
+            t.drag = Some(Drag { grab: Grab::Head, clip: 0, x0: x, orig: Clip { song: [0.0; 2], src: [0.0; 2] }, moved: true });
             if let Some(p) = &t.player {
                 if p.is_playing() {
                     p.seek(t.head / p.song_loop().end.max(0.001) as f32);
@@ -466,7 +509,11 @@ pub(super) fn wire(app: &AppWindow) {
         let moved_clip = TL.with(|t| {
             let mut t = t.borrow_mut();
             let Some(t) = t.as_mut() else { return false };
-            let Some(d) = &t.drag else { return false };
+            let Some(d) = t.drag.as_mut() else { return false };
+            if (x - d.x0).abs() < 3.0 && !d.moved {
+                return false; // (a click so far: the clip stays put)
+            }
+            d.moved = true;
             let (grab, i, x0, o) = (d.grab, d.clip, d.x0, d.orig);
             if grab == Grab::Head {
                 t.head = time_of(t, x).clamp(0.0, t.song_len);
@@ -519,6 +566,18 @@ pub(super) fn wire(app: &AppWindow) {
         let Some(app) = a.upgrade() else { return };
         TL.with(|t| {
             if let Some(t) = t.borrow_mut().as_mut() {
+                if t.drag.as_ref().is_some_and(|d| d.moved && d.grab != Grab::Head) {
+                    t.untouched = false;
+                }
+                // a click on a clip (not dragged): the playhead goes there too
+                if let Some(d) = t.drag.take().filter(|d| !d.moved) {
+                    t.head = time_of(t, d.x0).clamp(0.0, t.song_len);
+                    if let Some(p) = &t.player {
+                        if p.is_playing() {
+                            p.seek(t.head / p.song_loop().end.max(0.001) as f32);
+                        }
+                    }
+                }
                 t.drag = None;
                 sort(t);
                 if t.own {
@@ -528,6 +587,7 @@ pub(super) fn wire(app: &AppWindow) {
         });
         selection(&app);
         redraw(&app);
+        super::video::show_thumb(&app);
     });
     let a = app.as_weak();
     s.on_tl_wheel(move |x, dy, scroll| {
@@ -701,6 +761,7 @@ pub(super) fn wire(app: &AppWindow) {
 fn after_edit(app: &AppWindow) {
     TL.with(|t| {
         if let Some(t) = t.borrow_mut().as_mut() {
+            t.untouched = false;
             if t.own {
                 t.song_len = own_view(&t.clips);
             }
@@ -803,6 +864,22 @@ pub(super) fn redraw(app: &AppWindow) {
                 let peak = t.wave.get(i..j).map(|w| w.iter().cloned().fold(0.0f32, f32::max)).unwrap_or(0.0);
                 let hh = peak * (MUSIC_H / 2.0 - 3.0);
                 c.rect(x, mid - hh, 1.0, hh * 2.0 + 1.0, [78, 161, 255], 0.9);
+                x += 1.0;
+            }
+        }
+        // what the music reaction follows: its band over the song, from the bottom of the music
+        if let Some(band) = super::video::reaction(&s).map(|r| r.0).filter(|_| !t.own && !t.env.is_empty()) {
+            let bottom = MUSIC_Y + MUSIC_H - 1.0;
+            let mut x = 0.0;
+            while x < t.width {
+                let (a, b) = (time_of(t, x), time_of(t, x + 1.0));
+                if a >= t.song_len {
+                    break;
+                }
+                let (i, j) = ((a * 50.0) as usize, ((b * 50.0) as usize).max((a * 50.0) as usize + 1));
+                let v = t.env.get(i..j.min(t.env.len())).map(|w| w.iter().map(|e| e[band]).fold(0.0f32, f32::max)).unwrap_or(0.0);
+                let hh = v.clamp(0.0, 1.0) * (MUSIC_H - 4.0);
+                c.rect(x, bottom - hh, 1.0, hh, [255, 196, 90], 0.75);
                 x += 1.0;
             }
         }

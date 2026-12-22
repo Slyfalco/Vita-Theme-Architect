@@ -111,26 +111,33 @@ struct Analyser {
     peak_db: f32,
     bass_avg: f32,
     bass_prev: f32,
-    last_beat: Option<Instant>,
+    /// When the last beat and peak were (seconds on `clock`).
+    last_beat: f32,
     all_avg: f32,
     all_prev: f32,
-    last_peak: Option<Instant>,
+    last_peak: f32,
+    clock: f32,
     last: Option<Instant>,
+}
+
+impl Analyser {
+    const NEW: Analyser = Analyser {
+        bands: Bands { playing: false, level: 0.0, bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, peak: 0.0, bars: [0.0; BARS] },
+        peak_db: -60.0,
+        bass_avg: 0.0,
+        bass_prev: 0.0,
+        last_beat: -9.0,
+        all_avg: 0.0,
+        all_prev: 0.0,
+        last_peak: -9.0,
+        clock: 0.0,
+        last: None,
+    };
 }
 
 thread_local! {
     static AN: std::cell::RefCell<Analyser> = const {
-        std::cell::RefCell::new(Analyser {
-            bands: Bands { playing: false, level: 0.0, bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, peak: 0.0, bars: [0.0; BARS] },
-            peak_db: -60.0,
-            bass_avg: 0.0,
-            bass_prev: 0.0,
-            last_beat: None,
-            all_avg: 0.0,
-            all_prev: 0.0,
-            last_peak: None,
-            last: None,
-        })
+        std::cell::RefCell::new(Analyser::NEW)
     };
 }
 
@@ -191,6 +198,52 @@ pub fn bands() -> Bands {
             }
             (v, t.rate as f32, playing)
         };
+        a.step(playing.then_some((&samples, rate)), dt);
+        a.bands
+    })
+}
+
+/// The bands over a whole song, `rate` samples a second (mono, from `read`, which fills its
+/// buffer and gives false at the end): 50 values a second of level bass mid treble beat peak,
+/// smoothed as what grows with the music follows them.
+pub fn envelope(rate: u32, read: &mut dyn FnMut(&mut Vec<f32>) -> bool) -> Vec<[f32; 6]> {
+    let hop = (rate as usize / 50).max(1);
+    let mut a = Analyser::NEW;
+    let mut smooth = Smooth::default();
+    let mut ring = [0f32; N];
+    let (mut filled, mut since) = (0usize, 0usize);
+    let mut out = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let more = read(&mut buf);
+        for &v in &buf {
+            ring[filled % N] = v;
+            filled += 1;
+            since += 1;
+            if since >= hop {
+                since = 0;
+                // (the last N samples, oldest first)
+                let win: [f32; N] = std::array::from_fn(|n| ring[(filled + n) % N]);
+                a.step((filled >= N).then_some((&win, rate as f32)), 0.02);
+                smooth.update(Some(&a.bands), 0.02);
+                out.push(std::array::from_fn(|i| if i >= 4 { a.bands.band(i) } else { smooth.band(i) }));
+            }
+        }
+        if !more {
+            return out;
+        }
+    }
+}
+
+impl Analyser {
+    /// Moves on `dt` seconds with the music's last `N` samples (None: none playing).
+    fn step(&mut self, music: Option<(&[f32; N], f32)>, dt: f32) {
+        let a = self;
+        a.clock += dt;
+        let now = a.clock;
+        let playing = music.is_some();
+        let (samples, rate) = music.map_or((&[0f32; N], 48000.0), |(s, r)| (s, r));
         let clamp01 = |x: f32| x.clamp(0.0, 1.0);
         let mut b = a.bands;
         if playing {
@@ -236,20 +289,20 @@ pub fn bands() -> Bands {
             let loud_all = clamp01(2.0 * b.bars.iter().sum::<f32>() / BARS as f32);
             // beat: the bass power jumping well over its recent average
             a.bass_avg += (bass_p - a.bass_avg) * clamp01(dt * 1.5);
-            let gap = a.last_beat.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(9.0);
+            let gap = now - a.last_beat;
             if bass_p > a.bass_avg * 1.6 && bass_p > a.bass_prev && gap > 0.28 && bass_p > 1e-3 {
                 b.beat = b.beat.max(loud_bass);
-                a.last_beat = Some(now);
+                a.last_beat = now;
             } else {
                 b.beat -= b.beat * clamp01(dt * 8.0);
             }
             a.bass_prev = bass_p;
             // peak: the whole music's power jumping well over its recent average (any loud hit)
             a.all_avg += (all_p - a.all_avg) * clamp01(dt * 2.0);
-            let gap = a.last_peak.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(9.0);
+            let gap = now - a.last_peak;
             if all_p > a.all_avg * 1.5 && all_p > a.all_prev && gap > 0.15 && all_p > 1e-3 {
                 b.peak = b.peak.max(loud_all);
-                a.last_peak = Some(now);
+                a.last_peak = now;
             } else {
                 b.peak -= b.peak * clamp01(dt * 10.0);
             }
@@ -282,8 +335,7 @@ pub fn bands() -> Bands {
         }
         b.playing = playing;
         a.bands = b;
-        b
-    })
+    }
 }
 
 #[cfg(test)]
@@ -304,5 +356,31 @@ mod tests {
         assert_eq!(Bands::index("peak"), Some(5));
         assert_eq!(Bands::index("bass"), Some(1));
         assert_eq!(Bands::index("bar16"), None);
+    }
+
+    #[test]
+    fn a_whole_song_is_read_for_its_bands() {
+        // 4 s: a bass note on for 0.25 s every 0.5 s
+        let rate = 48000;
+        let song: Vec<f32> = (0..rate * 4)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                if t % 0.5 < 0.25 { (2.0 * PI * 80.0 * t).sin() * 0.8 } else { 0.0 }
+            })
+            .collect();
+        let mut at = 0;
+        let env = envelope(rate as u32, &mut |out| {
+            let end = (at + 8192).min(song.len());
+            out.extend_from_slice(&song[at..end]);
+            at = end;
+            at < song.len()
+        });
+        assert_eq!(env.len(), 200); // 50 a second
+        let bass: Vec<f32> = env.iter().map(|e| e[1]).collect();
+        assert!(bass.iter().cloned().fold(0.0, f32::max) > 0.3, "{bass:?}");
+        // the bass comes and goes with the note
+        assert!(bass[110] > bass[124] + 0.1, "{} {}", bass[110], bass[124]);
+        // and beats are found on the notes
+        assert!(env.iter().filter(|e| e[4] > 0.3).count() >= 4);
     }
 }

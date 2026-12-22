@@ -185,6 +185,9 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     s.set_video_music(music.map(|l| format!("it plays to {:.1} s, then goes back to {:.1} s", l.end, l.start)).unwrap_or_default().into());
     s.set_video_fit(false);
     s.set_video_retime(false);
+    // (a video changed keeps its music reaction)
+    let had = replace.and_then(|id| creator::plugin(|p| effects::effect(p, id).and_then(Anim::read))).and_then(|a| a.pulse);
+    set_reaction(&s, had);
     timeline::close();
     let used = page_effect_count();
     let free = effects::PER_PAGE.saturating_sub(used + 1) as i32;
@@ -284,16 +287,48 @@ pub(super) fn show_thumb(app: &AppWindow) {
         s.set_video_thumb(Image::default());
         return;
     };
-    let keyed = chroma_key(app, first.as_ref().or(Some(&img)));
-    if keyed.is_none() && img.pixels().any(|p| p[3] < 255) {
-        checker(&mut img);
-    }
-    if let Some(k) = keyed {
+    if let Some(k) = chroma_key(app, first.as_ref().or(Some(&img))) {
         s.set_video_key_color(Color::from_rgb_u8(k.rgb[0], k.rgb[1], k.rgb[2]));
         vi::chroma_key(&mut img, &k);
+    }
+    // its music reaction at the playhead's moment of the song
+    if let Some((band, size, alpha)) = reaction(&s) {
+        if let Some(v) = timeline::band_at_head(band) {
+            img = react(&img, 1.0 + size * v, 1.0 - alpha + alpha * v);
+        }
+    }
+    if img.pixels().any(|p| p[3] < 255) {
         checker(&mut img);
     }
     s.set_video_thumb(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height())));
+}
+
+/// Shows `pulse` (band, grows by, fades by) as the window's music reaction (None: off).
+fn set_reaction(s: &Studio, pulse: Option<(usize, f32, f32)>) {
+    let pick = pulse.and_then(|p| [1usize, 4, 2, 3, 0].iter().position(|b| *b == p.0)).map_or(0, |i| i as i32 + 1);
+    s.set_video_react(pick);
+    s.set_video_react_size(pulse.filter(|_| pick > 0).map_or(0.3, |p| p.1));
+    s.set_video_react_alpha(pulse.filter(|_| pick > 0).map_or(0.0, |p| p.2));
+}
+
+/// The music reaction picked: (band, grows by, fades by), as the effect's `pulse`.
+pub(super) fn reaction(s: &Studio) -> Option<(usize, f32, f32)> {
+    // Off, bass, beat, mids, treble, loudness (the bands' numbers: level bass mid treble beat)
+    let band = [None, Some(1), Some(4), Some(2), Some(3), Some(0)].get(s.get_video_react().max(0) as usize).copied().flatten()?;
+    Some((band, s.get_video_react_size().clamp(0.0, 2.0), s.get_video_react_alpha().clamp(0.0, 1.0)))
+}
+
+/// `img` grown `scale` times about its middle (kept its size) and its opacity times `alpha`.
+fn react(img: &image::RgbaImage, scale: f32, alpha: f32) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let (sw, sh) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
+    let big = image::imageops::resize(img, sw, sh, image::imageops::FilterType::Triangle);
+    let mut out = image::RgbaImage::new(w, h);
+    image::imageops::overlay(&mut out, &big, (w as i64 - sw as i64) / 2, (h as i64 - sh as i64) / 2);
+    for p in out.pixels_mut() {
+        p[3] = (p[3] as f32 * alpha.clamp(0.0, 1.0)) as u8;
+    }
+    out
 }
 
 /// See-through parts shown on a checkerboard.
@@ -358,6 +393,9 @@ pub(super) fn changed(app: &AppWindow) {
         timeline::set_own(app, own);
     } else if !want && timeline::is_open() {
         timeline::close();
+    }
+    if timeline::is_open() {
+        timeline::redraw(app); // (its music reaction's band)
     }
     show_thumb(app);
     s.set_video_ok(true);
@@ -772,6 +810,7 @@ fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool, keyed: bool, m
             if fit {
                 a.timing = timing;
             }
+            a.pulse = reaction(&app.global::<Studio>());
             let id = own_effect(app, a.id);
             a.id = id;
             creator::edit_plugin(app, |p, files| {
@@ -787,6 +826,7 @@ fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool, keyed: bool, m
     let page = page_no(ST.with(|s| s.borrow().page));
     let mut a = anim::new_anim(&name, 480.0, 272.0, 960.0, 544.0);
     (a.attach, a.front, a.hide_wave, a.timing) = (attach, front, hide_wave, timing);
+    a.pulse = reaction(&app.global::<Studio>());
     recorded(app, "Add a video".into(), None, || {
         let added = creator::edit_plugin(app, |p, files| {
             let r = effects::add_effect(p, page, anim::anim_node(&a));

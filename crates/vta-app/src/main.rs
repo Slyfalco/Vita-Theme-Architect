@@ -862,6 +862,14 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
             st.set_video_layer(n.next().and_then(|v| v.parse().ok()).unwrap_or(0));
             st.invoke_video_changed();
         }
+        // ("videoreact <n> [grows] [fades]": its music reaction, 0 off)
+        "videoreact" => {
+            let mut n = rest.split_whitespace().map(|v| v.parse::<f32>().unwrap_or(0.0));
+            st.set_video_react(n.next().unwrap_or(0.0) as i32);
+            st.set_video_react_size(n.next().unwrap_or(0.3));
+            st.set_video_react_alpha(n.next().unwrap_or(0.0));
+            st.invoke_video_changed();
+        }
         "mute" => st.set_music(false),
         "name" => st.set_preset_name(rest.into()),
         "closepreset" => st.set_preset_window(0),

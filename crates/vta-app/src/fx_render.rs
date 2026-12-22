@@ -666,8 +666,7 @@ impl FxStage {
     pub fn render(&mut self, gate: f32) -> Frame {
         let mut bufs: [Option<SharedPixelBuffer<Px>>; 3] = [None, None, None];
         let bands = self.bands;
-        let m = |band: usize| bands.map(|b| b.band(band)).unwrap_or(0.0);
-        // (sizes follow the music smoothed, as the plugin: no jitter)
+        // (sizes and opacity follow the music smoothed, as the plugin: no jitter)
         let smooth = self.smooth;
         let ms = |band: usize| if bands.is_some() { smooth.band(band) } else { 0.0 };
         let clock = self.clock;
@@ -725,7 +724,7 @@ impl FxStage {
                         };
                         let Some(tex) = tex else { continue };
                         let (ps, pa) = match anim.pulse {
-                            Some((b, size, a)) => (1.0 + size * ms(b), (1.0 - a + a * m(b)).max(0.0)),
+                            Some((b, size, a)) => (1.0 + size * ms(b), (1.0 - a + a * ms(b)).max(0.0)),
                             None => (1.0, 1.0),
                         };
                         let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
@@ -738,7 +737,7 @@ impl FxStage {
                             continue;
                         }
                         let pa = match bars.pulse {
-                            Some((b, _, a)) => (1.0 - a + a * m(b)).max(0.0),
+                            Some((b, _, a)) => (1.0 - a + a * ms(b)).max(0.0),
                             None => 1.0,
                         };
                         let v = bands.map(|b| b.bars).unwrap_or([0.0; 16]);
@@ -752,7 +751,7 @@ impl FxStage {
                         let buf = bufs[k].get_or_insert_with(|| SharedPixelBuffer::new(W, H)).make_mut_slice();
                         // pulse="band size alpha": size x (1 + size x value), alpha x (1 - alpha + alpha x value)
                         let (ps, pa) = match emitter.pulse {
-                            Some((b, size, alpha)) => (1.0 + size * ms(b), (1.0 - alpha + alpha * m(b)).max(0.0)),
+                            Some((b, size, alpha)) => (1.0 + size * ms(b), (1.0 - alpha + alpha * ms(b)).max(0.0)),
                             None => (1.0, 1.0),
                         };
                         for s in sim.sprites(emitter, alpha) {

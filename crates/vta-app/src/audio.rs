@@ -178,6 +178,19 @@ impl Track {
         }
         peaks
     }
+
+    /// The music's bands over the whole track (`music::envelope`: 50 a second).
+    pub fn envelope(&self) -> Vec<[f32; 6]> {
+        let TrackSource::At9(bytes) = &self.kind else { return Vec::new() };
+        let Ok(mut sd) = at9codec::StreamingDecoder::new(bytes) else { return Vec::new() };
+        let ch = self.channels.max(1) as usize;
+        let mut chunk = vec![0i16; 8192 * ch];
+        crate::music::envelope(self.sample_rate, &mut |out| {
+            let n = sd.read(&mut chunk);
+            out.extend(chunk[..n].chunks_exact(ch).map(|f| f.iter().map(|v| *v as f32).sum::<f32>() / (ch as f32 * 32768.0)));
+            n > 0
+        })
+    }
 }
 
 /// Decode an AT9 file straight to a 16-bit PCM WAV (the "Extract BGM" export).
