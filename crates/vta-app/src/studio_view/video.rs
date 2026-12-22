@@ -175,7 +175,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     s.set_video_clip(info.seconds);
     s.set_video_start(0.0);
     s.set_video_size(s.get_video_size().clamp(0, SIZES.len() as i32 - 1));
-    s.set_video_fps(info.fps.round().clamp(1.0, 15.0));
+    s.set_video_fps(info.fps.round().clamp(1.0, 30.0)); // (the clip's own rate: fewer frames look jumpy on the Vita)
     // (to start with: as much of the clip as fits the limits)
     let (w, h) = SIZES[s.get_video_size() as usize];
     let per_second = s.get_video_fps() as f64 * (w as f64 * h as f64 * 0.35 + 1024.0);
