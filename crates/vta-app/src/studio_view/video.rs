@@ -1,0 +1,483 @@
+//! The Studio's video window: a clip made into a video the Vita plays behind the page, or taken
+//! apart into a still background, its pan and the parts that move (added as pictures on paths).
+//! The work runs in the background with its progress shown; Stop ends it.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use super::*;
+use vta_core::anim::{self, Anim, Ease, Key, Loop, Track};
+use vta_core::video_import::{self as vi, Rebuilt, VideoOptions};
+
+struct Job {
+    path: PathBuf,
+    /// The video effect it replaces (Change video), else a new one.
+    replace: Option<i32>,
+    cancel: Arc<AtomicBool>,
+    /// (rebuild) what the clip came apart into
+    rebuilt: Option<Arc<Rebuilt>>,
+}
+
+thread_local! {
+    static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
+}
+
+/// The sizes offered: bigger than 640 x 368 doesn't fit the plugin's video memory (three frame
+/// pictures and the read buffer in its 1.75 MB).
+const SIZES: [(u32, u32); 3] = [(320, 184), (480, 272), (640, 368)];
+/// The most a video may take on the memory card (it's read as it plays).
+const MAX_BYTES: u64 = 24 * 1024 * 1024;
+/// The longest a video lasts when the theme has no music.
+const MAX_SECONDS: f32 = 60.0;
+
+/// The longest the video may last: the theme music's length, else MAX_SECONDS.
+fn max_length() -> f32 {
+    creator::theme_song_loop().map_or(MAX_SECONDS, |l| (l.end as f32).min(MAX_SECONDS * 5.0)).max(0.5)
+}
+
+/// Its size on the card, roughly (packed frames: about a third of their pixels, from the test
+/// videos).
+fn estimate_bytes(o: &VideoOptions) -> u64 {
+    let n = o.frame_count() as f64;
+    (n * o.w as f64 * o.h as f64 * 0.35 + 1024.0 * n) as u64
+}
+
+fn pick_clip() -> Option<PathBuf> {
+    if let Some(v) = dev_picked() {
+        return v.into_iter().next();
+    }
+    rfd::FileDialog::new()
+        .set_title("Choose a video clip")
+        .add_filter("Video clips", &crate::platform::any_case(vi::EXTENSIONS))
+        .pick_file()
+}
+
+/// Opens the window for a video (`replace`: the video effect it changes).
+pub(super) fn import(app: &AppWindow, replace: Option<i32>) {
+    open(app, 1, replace);
+}
+
+/// Opens the window to rebuild a video from layers.
+pub(super) fn rebuild(app: &AppWindow) {
+    open(app, 2, None);
+}
+
+fn open(app: &AppWindow, window: i32, replace: Option<i32>) {
+    let Some(path) = pick_clip() else { return };
+    if load(app, &path, replace) {
+        app.global::<Studio>().set_video_window(window);
+    }
+}
+
+/// Reads the clip and fills the window. False when it can't be read (said in a toast).
+fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
+    let info = match vi::probe(path) {
+        Ok(i) => i,
+        Err(e) => {
+            crate::show_toast(app, &e, true);
+            return false;
+        }
+    };
+    let s = app.global::<Studio>();
+    s.set_video_name(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into());
+    s.set_video_about(format!("{} x {}, {:.1} s, {} frames at {:.0} a second.", info.w, info.h, info.seconds, info.frames, info.fps).into());
+    s.set_video_thumb(first_frame(path));
+    s.set_video_clip(info.seconds);
+    s.set_video_start(0.0);
+    s.set_video_size(s.get_video_size().clamp(0, SIZES.len() as i32 - 1));
+    s.set_video_fps(info.fps.round().clamp(1.0, 15.0));
+    // (to start with: as much of the clip as fits the limits)
+    let (w, h) = SIZES[s.get_video_size() as usize];
+    let per_second = s.get_video_fps() as f64 * (w as f64 * h as f64 * 0.35 + 1024.0);
+    let fits = (MAX_BYTES as f64 / per_second) as f32 * 0.95;
+    s.set_video_end(info.seconds.min(max_length()).min(fits).max(0.1));
+    let music = creator::theme_song_loop();
+    s.set_video_music(music.map(|l| format!("its loop is {:.1} s", l.length())).unwrap_or_default().into());
+    s.set_video_fit(false);
+    let used = page_effect_count();
+    let free = effects::PER_PAGE.saturating_sub(used + 1) as i32;
+    s.set_video_max_parts(free.max(0));
+    s.set_video_parts(free.clamp(0, 3));
+    s.set_video_busy(false);
+    s.set_video_progress(0.0);
+    s.set_video_status("".into());
+    s.set_video_ready(false);
+    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None }));
+    changed(app);
+    true
+}
+
+fn page_effect_count() -> usize {
+    let page = page_no(ST.with(|s| s.borrow().page));
+    creator::plugin(|p| effects::page_effects(p, page).len())
+}
+
+fn first_frame(path: &Path) -> Image {
+    let mut out = None;
+    let _ = vi::frames(path, &mut |_, img| {
+        let small = vi::cover(img, 320, 184);
+        out = Some(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(small.as_raw(), 320, 184)));
+        false
+    });
+    out.unwrap_or_default()
+}
+
+/// The options as the window shows them.
+fn options(app: &AppWindow) -> Option<VideoOptions> {
+    let s = app.global::<Studio>();
+    let (w, h) = SIZES[(s.get_video_size().clamp(0, SIZES.len() as i32 - 1)) as usize];
+    let start = s.get_video_start().max(0.0);
+    let end = s.get_video_end().min(s.get_video_clip());
+    if end - start < 0.05 {
+        return None;
+    }
+    let span = end - start;
+    let length = match creator::theme_song_loop().filter(|_| s.get_video_fit()) {
+        Some(l) => vi::fit_length(span, l.length() as f32),
+        None => span,
+    };
+    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length, loop_at: 0.0 })
+}
+
+/// A setting changed: what it will make.
+fn changed(app: &AppWindow) {
+    let s = app.global::<Studio>();
+    s.set_video_ok(true);
+    let Some(o) = options(app) else {
+        s.set_video_ok(false);
+        s.set_video_estimate("Pick where it starts and ends.".into());
+        return;
+    };
+    let longest = max_length();
+    if o.length > longest + 0.01 {
+        s.set_video_ok(false);
+        s.set_video_estimate(
+            match creator::theme_song_loop() {
+                Some(_) => format!("It lasts {:.1} s: no longer than the theme's music ({longest:.1} s). Pick a shorter part.", o.length),
+                None => format!("It lasts {:.1} s: at most {longest:.0} s. Pick a shorter part.", o.length),
+            }
+            .into(),
+        );
+        return;
+    }
+    if s.get_video_window() == 2 {
+        s.set_video_estimate(
+            format!(
+                "Takes {:.1} s of the clip apart: a still background (scrolling if the clip pans) and up to {} moving part{}.",
+                o.end - o.start,
+                s.get_video_parts(),
+                if s.get_video_parts() == 1 { "" } else { "s" }
+            )
+            .into(),
+        );
+        return;
+    }
+    let n = o.frame_count();
+    let bytes = estimate_bytes(&o);
+    let mb = bytes as f64 / 1_048_576.0;
+    if bytes > MAX_BYTES {
+        s.set_video_ok(false);
+        s.set_video_estimate(
+            format!(
+                "{n} frames, about {mb:.0} MB: more than the {} MB a video may take. Pick a smaller size, fewer frames a second or a shorter part.",
+                MAX_BYTES / 1_048_576
+            )
+            .into(),
+        );
+        return;
+    }
+    let speed = (o.end - o.start) / o.length;
+    let mut text = format!("{n} frames, {:.1} s, about {:.1} MB on the memory card.", o.length, mb);
+    if (speed - 1.0).abs() > 0.01 {
+        text += &format!(" Played at {:.0}% speed to loop with the music.", 100.0 / speed);
+    }
+    if o.w >= 640 {
+        text += " The biggest size: other big pictures on the page may not fit beside it.";
+    } else if o.w <= 320 {
+        text += " Small: light, a little soft when stretched over the screen.";
+    }
+    s.set_video_estimate(text.into());
+}
+
+fn go(app: &AppWindow) {
+    let Some(o) = options(app) else { return };
+    let s = app.global::<Studio>();
+    if s.get_video_window() == 1 && (o.length > max_length() + 0.01 || estimate_bytes(&o) > MAX_BYTES) {
+        return;
+    }
+    let Some((path, cancel)) = JOB.with(|j| {
+        let j = j.borrow();
+        let j = j.as_ref()?;
+        j.cancel.store(false, Ordering::Relaxed);
+        Some((j.path.clone(), j.cancel.clone()))
+    }) else {
+        return;
+    };
+    let s = app.global::<Studio>();
+    s.set_video_busy(true);
+    s.set_video_progress(0.0);
+    let rebuild = s.get_video_window() == 2;
+    s.set_video_status(if rebuild { "Taking it apart..." } else { "Making the video..." }.into());
+    let parts = s.get_video_parts().max(0) as usize;
+    let weak = app.as_weak();
+    std::thread::spawn(move || {
+        let progress = {
+            let weak = weak.clone();
+            let last = std::sync::Mutex::new(-1i32);
+            move |p: f32| {
+                let pc = (p * 100.0) as i32;
+                let mut l = last.lock().unwrap();
+                if *l == pc {
+                    return;
+                }
+                *l = pc;
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.global::<Studio>().set_video_progress(p);
+                    }
+                });
+            }
+        };
+        let stop = || cancel.load(Ordering::Relaxed);
+        if rebuild {
+            let r = vi::rebuild(&path, o.start, o.end, parts, &progress, &stop);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(app) = weak.upgrade() else { return };
+                let s = app.global::<Studio>();
+                s.set_video_busy(false);
+                match r {
+                    Ok(r) => {
+                        s.set_video_status(
+                            format!(
+                                "Came apart into a background{} and {} moving part{}. It loops every {:.1} s.",
+                                if r.scroll != [0.0; 2] { " that scrolls" } else { "" },
+                                r.parts.len(),
+                                if r.parts.len() == 1 { "" } else { "s" },
+                                r.cycle
+                            )
+                            .into(),
+                        );
+                        let (w, h) = r.plate.dimensions();
+                        let thumb = vi::cover(&r.plate, 320, 184.min(h * 320 / w.max(1)).max(1));
+                        s.set_video_thumb(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(thumb.as_raw(), thumb.width(), thumb.height())));
+                        JOB.with(|j| {
+                            if let Some(j) = j.borrow_mut().as_mut() {
+                                j.rebuilt = Some(Arc::new(r));
+                            }
+                        });
+                        s.set_video_ready(true);
+                    }
+                    Err(e) => s.set_video_status(e.into()),
+                }
+            });
+            return;
+        }
+        let dir = std::env::temp_dir().join("vta_studio");
+        let _ = std::fs::create_dir_all(&dir);
+        let stem = clip_stem(&path);
+        let out = dir.join(format!("{stem}_{}.vtv", std::process::id() ^ (o.w * 7 + o.frame_count())));
+        let r = vi::convert(&path, &out, &o, &progress, &stop);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let s = app.global::<Studio>();
+            s.set_video_busy(false);
+            let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            let r = match r {
+                Ok(_) if size > MAX_BYTES => {
+                    let _ = std::fs::remove_file(&out);
+                    Err(format!(
+                        "It came out at {:.0} MB, more than the {} MB a video may take: pick a smaller size, fewer frames a second or a shorter part.",
+                        size as f64 / 1_048_576.0,
+                        MAX_BYTES / 1_048_576
+                    ))
+                }
+                r => r.map(|_| ()),
+            };
+            match r {
+                Ok(()) => {
+                    s.set_video_window(0);
+                    let fit = s.get_video_fit();
+                    add_video(&app, &out, &stem, fit);
+                }
+                Err(e) => s.set_video_status(e.into()),
+            }
+        });
+    });
+}
+
+fn clip_stem(path: &Path) -> String {
+    let stem: String = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(16)
+        .collect();
+    if stem.trim_matches('_').is_empty() { "video".into() } else { stem }
+}
+
+/// The made video put on the page (or in place of the one being changed).
+fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool) {
+    let replace = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.replace));
+    let name = theme_picture_name(&format!("vid_{stem}.vtv"), made);
+    let file = made.to_string_lossy().into_owned();
+    let timing = vta_core::anim::Timing { song: fit, from: 0.0, to: None };
+    if let Some(id) = replace {
+        let Some(mut a) = creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)) else { return };
+        recorded(app, "Change the video".into(), None, || {
+            a.image = name.clone();
+            (a.frames, a.stream) = (1, false);
+            if fit {
+                a.timing = timing;
+            }
+            let id = own_effect(app, a.id);
+            a.id = id;
+            creator::edit_plugin(app, |p, files| {
+                files.insert(name.clone(), file.clone());
+                if let Some(n) = effects::effect_mut(p, id) {
+                    a.write(n);
+                }
+            });
+        });
+        refresh_all(app);
+        return;
+    }
+    let page = page_no(ST.with(|s| s.borrow().page));
+    let mut a = anim::new_anim(&name, 480.0, 272.0, 960.0, 544.0);
+    (a.attach, a.hide_wave, a.timing) = (Attach::BehindImage, true, timing);
+    recorded(app, "Add a video".into(), None, || {
+        let added = creator::edit_plugin(app, |p, files| {
+            let r = effects::add_effect(p, page, anim::anim_node(&a));
+            if r.is_ok() {
+                files.insert(name.clone(), file.clone());
+            }
+            r
+        });
+        after_add(app, added);
+    });
+}
+
+/// The rebuilt layers put on the page: the background, then each moving part.
+fn add_layers(app: &AppWindow) {
+    let Some(r) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.rebuilt.clone())) else { return };
+    let s = app.global::<Studio>();
+    let fit = s.get_video_fit();
+    let music = creator::theme_song_loop().filter(|_| fit).map(|l| l.length() as f32);
+    // how much faster or slower it plays (to loop with the music)
+    let k = music.map_or(1.0, |m| vi::fit_length(r.cycle, m) / r.cycle.max(0.01));
+    let timing = vta_core::anim::Timing { song: fit, from: 0.0, to: None };
+    let stem = JOB.with(|j| j.borrow().as_ref().map(|j| clip_stem(&j.path))).unwrap_or_else(|| "video".into());
+    let mut nodes = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    // the background: full screen, or tiles that scroll when it pans
+    let (pw, ph) = r.plate.dimensions();
+    let plate = image::DynamicImage::ImageRgba8(r.plate.clone());
+    let want = format!("rb_{stem}_bg.png");
+    let Ok((made, w, h)) = super::anim::plugin_picture(plate, 1024, 1024, &want) else {
+        return crate::show_toast(app, "Couldn't make the background picture.", true);
+    };
+    let bg_name = theme_picture_name(&want, &made);
+    files.push((bg_name.clone(), made));
+    // (it was taken apart at 480 x 272: twice that on the screen, whatever size it's saved at)
+    let _ = (w, h);
+    let (bw, bh) = (pw as f32 * 2.0, ph as f32 * 2.0);
+    let mut bg = if r.scroll != [0.0; 2] {
+        let mut a = anim::new_anim(&bg_name, 0.0, 0.0, bw, bh);
+        a.tile = true;
+        a.scroll = [r.scroll[0] / k, r.scroll[1] / k];
+        a
+    } else {
+        anim::new_anim(&bg_name, 480.0, 272.0, 960.0, 544.0)
+    };
+    (bg.attach, bg.hide_wave, bg.timing) = (Attach::BehindImage, true, timing);
+    nodes.push(anim::anim_node(&bg));
+    // the moving parts, each on its path over the clip's loop
+    let cycle = r.cycle * k;
+    for (i, part) in r.parts.iter().enumerate() {
+        let want = format!("rb_{stem}_{}.png", i + 1);
+        let pic = image::DynamicImage::ImageRgba8(part.picture.clone());
+        let Ok((made, ..)) = super::anim::plugin_picture(pic, 256, 256, &want) else { continue };
+        let name = theme_picture_name(&want, &made);
+        files.push((name.clone(), made));
+        let mut keys: Vec<Key> = Vec::new();
+        let at = |t: f32, (x, y, w, h): (f32, f32, f32, f32), alpha: f32, ease: Ease| Key { t: (t * k * 1000.0).round() / 1000.0, x, y, w, h, alpha, ease, ..anim::FIRST_KEY };
+        let first = part.keys[0];
+        let last = *part.keys.last().unwrap();
+        let place = |p: &(f32, f32, f32, f32, f32)| (p.1, p.2, p.3, p.4);
+        if first.0 > 0.05 {
+            keys.push(at(0.0, place(&first), 0.0, Ease::Step));
+        }
+        for p in part.keys.iter().take(anim::KEYS - 3) {
+            keys.push(at(p.0, place(p), 1.0, Ease::Linear));
+        }
+        if last.0 * k < cycle - 0.1 && keys.len() + 2 <= anim::KEYS {
+            keys.last_mut().unwrap().ease = Ease::Step;
+            keys.push(at(last.0 + 0.05, place(&last), 0.0, Ease::Step));
+            keys.push(Key { t: cycle, ..at(last.0, place(&last), 0.0, Ease::Step) });
+        }
+        keys[0].t = 0.0;
+        let mut a = anim::new_anim(&name, 0.0, 0.0, 1.0, 1.0);
+        a.tracks = vec![Track { keys, looping: Loop::Repeat, ..Track::default() }];
+        (a.attach, a.timing) = (Attach::BehindImage, timing);
+        nodes.push(anim::anim_node(&a));
+    }
+    s.set_video_window(0);
+    recorded(app, "Rebuild a video from layers".into(), None, || {
+        creator::edit_plugin(app, |_, map| {
+            for (n, p) in &files {
+                map.insert(n.clone(), p.to_string_lossy().into_owned());
+            }
+        });
+        super::anim::add_made(app, nodes);
+    });
+}
+
+/// Hooks up the video window's buttons.
+pub(super) fn wire(app: &AppWindow) {
+    let s = app.global::<Studio>();
+    let a = app.as_weak();
+    s.on_video_changed(move || {
+        if let Some(app) = a.upgrade() {
+            changed(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_video_pick(move || {
+        if let Some(app) = a.upgrade() {
+            let replace = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.replace));
+            if let Some(p) = pick_clip() {
+                load(&app, &p, replace);
+            }
+        }
+    });
+    let a = app.as_weak();
+    s.on_video_go(move || {
+        if let Some(app) = a.upgrade() {
+            go(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_video_add(move || {
+        if let Some(app) = a.upgrade() {
+            add_layers(&app);
+        }
+    });
+    s.on_video_stop(|| {
+        JOB.with(|j| {
+            if let Some(j) = j.borrow().as_ref() {
+                j.cancel.store(true, Ordering::Relaxed);
+            }
+        });
+    });
+    let a = app.as_weak();
+    s.on_video_close(move || {
+        if let Some(app) = a.upgrade() {
+            app.global::<Studio>().set_video_window(0);
+            JOB.with(|j| *j.borrow_mut() = None);
+        }
+    });
+}

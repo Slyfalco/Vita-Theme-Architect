@@ -142,17 +142,7 @@ fn dds_need(b: &[u8]) -> Option<u64> {
 
 /// The file frame `k` of an animation that starts at `first` (the number before the extension
 /// counts up: pulse_00.png, pulse_01.png ...).
-fn frame_name(first: &str, k: u32) -> String {
-    let (stem, ext) = first.rsplit_once('.').unwrap_or((first, ""));
-    let digits = stem.chars().rev().take_while(|c| c.is_ascii_digit()).count();
-    if digits == 0 {
-        return first.to_string();
-    }
-    let (head, num) = stem.split_at(stem.len() - digits);
-    let n: u64 = num.parse().unwrap_or(0) + k as u64;
-    let dot = if ext.is_empty() { "" } else { "." };
-    format!("{head}{n:0width$}{dot}{ext}", width = digits)
-}
+use crate::anim::frame_name;
 
 /// A big picture's block (`vta_tex_load_own`): its need + Paf's 1 KB header per frame + slack.
 fn own_block(need: u64, frames: u64) -> u64 {

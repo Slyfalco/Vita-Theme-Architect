@@ -947,6 +947,31 @@ thread_local! {
     static SIM_FX: RefCell<(crate::fx_render::FxStage, i32, u64)> = RefCell::new((Default::default(), -1, 0));
 }
 
+/// The theme music's loop as the Vita plays it (None: the theme has no music, or it isn't an AT9
+/// yet and the preview hasn't played it).
+pub(crate) fn theme_song_loop() -> Option<vta_core::anim::SongLoop> {
+    let bgm = STATE.with(|s| s.borrow().bgm.clone());
+    if bgm.is_empty() {
+        return None;
+    }
+    if Path::new(&bgm).extension().is_some_and(|e| e.eq_ignore_ascii_case("at9")) {
+        use std::io::Read;
+        let mut head = Vec::new();
+        std::fs::File::open(&bgm).ok()?.take(64 * 1024).read_to_end(&mut head).ok()?;
+        return vta_core::anim::song_loop(&head);
+    }
+    // (another format: the copy the preview made of it, while it's the one playing)
+    SIM_BGM.with(|s| {
+        let s = s.borrow();
+        s.0.starts_with(&format!("{bgm}|")).then(|| s.1.as_ref().map(|p| p.song_loop())).flatten()
+    })
+}
+
+/// Where the simulator's music is (seconds, in its loop), while it plays.
+pub(crate) fn sim_song_secs() -> Option<f32> {
+    SIM_BGM.with(|s| s.borrow().1.as_ref().filter(|p| p.is_playing()).map(|p| p.song_secs() as f32))
+}
+
 fn bump_plugin() {
     PLUGIN_GEN.with(|g| g.set(g.get() + 1));
 }
@@ -1048,6 +1073,12 @@ pub(crate) fn page_effects_preview(page: u32, hidden: &BTreeSet<i32>) -> Vec<cra
                 let node = vta_core::effects::effect(p, id)?;
                 if let Some(e) = vta_core::effects::Emitter::read(node) {
                     return plugin_file(&e.image).map(|f| StageFx::Particles(e, f));
+                }
+                if let Some(a) = vta_core::anim::Anim::read(node) {
+                    return plugin_file(&a.image).map(|f| StageFx::Anim(a, f));
+                }
+                if let Some(b) = vta_core::anim::Bars::read(node) {
+                    return plugin_file(&b.image).map(|f| StageFx::Bars(b, f));
                 }
                 let wr = vta_core::effects::child_element(node, "WaveRender")?;
                 let fx = vta_core::waverender::read(wr)?;

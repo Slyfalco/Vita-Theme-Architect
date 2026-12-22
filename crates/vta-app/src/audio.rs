@@ -214,6 +214,8 @@ pub struct Player {
     thread: Option<JoinHandle<()>>,
     /// Signalled when the decode thread has finished.
     done: std::sync::mpsc::Receiver<()>,
+    /// The track's loop (first and last frame), if it has one.
+    loop_region: Option<(u64, u64)>,
 }
 
 impl Drop for Player {
@@ -269,7 +271,7 @@ impl Player {
                 let _ = done_tx.send(());
             })
         };
-        Ok(Player { shared, _stream: stream, thread: Some(thread), done })
+        Ok(Player { shared, _stream: stream, thread: Some(thread), done, loop_region: track.loop_region })
     }
 
     /// Lets the previews follow this track (the sim's BGM), as the plugin follows the theme's.
@@ -307,6 +309,30 @@ impl Player {
     }
     pub fn position_secs(&self) -> f64 {
         self.play_pos() as f64 / self.shared.src_rate as f64
+    }
+    /// The track's loop in seconds (the whole track when it has none of its own).
+    pub fn song_loop(&self) -> vta_core::anim::SongLoop {
+        let rate = self.shared.src_rate.max(1) as f64;
+        let (s, e) = self.loop_region.unwrap_or((0, self.shared.total_frames.saturating_sub(1)));
+        vta_core::anim::SongLoop { start: s as f64 / rate, end: (e + 1) as f64 / rate }
+    }
+    /// Where the music being heard is, in seconds, through its loop: just after the decoder went
+    /// back to the loop start, what's still queued is from before the loop end.
+    pub fn song_secs(&self) -> f64 {
+        let buffered = {
+            let ring = self.shared.ring.lock().unwrap();
+            ring.len() as u64 / self.shared.dev_channels.max(1) as u64
+        };
+        let behind = buffered * self.shared.src_rate as u64 / self.shared.dev_rate.max(1) as u64;
+        let decoded = self.shared.decoded_pos.load(Ordering::SeqCst);
+        // (no loop of its own: the whole song loops)
+        let whole = (0, self.shared.total_frames.saturating_sub(1));
+        let region = self.shared.looping.load(Ordering::Relaxed).then(|| self.loop_region.unwrap_or(whole));
+        let pos = match region {
+            Some((ls, le)) if decoded >= ls && decoded - ls < behind => (le + 1).saturating_sub(behind - (decoded - ls)),
+            _ => decoded.saturating_sub(behind),
+        };
+        pos as f64 / self.shared.src_rate.max(1) as f64
     }
     pub fn seek(&self, fraction: f32) {
         let frame = (self.shared.total_frames as f64 * fraction.clamp(0.0, 1.0) as f64) as u64;

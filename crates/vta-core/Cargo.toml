@@ -22,6 +22,8 @@ tar = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 png = "0.18"
 color_quant = "2"
+openh264 = "0.9"
+mp4 = "0.14"
 symphonia = { version = "0.6", features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aiff"] }
 base64 = "0.23"
 sha1 = "0.10"

@@ -800,6 +800,23 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
             st.invoke_pick_kind(rest.into());
         }
         "hover" => st.invoke_hover_option(rest.into()),
+        // (files the next file picker returns, "|" between them)
+        "files" => std::env::set_var("VTA_DEV_PICK", rest),
+        "videogo" => st.invoke_video_go(),
+        // ("videoset <start> <end>": the part of the clip used)
+        "videoset" => {
+            let v: Vec<f32> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if v.len() >= 2 {
+                st.set_video_start(v[0]);
+                st.set_video_end(v[1]);
+                st.invoke_video_changed();
+            }
+        }
+        "videoadd" => st.invoke_video_add(),
+        "videofit" => {
+            st.set_video_fit(rest != "0");
+            st.invoke_video_changed();
+        }
         "mute" => st.set_music(false),
         "name" => st.set_preset_name(rest.into()),
         "closepreset" => st.set_preset_window(0),

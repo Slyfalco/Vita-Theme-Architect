@@ -24,6 +24,19 @@ use vta_core::page_presets::{self, PagePreset};
 use vta_core::plugin_settings as ps;
 use vta_core::vita_wave::{VitaWave, WaveValues};
 
+mod anim;
+mod video;
+
+/// Debug builds: files the next file picker returns instead of asking (VTA_DEV_PICK="a|b|...",
+/// set by the demo script's "files" step).
+fn dev_picked() -> Option<Vec<std::path::PathBuf>> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let v = std::env::var("VTA_DEV_PICK").ok().filter(|v| !v.is_empty())?;
+    Some(v.split('|').map(std::path::PathBuf::from).collect())
+}
+
 struct State {
     page: usize,
     stage: FxStage,
@@ -838,6 +851,8 @@ fn describe(node: &XmlNode) -> (String, String, &'static str) {
         ("Particles", "particles")
     } else if has("Bars") {
         ("Music bars", "effect")
+    } else if let Some(a) = vta_core::anim::Anim::read(node) {
+        return (anim::anim_title(&a).into(), image, "effect");
     } else if has("Track") {
         ("Animation", "effect")
     } else {
@@ -1280,15 +1295,22 @@ fn refresh_inspector(app: &AppWindow) {
         let mut rows = was.as_ref().map(|b| emitter_quick(&e, b)).unwrap_or_default();
         let mut base = quick_base(&rows);
         rows.extend(emitter_rows(&e));
+        rows.extend(anim::emitter_timing_rows(&e));
         base.extend(was.as_ref().map(emitter_rows).unwrap_or_default());
-        show_rows(app, format!("emitter:{}", e.id), rows, Some(base));
+        base.extend(was.as_ref().map(anim::emitter_timing_rows).unwrap_or_default());
+        show_rows(app, format!("emitter:{}:{}:{}", e.id, e.timing.song, e.timing.to.is_some()), rows, Some(base));
         s.set_inspector_title("Particles".into());
         s.set_inspector_note(format!("Picture: {}.{}", e.image, memory_note(e.id)).into());
+        s.set_area_hint("Drag the round handle to move where they start, the square one to resize it.".into());
+        s.set_picture_label("Change picture".into());
         s.set_show_area(true);
         s.set_area_x(e.area[0]);
         s.set_area_y(e.area[1]);
         s.set_area_w(e.area[2]);
         s.set_area_h(e.area[3]);
+        return;
+    }
+    if anim::inspect(app) {
         return;
     }
     if let Some((id, w)) = selected_wave(app) {
@@ -1601,6 +1623,10 @@ fn set_field(app: &AppWindow, key: &str, v: f32) {
         refresh_layers(app);
         return;
     }
+    if anim::set_field(app, key, v) {
+        refresh_inspector(app);
+        return;
+    }
     if let Some(mut e) = selected_emitter(app) {
         emitter_put(&mut e, key, v);
         edit_emitter(app, &e);
@@ -1802,6 +1828,8 @@ fn add_kinds(page: u32) -> Vec<StudioAddKind> {
         };
         vec![
             kind("particles", "Particles", "Petals, snow, sparkles and more, over the page.", full.clone()),
+            kind("anim", "Animation", "Your pictures moving, scrolling tiles, a flip-book animation, or a video.", full.clone()),
+            kind("bars", "Music bars", "Bars that rise and fall with the theme's music.", full.clone()),
             kind(
                 "render",
                 "Wave render",
@@ -1853,6 +1881,7 @@ fn option(key: String, name: String, about: String, thumb: Image) -> StudioExamp
 /// The starting points for `kind`: Blank first, then the examples.
 fn add_options(page: usize, kind: &str) -> Vec<StudioExample> {
     match kind {
+        "anim" | "bars" => anim::add_options(kind),
         "particles" => {
             let mut out = my_options("particles");
             let tint = |ex: &Example| {
@@ -2057,6 +2086,7 @@ fn option_effect(kind: &str, key: &str) -> Option<(XmlNode, Option<std::path::Pa
             let pic = std::env::temp_dir().join("vta_studio").join(format!("{}.png", ex.key));
             (ex.node(&name), Some(pic))
         }
+        "anim" | "bars" => return anim::option_effect(kind, key),
         "render" if key == "blank" => (effects::blank_wave_render(), None),
         "render" => (PRESETS.iter().find(|p| p.key == key)?.effect(), None),
         _ => return None,
@@ -2073,6 +2103,10 @@ fn trial_fx(node: &XmlNode, pic: Option<&std::path::PathBuf>) -> Option<crate::f
     if let Some(mut e) = Emitter::read(node) {
         e.id = TRIAL_ID;
         return pic.map(|f| StageFx::Particles(e, f.clone()));
+    }
+    if let Some(mut b) = vta_core::anim::Bars::read(node) {
+        b.id = TRIAL_ID;
+        return pic.map(|f| StageFx::Bars(b, f.clone()));
     }
     let wr = effects::child_element(node, "WaveRender")?;
     Some(StageFx::Wave { id: TRIAL_ID, fx: waverender::read(wr)?, sky: waverender::read_sky(wr) })
@@ -2719,6 +2753,7 @@ fn add_option(app: &AppWindow, key: &str) {
                 add_wave_render(app, node);
             }
         }
+        "anim" | "bars" => anim::add_option(app, &kind, key),
         "custom" => {
             if let Some(n) = key.strip_prefix("stock:").and_then(|n| n.parse().ok()) {
                 add_custom_wave(app, Some(n), None);
@@ -2889,6 +2924,9 @@ fn toggle_layer(app: &AppWindow, i: i32) {
 }
 
 fn move_area(app: &AppWindow, dx: f32, dy: f32) {
+    if anim::move_box(app, dx, dy) {
+        return;
+    }
     let Some(mut e) = selected_emitter(app) else { return };
     e.area[0] = (e.area[0] + dx).round();
     e.area[1] = (e.area[1] + dy).round();
@@ -2897,6 +2935,9 @@ fn move_area(app: &AppWindow, dx: f32, dy: f32) {
 }
 
 fn resize_area(app: &AppWindow, dw: f32, dh: f32) {
+    if anim::resize_box(app, dw, dh) {
+        return;
+    }
     let Some(mut e) = selected_emitter(app) else { return };
     e.area[2] = (e.area[2] + dw).round().max(0.0);
     e.area[3] = (e.area[3] + dh).round().max(0.0);
@@ -2911,6 +2952,9 @@ const PARTICLE_PICTURE: u32 = 64;
 /// The selected particles get a picture the user picks (made at most PARTICLE_PICTURE square,
 /// never enlarged, as a PNG with its transparency).
 fn change_picture(app: &AppWindow) {
+    if anim::change_picture(app) {
+        return;
+    }
     if selected_emitter(app).is_none() {
         return;
     }
@@ -3139,6 +3183,7 @@ fn show_music(app: &AppWindow) {
 }
 
 pub fn wire(app: &AppWindow) {
+    video::wire(app);
     let s = app.global::<Studio>();
     let a = app.as_weak();
     s.on_open(move || {
@@ -3236,6 +3281,8 @@ pub fn wire(app: &AppWindow) {
                 "particles" => "Add particles",
                 "render" => "Add a wave render",
                 "custom" => "Add a custom wave",
+                "anim" => "Add an animation",
+                "bars" => "Add music bars",
                 _ => "Add an effect",
             };
             recorded(&app, name.into(), None, || add_option(&app, &k));

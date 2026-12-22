@@ -91,7 +91,7 @@ pub fn convert_image(src: &Path, dest: &Path, size: (u32, u32)) -> Result<(), St
 
 /// Quantise to ≤256 colours (exact when the image already has that few) and write
 /// an indexed PNG with a tRNS chunk when any colour is translucent.
-fn write_palette_png<W: std::io::Write>(out: W, rgba: &image::RgbaImage) -> Result<(), String> {
+pub fn write_palette_png<W: std::io::Write>(out: W, rgba: &image::RgbaImage) -> Result<(), String> {
     let (w, h) = rgba.dimensions();
     let pixels = rgba.as_raw();
     // Exact palette if possible.

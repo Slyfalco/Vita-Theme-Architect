@@ -62,6 +62,8 @@ pub struct Emitter {
     pub pulse: Option<(usize, f32, f32)>,
     /// `musicRate="band amount"` on the Effect (read only): (band, amount).
     pub music_rate: Option<(usize, f32)>,
+    /// Following the music (`clock="song" from to`): new ones only start in that time.
+    pub timing: crate::anim::Timing,
 }
 
 /// A music setting `"band n..."` as the plugin reads it: the band (`MB_*`: level bass mid treble
@@ -111,6 +113,7 @@ impl Default for Emitter {
             color: [1.0, 1.0, 1.0],
             pulse: None,
             music_rate: None,
+            timing: crate::anim::Timing::default(),
         }
     }
 }
@@ -212,6 +215,7 @@ impl Emitter {
         }
         e.pulse = band_attr(attrs, "pulse", 2).map(|(b, v)| (b, v[0], v[1].min(1.0)));
         e.music_rate = band_attr(attrs, "musicRate", 1).map(|(b, v)| (b, v[0]));
+        e.timing = crate::anim::Timing::read(attrs);
         Some(e)
     }
 
@@ -242,6 +246,7 @@ impl Emitter {
         set(attrs, "depth", depth);
         set(attrs, "start", self.start_after_fade.then(|| "afterFade".into()));
         set(attrs, "prewarm", (!self.prewarm).then(|| "0".into()));
+        self.timing.write(attrs);
         let d = Emitter::default();
         let em = match children
             .iter_mut()

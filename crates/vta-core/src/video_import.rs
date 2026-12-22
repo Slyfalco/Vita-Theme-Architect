@@ -1,0 +1,672 @@
+//! Video clips for the plugin: read a clip (MP4 / MOV with H.264, animated GIF, APNG, animated
+//! WebP), turn it into a `.vtv` the Vita streams, or take it apart into layers (a still
+//! background, its pan, and the parts that move with their paths) so it can be rebuilt light
+//! and sharp from pictures.
+
+use std::io::BufReader;
+use std::path::Path;
+
+use image::{AnimationDecoder, RgbaImage};
+
+use crate::vtv;
+
+/// What a clip is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipInfo {
+    pub w: u32,
+    pub h: u32,
+    pub fps: f32,
+    pub frames: u32,
+    pub seconds: f32,
+}
+
+/// The file types read.
+pub const EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "gif", "png", "apng", "webp"];
+
+fn ext(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn is_mp4(path: &Path) -> bool {
+    matches!(ext(path).as_str(), "mp4" | "m4v" | "mov")
+}
+
+/// Calls `f(time, frame)` for every frame of the clip in order (straight RGBA) until it returns
+/// false.
+pub fn frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result<(), String> {
+    if is_mp4(path) {
+        return mp4_frames(path, f);
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let r = BufReader::new(file);
+    let list: Box<dyn Iterator<Item = image::ImageResult<image::Frame>>> = match ext(path).as_str() {
+        "gif" => Box::new(image::codecs::gif::GifDecoder::new(r).map_err(|e| e.to_string())?.into_frames()),
+        "webp" => {
+            let d = image::codecs::webp::WebPDecoder::new(r).map_err(|e| e.to_string())?;
+            if !d.has_animation() {
+                return Err("That WebP picture doesn't move.".into());
+            }
+            Box::new(d.into_frames())
+        }
+        "png" | "apng" => {
+            let d = image::codecs::png::PngDecoder::new(r).map_err(|e| e.to_string())?;
+            if !d.is_apng().unwrap_or(false) {
+                return Err("That PNG picture doesn't move.".into());
+            }
+            Box::new(d.apng().map_err(|e| e.to_string())?.into_frames())
+        }
+        _ => return Err("That kind of file can't be read: use an MP4, MOV, GIF, APNG or WebP clip.".into()),
+    };
+    let mut t = 0.0f32;
+    for fr in list {
+        let fr = fr.map_err(|e| e.to_string())?;
+        let (n, d) = fr.delay().numer_denom_ms();
+        // (browsers show a 0 or 10 ms delay as 100 ms)
+        let ms = if d == 0 { 100.0 } else { n as f32 / d as f32 };
+        let ms = if ms <= 10.0 { 100.0 } else { ms };
+        if !f(t, fr.buffer()) {
+            return Ok(());
+        }
+        t += ms / 1000.0;
+    }
+    Ok(())
+}
+
+/// MP4 / MOV: its H.264 track decoded (openh264), frames in the order they're shown.
+fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result<(), String> {
+    use openh264::formats::YUVSource;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut mp4 = mp4::Mp4Reader::read_header(BufReader::new(file), size).map_err(|e| format!("Not a video that can be read ({e})."))?;
+    let (id, count, fps, avcc) = {
+        let (_, t) = mp4
+            .tracks()
+            .iter()
+            .find(|(_, t)| t.media_type().ok() == Some(mp4::MediaType::H264))
+            .ok_or("The video isn't H.264 (the usual MP4 kind): convert it to an H.264 MP4 or a GIF first.")?;
+        let avc = t.trak.mdia.minf.stbl.stsd.avc1.as_ref().ok_or("The video has no H.264 settings.")?;
+        let secs = t.duration().as_secs_f32();
+        let n = t.sample_count();
+        let fps = if secs > 0.0 { n as f32 / secs } else { t.frame_rate() as f32 };
+        let c = &avc.avcc;
+        let sets: Vec<Vec<u8>> = c.sequence_parameter_sets.iter().chain(c.picture_parameter_sets.iter()).map(|p| p.bytes.clone()).collect();
+        (t.track_id(), n, fps.max(1.0), (c.length_size_minus_one as usize + 1, sets))
+    };
+    let mut dec = openh264::decoder::Decoder::new().map_err(|e| e.to_string())?;
+    let (len_size, sets) = avcc;
+    let mut annexb = Vec::new();
+    let mut shown = 0u32;
+    let mut emit = |yuv: &openh264::decoder::DecodedYUV, shown: &mut u32| -> bool {
+        let (w, h) = yuv.dimensions();
+        let mut rgba = vec![0u8; w * h * 4];
+        yuv.write_rgba8(&mut rgba);
+        let Some(img) = RgbaImage::from_raw(w as u32, h as u32, rgba) else { return true };
+        let t = *shown as f32 / fps;
+        *shown += 1;
+        f(t, &img)
+    };
+    for i in 1..=count {
+        let Some(s) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
+        annexb.clear();
+        // (its settings before every key frame: start codes instead of lengths)
+        if s.is_sync || i == 1 {
+            for p in &sets {
+                annexb.extend_from_slice(&[0, 0, 0, 1]);
+                annexb.extend_from_slice(p);
+            }
+        }
+        let mut b: &[u8] = &s.bytes;
+        while b.len() >= len_size {
+            let n = b[..len_size].iter().fold(0usize, |a, &x| (a << 8) | x as usize);
+            b = &b[len_size..];
+            if n == 0 || n > b.len() {
+                break;
+            }
+            annexb.extend_from_slice(&[0, 0, 0, 1]);
+            annexb.extend_from_slice(&b[..n]);
+            b = &b[n..];
+        }
+        match dec.decode(&annexb) {
+            Ok(Some(yuv)) => {
+                if !emit(&yuv, &mut shown) {
+                    return Ok(());
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {} // (a damaged frame: the next key frame carries on)
+        }
+    }
+    if let Ok(rest) = dec.flush_remaining() {
+        for yuv in rest {
+            if !emit(&yuv, &mut shown) {
+                break;
+            }
+        }
+    }
+    if shown == 0 {
+        return Err("No frames could be read from the video.".into());
+    }
+    Ok(())
+}
+
+/// The clip's size, frame rate and length (reads it through once, except an MP4's header).
+pub fn probe(path: &Path) -> Result<ClipInfo, String> {
+    if is_mp4(path) {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let mp4 = mp4::Mp4Reader::read_header(BufReader::new(file), size).map_err(|e| format!("Not a video that can be read ({e})."))?;
+        let t = mp4
+            .tracks()
+            .values()
+            .find(|t| t.media_type().ok() == Some(mp4::MediaType::H264))
+            .ok_or("The video isn't H.264 (the usual MP4 kind): convert it to an H.264 MP4 or a GIF first.")?;
+        let avc = t.trak.mdia.minf.stbl.stsd.avc1.as_ref();
+        let (w, h) = avc.map(|a| (a.width as u32, a.height as u32)).unwrap_or((t.width() as u32, t.height() as u32));
+        let secs = t.duration().as_secs_f32();
+        let n = t.sample_count();
+        let fps = if secs > 0.0 { n as f32 / secs } else { t.frame_rate() as f32 };
+        return Ok(ClipInfo { w, h, fps: fps.max(1.0), frames: n, seconds: secs.max(n as f32 / fps.max(1.0)) });
+    }
+    let mut info = ClipInfo { w: 0, h: 0, fps: 10.0, frames: 0, seconds: 0.0 };
+    let mut last = 0.0;
+    frames(path, &mut |t, img| {
+        if info.frames == 0 {
+            (info.w, info.h) = img.dimensions();
+        }
+        info.frames += 1;
+        last = t;
+        true
+    })?;
+    if info.frames == 0 {
+        return Err("The clip has no frames.".into());
+    }
+    let step = if info.frames > 1 { last / (info.frames - 1) as f32 } else { 0.1 };
+    info.seconds = last + step.max(0.01);
+    info.fps = (info.frames as f32 / info.seconds).max(0.1);
+    Ok(info)
+}
+
+/// The middle part of `img` with the aspect `w`:`h`, scaled to `w` x `h` (fills it, cutting off
+/// the sides or the top and bottom).
+pub fn cover(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let (sw, sh) = img.dimensions();
+    let (cw, ch) = if sw as u64 * h as u64 > sh as u64 * w as u64 { ((sh as u64 * w as u64 / h as u64) as u32, sh) } else { (sw, (sw as u64 * h as u64 / w as u64) as u32) };
+    let (x, y) = ((sw - cw.min(sw)) / 2, (sh - ch.min(sh)) / 2);
+    let crop = image::imageops::crop_imm(img, x, y, cw.max(1), ch.max(1)).to_image();
+    image::imageops::resize(&crop, w, h, image::imageops::FilterType::Triangle)
+}
+
+/// How a clip is made into a video for the Vita.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoOptions {
+    /// Its size (`w` a multiple of 16): 480x272 plays smoothly; drawn stretched to the screen.
+    pub w: u32,
+    pub h: u32,
+    pub fps: f32,
+    /// The part of the clip used (seconds).
+    pub start: f32,
+    pub end: f32,
+    /// How long it lasts once made (seconds): the part used, sped up or slowed down to fit.
+    pub length: f32,
+    /// Where it goes back to after its end (seconds into what's made).
+    pub loop_at: f32,
+}
+
+impl VideoOptions {
+    pub fn frame_count(&self) -> u32 {
+        ((self.length * self.fps).round() as u32).clamp(1, vtv::MAX_FRAMES)
+    }
+
+    /// The frame rate stored, so `frame_count` frames last exactly `length`.
+    pub fn stored_fps(&self) -> f32 {
+        (self.frame_count() as f32 / self.length.max(0.01)).clamp(1.0, 60.0)
+    }
+
+    /// The clip time output frame `i` shows.
+    fn source_time(&self, i: u32) -> f32 {
+        let speed = (self.end - self.start) / self.length.max(0.01);
+        self.start + i as f32 / self.stored_fps() * speed
+    }
+}
+
+/// A whole number of plays of `clip` seconds that fill `music` seconds (at least one): how long
+/// each lasts.
+pub fn fit_length(clip: f32, music: f32) -> f32 {
+    if clip <= 0.0 || music <= 0.0 {
+        return clip;
+    }
+    let n = (music / clip).round().max(1.0);
+    music / n
+}
+
+/// The clip's output frames, in order, made `o.w` x `o.h` (each the clip frame showing then).
+fn output_frames(path: &Path, o: &VideoOptions, cancel: &dyn Fn() -> bool, f: &mut dyn FnMut(u32, RgbaImage) -> bool) -> Result<u32, String> {
+    let n = o.frame_count();
+    let mut next = 0u32;
+    let mut held: Option<RgbaImage> = None;
+    let mut stopped = false;
+    frames(path, &mut |t, img| {
+        if cancel() {
+            stopped = true;
+            return false;
+        }
+        // every output frame due before this clip frame shows the one before it
+        while next < n && o.source_time(next) < t {
+            let Some(h) = &held else { break };
+            if !f(next, h.clone()) {
+                return false;
+            }
+            next += 1;
+        }
+        if next >= n {
+            return false;
+        }
+        if o.source_time(next) >= t - 1e-4 {
+            held = Some(cover(img, o.w, o.h));
+        }
+        true
+    })?;
+    if stopped {
+        return Err("Stopped.".into());
+    }
+    // (the clip's last frame holds to the end)
+    while next < n {
+        let Some(h) = &held else { break };
+        if !f(next, h.clone()) {
+            break;
+        }
+        next += 1;
+    }
+    Ok(next)
+}
+
+/// Makes the `.vtv` at `out` from the clip. `progress(0..1)`; `cancel` stops it.
+pub fn convert(path: &Path, out: &Path, o: &VideoOptions, progress: &(dyn Fn(f32) + Sync), cancel: &(dyn Fn() -> bool + Sync)) -> Result<vtv::Info, String> {
+    let n = o.frame_count();
+    // first, the colours of up to 32 frames across it: one palette for the whole video
+    let every = (n / 32).max(1);
+    let mut samples: Vec<RgbaImage> = Vec::new();
+    output_frames(path, o, cancel, &mut |i, img| {
+        if i % every == 0 {
+            samples.push(img);
+        }
+        progress(0.25 * i as f32 / n as f32);
+        true
+    })?;
+    if samples.is_empty() {
+        return Err("No frames could be read from the clip.".into());
+    }
+    let refs: Vec<&[u8]> = samples.iter().map(|s| s.as_raw().as_slice()).collect();
+    let mut pal = vtv::Palette::new(&refs);
+    drop(samples);
+    // then the frames, made as they're read
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let err = std::thread::scope(|sc| {
+        let h = sc.spawn(move || {
+            output_frames(path, o, cancel, &mut |_, img| tx.send(img.into_raw()).is_ok())
+        });
+        let made = vtv::write(out, o.w, o.h, o.stored_fps(), (o.loop_at * o.stored_fps()).round() as u32, &mut rx.into_iter(), n, &mut pal, &mut |d, t| {
+            progress(0.25 + 0.75 * d as f32 / t as f32)
+        });
+        let read = h.join().map_err(|_| "The clip couldn't be read.".to_string())?;
+        read.and(made)
+    });
+    if cancel() {
+        let _ = std::fs::remove_file(out);
+        return Err("Stopped.".into());
+    }
+    err
+}
+
+/// What a clip was taken apart into (screen pixels: the clip stretched over 960 x 544).
+pub struct Rebuilt {
+    /// The background with the moving parts taken out; wider or taller than the screen when the
+    /// clip pans (it then scrolls by `scroll` px a second, repeating).
+    pub plate: RgbaImage,
+    pub scroll: [f32; 2],
+    /// How long the clip takes to come back round (its loop, seconds).
+    pub cycle: f32,
+    pub parts: Vec<Part>,
+    /// Its main colours.
+    pub palette: Vec<[u8; 3]>,
+}
+
+/// A part that moves: its picture and where it is over time (centre x, y, w, h in screen px).
+pub struct Part {
+    pub picture: RgbaImage,
+    pub keys: Vec<(f32, f32, f32, f32, f32)>,
+}
+
+const AW: u32 = 240;
+const AH: u32 = 136;
+
+fn luma(p: &[u8]) -> i32 {
+    (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8
+}
+
+/// The shift (dx, dy) that best puts frame `b` on frame `a` (both AW x AH grey), within ±r px.
+fn best_shift(a: &[u8], b: &[u8], r: i32) -> (i32, i32) {
+    let (w, h) = (AW as i32, AH as i32);
+    let mut best = (0, 0, u64::MAX);
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let mut s = 0u64;
+            let mut n = 0u64;
+            for y in (r..h - r).step_by(2) {
+                for x in (r..w - r).step_by(2) {
+                    let pa = a[(y * w + x) as usize] as i32;
+                    let pb = b[((y + dy) * w + x + dx) as usize] as i32;
+                    s += (pa - pb).unsigned_abs() as u64;
+                    n += 1;
+                }
+            }
+            let s = s * 1024 / n.max(1);
+            if s < best.2 {
+                best = (dx, dy, s);
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
+/// Takes the clip apart (see `Rebuilt`): up to `max_parts` moving parts. Reads the part of the
+/// clip from `start` to `end` at 8 frames a second.
+pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(dyn Fn(f32) + Sync), cancel: &(dyn Fn() -> bool + Sync)) -> Result<Rebuilt, String> {
+    const RATE: f32 = 8.0;
+    const PW: u32 = 480;
+    const PH: u32 = 272;
+    let span = (end - start).max(0.2);
+    let want = ((span * RATE) as usize).clamp(2, 240);
+    let o = VideoOptions { w: PW, h: PH, fps: RATE, start, end, length: span, loop_at: 0.0 };
+    let o = VideoOptions { fps: want as f32 / span, ..o };
+    let mut big: Vec<RgbaImage> = Vec::new();
+    output_frames(path, &o, cancel, &mut |i, img| {
+        big.push(img);
+        progress(0.4 * i as f32 / want as f32);
+        big.len() < want
+    })?;
+    if big.len() < 2 {
+        return Err("The clip is too short to take apart.".into());
+    }
+    let grey: Vec<Vec<u8>> = big
+        .iter()
+        .map(|f| image::imageops::resize(f, AW, AH, image::imageops::FilterType::Triangle).pixels().map(|p| luma(&p.0) as u8).collect())
+        .collect();
+    // 1. the pan: frame to frame, the shift that lines them up
+    let mut shift = vec![(0i32, 0i32); big.len()];
+    for k in 1..big.len() {
+        let (dx, dy) = best_shift(&grey[k - 1], &grey[k], 6);
+        shift[k] = (shift[k - 1].0 + dx, shift[k - 1].1 + dy);
+        if cancel() {
+            return Err("Stopped.".into());
+        }
+    }
+    progress(0.5);
+    let n = big.len() as f32;
+    let secs = n / o.fps;
+    let total = shift[big.len() - 1];
+    // (a steady drift counts as a pan; a little wobble doesn't)
+    let pan = [total.0 as f32 / (n - 1.0), total.1 as f32 / (n - 1.0)];
+    let panning = pan[0].abs() * (n - 1.0) >= 4.0 || pan[1].abs() * (n - 1.0) >= 4.0;
+    // in big-frame px: AW -> PW
+    let k_up = PW as f32 / AW as f32;
+    let off: Vec<(i32, i32)> = shift.iter().map(|s| if panning { ((s.0 as f32 * k_up).round() as i32, (s.1 as f32 * k_up).round() as i32) } else { (0, 0) }).collect();
+    // 2. the loop: the frame in the clip's second half most like the first (none close: the
+    // whole part used is one loop)
+    let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as u64).sum::<u64>();
+    let first_ok = (big.len() / 2).max(o.fps as usize).max(1);
+    let cycle = (first_ok..big.len())
+        .map(|k| (k, diff(&grey[0], &grey[k])))
+        .min_by_key(|(_, d)| *d)
+        .filter(|(_, d)| *d < (AW * AH) as u64 * 10)
+        .map(|(k, _)| k as f32 / o.fps)
+        .unwrap_or(secs);
+    // 3. the background: each place's middle value over the frames that show it
+    let (minx, maxx) = (off.iter().map(|o| o.0).min().unwrap_or(0), off.iter().map(|o| o.0).max().unwrap_or(0));
+    let (miny, maxy) = (off.iter().map(|o| o.1).min().unwrap_or(0), off.iter().map(|o| o.1).max().unwrap_or(0));
+    let (cw, ch) = ((PW as i32 + maxx - minx) as u32, (PH as i32 + maxy - miny) as u32);
+    let mut plate = RgbaImage::new(cw, ch);
+    let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for y in 0..ch {
+        for x in 0..cw {
+            for v in &mut vals {
+                v.clear();
+            }
+            for (f, o2) in big.iter().zip(&off) {
+                let (fx, fy) = (x as i32 + minx - o2.0, y as i32 + miny - o2.1);
+                if fx >= 0 && fy >= 0 && (fx as u32) < PW && (fy as u32) < PH {
+                    let p = f.get_pixel(fx as u32, fy as u32);
+                    for c in 0..3 {
+                        vals[c].push(p[c]);
+                    }
+                }
+            }
+            if vals[0].is_empty() {
+                continue;
+            }
+            let mut px = [0u8, 0, 0, 255];
+            for c in 0..3 {
+                let m = vals[c].len() / 2;
+                px[c] = *vals[c].select_nth_unstable(m).1;
+            }
+            plate.put_pixel(x, y, image::Rgba(px));
+        }
+        if y % 16 == 0 {
+            progress(0.5 + 0.25 * y as f32 / ch as f32);
+            if cancel() {
+                return Err("Stopped.".into());
+            }
+        }
+    }
+    // 4. the moving parts: what differs from the background, followed from frame to frame
+    let sx = 960.0 / PW as f32;
+    let sy = 544.0 / PH as f32;
+    struct Run {
+        last: (f32, f32),
+        seen: Vec<(usize, f32, f32, f32, f32, u32)>, // frame, cx, cy, w, h, area (big px)
+        gone: usize,
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    for (fi, f) in big.iter().enumerate() {
+        let (ox, oy) = (off[fi].0 - minx, off[fi].1 - miny);
+        let mut mask = vec![false; (PW * PH) as usize];
+        for y in 0..PH {
+            for x in 0..PW {
+                let p = f.get_pixel(x, y);
+                let q = plate.get_pixel((x as i32 + ox).clamp(0, cw as i32 - 1) as u32, (y as i32 + oy).clamp(0, ch as i32 - 1) as u32);
+                let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
+                mask[(y * PW + x) as usize] = d > 60;
+            }
+        }
+        for blob in blobs(&mask, PW, PH, 60) {
+            let (cx, cy) = ((blob.0 + blob.2) as f32 * 0.5, (blob.1 + blob.3) as f32 * 0.5);
+            let (bw, bh) = ((blob.2 - blob.0 + 1) as f32, (blob.3 - blob.1 + 1) as f32);
+            // the nearest run still going, if near enough
+            let near = runs
+                .iter_mut()
+                .filter(|r| r.gone < 3 && r.seen.last().is_some_and(|s| s.0 + 3 >= fi))
+                .filter(|r| {
+                    // (about the same size: a big shape and a speck aren't the same thing)
+                    let l = r.seen.last().unwrap();
+                    let k = (l.5 as f32 / blob.4 as f32).max(blob.4 as f32 / l.5 as f32);
+                    k < 2.5
+                })
+                .map(|r| {
+                    let d = (r.last.0 - cx).hypot(r.last.1 - cy);
+                    (d, r)
+                })
+                .filter(|(d, _)| *d < 40.0)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            match near {
+                Some((_, r)) => {
+                    r.last = (cx, cy);
+                    r.seen.push((fi, cx, cy, bw, bh, blob.4));
+                    r.gone = 0;
+                }
+                None => runs.push(Run { last: (cx, cy), seen: vec![(fi, cx, cy, bw, bh, blob.4)], gone: 0 }),
+            }
+        }
+        if fi % 8 == 0 {
+            progress(0.75 + 0.2 * fi as f32 / n);
+            if cancel() {
+                return Err("Stopped.".into());
+            }
+        }
+    }
+    // the parts seen longest and biggest
+    runs.retain(|r| r.seen.len() >= 3);
+    runs.sort_by_key(|r| std::cmp::Reverse(r.seen.len() as u64 * r.seen.iter().map(|s| s.5 as u64).max().unwrap_or(0)));
+    runs.truncate(max_parts);
+    let mut parts = Vec::new();
+    for r in &runs {
+        // its picture: the frame it's biggest in, cut out where it differs from the background
+        let &(fi, cx, cy, bw, bh, _) = r.seen.iter().max_by_key(|s| s.5).unwrap();
+        let (x0, y0) = ((cx - bw * 0.5).max(0.0) as u32, (cy - bh * 0.5).max(0.0) as u32);
+        let (w, h) = ((bw as u32).min(PW - x0).max(1), (bh as u32).min(PH - y0).max(1));
+        let (ox, oy) = (off[fi].0 - minx, off[fi].1 - miny);
+        let mut pic = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let p = big[fi].get_pixel(x0 + x, y0 + y);
+                let q = plate.get_pixel(((x0 + x) as i32 + ox).clamp(0, cw as i32 - 1) as u32, ((y0 + y) as i32 + oy).clamp(0, ch as i32 - 1) as u32);
+                let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
+                let a = ((d - 30) * 255 / 60).clamp(0, 255) as u8;
+                pic.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], a]));
+            }
+        }
+        // where it is: on the screen (the background's pan taken out), at most 12 points
+        let step = (r.seen.len() as f32 / 11.0).max(1.0);
+        let mut keys = Vec::new();
+        let mut k = 0.0f32;
+        while (k as usize) < r.seen.len() && keys.len() < 12 {
+            let s = r.seen[k as usize];
+            keys.push((s.0 as f32 / o.fps, s.1 * sx, s.2 * sy, s.3 * sx, s.4 * sy));
+            k += step;
+        }
+        if let Some(last) = r.seen.last() {
+            if keys.len() < 12 && keys.last().is_some_and(|l| l.0 < last.0 as f32 / o.fps) {
+                keys.push((last.0 as f32 / o.fps, last.1 * sx, last.2 * sy, last.3 * sx, last.4 * sy));
+            }
+        }
+        parts.push(Part { picture: pic, keys });
+    }
+    progress(1.0);
+    Ok(Rebuilt { palette: main_colours(&plate, 6), plate, scroll: [-pan[0] * k_up * o.fps * sx, -pan[1] * k_up * o.fps * sy], cycle, parts })
+}
+
+/// Joined areas of `mask` at least `min` px big: (x0, y0, x1, y1, area).
+fn blobs(mask: &[bool], w: u32, h: u32, min: u32) -> Vec<(u32, u32, u32, u32, u32)> {
+    let mut seen = vec![false; mask.len()];
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..mask.len() {
+        if !mask[start] || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        let (mut x0, mut y0, mut x1, mut y1, mut area) = (w, h, 0, 0, 0u32);
+        while let Some(i) = stack.pop() {
+            let (x, y) = ((i as u32) % w, (i as u32) / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            area += 1;
+            let mut push = |j: usize| {
+                if mask[j] && !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                push(i - 1);
+            }
+            if x + 1 < w {
+                push(i + 1);
+            }
+            if y > 0 {
+                push(i - w as usize);
+            }
+            if y + 1 < h {
+                push(i + w as usize);
+            }
+        }
+        if area >= min {
+            out.push((x0, y0, x1, y1, area));
+        }
+    }
+    out
+}
+
+/// A picture's `n` main colours (most used first).
+pub fn main_colours(img: &RgbaImage, n: usize) -> Vec<[u8; 3]> {
+    let mut counts: std::collections::HashMap<[u8; 3], u32> = Default::default();
+    for p in img.pixels().step_by(7) {
+        *counts.entry([p[0] & 0xE0, p[1] & 0xE0, p[2] & 0xE0]).or_default() += 1;
+    }
+    let mut v: Vec<([u8; 3], u32)> = counts.into_iter().collect();
+    v.sort_by_key(|c| std::cmp::Reverse(c.1));
+    v.into_iter().take(n).map(|(c, _)| [c[0] | 0x10, c[1] | 0x10, c[2] | 0x10]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A GIF of a dot crossing a still background, made here.
+    fn test_gif(path: &Path) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut enc = image::codecs::gif::GifEncoder::new(f);
+        enc.set_repeat(image::codecs::gif::Repeat::Infinite).unwrap();
+        for k in 0..24u32 {
+            let img = RgbaImage::from_fn(160, 90, |x, y| {
+                let (cx, cy) = (20 + k * 5, 45);
+                if (x as i32 - cx as i32).pow(2) + (y as i32 - cy as i32).pow(2) < 64 {
+                    image::Rgba([255, 230, 40, 255])
+                } else {
+                    image::Rgba([20, 30 + (y / 3) as u8, 90, 255])
+                }
+            });
+            enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(100, 1))).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_gif_becomes_a_video_and_comes_apart() {
+        let dir = std::env::temp_dir().join(format!("vi_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gif = dir.join("dot.gif");
+        test_gif(&gif);
+        let info = probe(&gif).unwrap();
+        assert_eq!((info.w, info.h, info.frames), (160, 90, 24));
+        assert!((info.seconds - 2.4).abs() < 0.05, "{info:?}");
+        let o = VideoOptions { w: 96, h: 64, fps: 10.0, start: 0.0, end: 2.4, length: 2.4, loop_at: 0.0 };
+        let out = dir.join("dot.vtv");
+        let made = convert(&gif, &out, &o, &|_| {}, &|| false).unwrap();
+        assert_eq!(made.count, 24);
+        let r = rebuild(&gif, 0.0, 2.4, 2, &|_| {}, &|| false).unwrap();
+        assert!(!r.parts.is_empty(), "the dot is found");
+        let p = &r.parts[0];
+        assert!(p.keys.last().unwrap().1 > p.keys[0].1 + 200.0, "it moves right: {:?}", p.keys);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A real clip (VTA_VI_CLIP) made into a video in VTA_VI_OUT, and taken apart.
+    #[test]
+    #[ignore]
+    fn a_real_clip() {
+        let clip = std::path::PathBuf::from(std::env::var("VTA_VI_CLIP").unwrap());
+        let out = std::path::PathBuf::from(std::env::var("VTA_VI_OUT").unwrap());
+        let t = std::time::Instant::now();
+        let info = probe(&clip).unwrap();
+        println!("{info:?} in {:?}", t.elapsed());
+        let o = VideoOptions { w: 480, h: 272, fps: 15.0, start: 0.0, end: info.seconds.min(8.0), length: info.seconds.min(8.0), loop_at: 0.0 };
+        let made = convert(&clip, &out.join("clip.vtv"), &o, &|_| {}, &|| false).unwrap();
+        println!("made {made:?} in {:?}, {} bytes", t.elapsed(), std::fs::metadata(out.join("clip.vtv")).unwrap().len());
+        let r = rebuild(&clip, 0.0, info.seconds.min(8.0), 3, &|_| {}, &|| false).unwrap();
+        r.plate.save(out.join("plate.png")).unwrap();
+        for (i, p) in r.parts.iter().enumerate() {
+            p.picture.save(out.join(format!("part{i}.png"))).unwrap();
+            println!("part {i}: {:?}", p.keys);
+        }
+        println!("scroll {:?} cycle {} in {:?}", r.scroll, r.cycle, t.elapsed());
+    }
+}

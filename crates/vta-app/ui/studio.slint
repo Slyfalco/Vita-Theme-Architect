@@ -210,6 +210,39 @@ export global Studio {
     in property <float> area-y;
     in property <float> area-w;
     in property <float> area-h;
+    // what the handles on the preview do, and the picture button's words
+    // the video window: 1 a video made for the Vita, 2 a video rebuilt from layers (0: closed)
+    in-out property <int> video-window;
+    in property <string> video-name;
+    in property <string> video-about;
+    in property <image> video-thumb;
+    // its size: 0 320x184, 1 480x272, 2 640x368 (bigger doesn't fit the plugin's memory)
+    in-out property <int> video-size: 1;
+    in-out property <float> video-fps: 15;
+    in-out property <float> video-start;
+    in-out property <float> video-end;
+    in property <float> video-clip;
+    // played so it loops with the theme's music (its music's loop, or "" with no music)
+    in-out property <bool> video-fit;
+    in property <string> video-music;
+    in property <string> video-estimate;
+    // within the limits (size on the card, length): it can be made
+    in property <bool> video-ok: true;
+    in-out property <int> video-parts: 3;
+    in property <int> video-max-parts: 3;
+    in property <bool> video-busy;
+    in property <float> video-progress;
+    in property <string> video-status;
+    // (rebuild) taken apart: the layers can be added
+    in property <bool> video-ready;
+    callback video-changed();
+    callback video-pick();
+    callback video-go();
+    callback video-add();
+    callback video-stop();
+    callback video-close();
+    in property <string> area-hint: "Drag the round handle to move where they start, the square one to resize it.";
+    in property <string> picture-label: "Change picture";
     in-out property <bool> playing: true;
     in-out property <bool> music;
     in property <bool> show-wave: true;
@@ -1135,7 +1168,8 @@ component AddKindCard inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Icon {
-                source: root.item.key == "particles" ? Icons.auto-awesome : root.item.key == "render" ? Icons.wave-render : Icons.waves;
+                source: root.item.key == "particles" ? Icons.auto-awesome : root.item.key == "render" ? Icons.wave-render
+                    : root.item.key == "anim" ? Icons.image : root.item.key == "bars" ? Icons.music-note : Icons.waves;
                 size: 26px;
                 tint: root.item.enabled ? Palette.accent : Palette.text-lo;
             }
@@ -1216,7 +1250,8 @@ component AddWindow inherits Rectangle {
                         background: Palette.primary.transparentize(70%);
                         Icon {
                             source: Studio.add-kind == "particles" ? Icons.auto-awesome : Studio.add-kind == "render" ? Icons.wave-render
-                                : Studio.add-kind == "custom" ? Icons.waves : Icons.add;
+                                : Studio.add-kind == "custom" ? Icons.waves : Studio.add-kind == "anim" ? Icons.image
+                                : Studio.add-kind == "bars" ? Icons.music-note : Icons.add;
                             size: 22px;
                             tint: Palette.accent;
                         }
@@ -1228,7 +1263,9 @@ component AddWindow inherits Rectangle {
                         Text {
                             text: Studio.add-kind == "" ? "Add to page " + (Studio.page + 1)
                                 : Studio.add-kind == "particles" ? "Particles: start from"
-                                : Studio.add-kind == "render" ? "Wave render: start from" : "Custom wave: start from";
+                                : Studio.add-kind == "render" ? "Wave render: start from"
+                                : Studio.add-kind == "anim" ? "Animation: what kind" : Studio.add-kind == "bars" ? "Music bars: start from"
+                                : "Custom wave: start from";
                             color: Palette.text-hi;
                             font-size: Type.headline-md;
                             font-weight: 600;
@@ -1236,6 +1273,7 @@ component AddWindow inherits Rectangle {
                         }
                         Text {
                             text: Studio.add-kind == "" ? "Pick what to put on the page."
+                                : Studio.add-kind == "anim" ? "Click one: you then pick the pictures or the video it uses."
                                 : "Point at one to see it on the page beside; click to add it.";
                             color: Palette.text-mid;
                             font-size: Type.body-sm;
@@ -1935,6 +1973,288 @@ component PresetWindow inherits Rectangle {
     }
 }
 
+// A number in the video window: its name, the value typed or dragged, and its unit.
+component VideoNumber inherits VerticalLayout {
+    in property <string> label;
+    in property <string> unit;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 0.1;
+    in-out property <float> value;
+    callback edited();
+    changed value => {
+        slider.value = root.value;
+        num.text = round(root.value * 100) / 100;
+    }
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.label;
+            color: Palette.text-mid;
+            font-size: Type.body-sm;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        num := LineEdit {
+            width: 80px;
+            font-size: Type.body-sm;
+            horizontal-alignment: right;
+            text: round(root.value * 100) / 100;
+            accepted(t) => { root.value = max(root.minimum, min(root.maximum, t.to-float())); root.edited(); }
+        }
+        Text {
+            text: root.unit;
+            width: 24px;
+            color: Palette.text-lo;
+            font-size: Type.label-md;
+            vertical-alignment: center;
+        }
+    }
+    slider := Slider {
+        height: 26px;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        value: root.value;
+        changed(v) => { root.value = v; root.edited(); }
+    }
+}
+
+// The video window: a clip turned into a video the Vita plays (1), or taken apart into a
+// background and moving pictures (2).
+component VideoWindow inherits Rectangle {
+    background: #000000b0;
+    TouchArea { }
+    property <bool> rebuild: Studio.video-window == 2;
+    Rectangle {
+        width: min(860px, root.width - 48px);
+        height: min(col.preferred-height, root.height - 48px);
+        border-radius: Palette.radius-card;
+        background: Palette.surface1;
+        border-width: 1px;
+        border-color: #ffffff14;
+        drop-shadow-blur: 48px;
+        drop-shadow-color: #000000b0;
+        drop-shadow-offset-y: 24px;
+        clip: true;
+        col := VerticalLayout {
+            Rectangle {
+                height: head.preferred-height;
+                background: @linear-gradient(90deg, Palette.primary.transparentize(78%) 0%, transparent 70%);
+                head := HorizontalLayout {
+                    padding: 22px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+                    Rectangle {
+                        width: 42px;
+                        height: 42px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 12px;
+                        background: Palette.primary.transparentize(70%);
+                        Icon { source: Icons.image; size: 22px; tint: Palette.accent; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.rebuild ? "Rebuild a video from layers" : "Add a video";
+                            color: Palette.text-hi;
+                            font-size: Type.headline-md;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: root.rebuild
+                                ? "The still background, its pan and the parts that move are taken out of the clip and added as pictures: sharp, light, and easy to change."
+                                : "The clip is made into a video the Vita plays behind the page, in place of the wave.";
+                            color: Palette.text-mid;
+                            font-size: Type.body-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                    IconBtn {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.close;
+                        tooltip: "Close";
+                        enabled: !Studio.video-busy;
+                        clicked => { Studio.video-close(); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Palette.outline; }
+            HorizontalLayout {
+                padding: 22px;
+                spacing: 22px;
+                VerticalLayout {
+                    width: 330px;
+                    spacing: 10px;
+                    alignment: start;
+                    Rectangle {
+                        height: self.width * 544 / 960;
+                        border-radius: 10px;
+                        clip: true;
+                        background: Palette.surface3;
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: Studio.video-thumb;
+                            image-fit: contain;
+                        }
+                    }
+                    Text {
+                        text: Studio.video-name;
+                        color: Palette.text-hi;
+                        font-size: Type.body-md;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: Studio.video-about;
+                        color: Palette.text-mid;
+                        font-size: Type.body-sm;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Choose another clip";
+                            compact: true;
+                            enabled: !Studio.video-busy;
+                            clicked => { Studio.video-pick(); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    horizontal-stretch: 1;
+                    if !root.rebuild: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Size"; color: Palette.text-mid; font-size: Type.body-sm; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Segment { text: "320 x 184"; selected: Studio.video-size == 0; clicked => { Studio.video-size = 0; Studio.video-changed(); } }
+                            Segment { text: "480 x 272"; selected: Studio.video-size == 1; clicked => { Studio.video-size = 1; Studio.video-changed(); } }
+                            Segment { text: "640 x 368"; selected: Studio.video-size == 2; clicked => { Studio.video-size = 2; Studio.video-changed(); } }
+                        }
+                    }
+                    if !root.rebuild: VideoNumber {
+                        label: "Frames a second";
+                        unit: "";
+                        minimum: 1;
+                        maximum: 30;
+                        step: 1;
+                        value <=> Studio.video-fps;
+                        edited => { Studio.video-changed(); }
+                    }
+                    VideoNumber {
+                        label: "Starts at";
+                        unit: "s";
+                        minimum: 0;
+                        maximum: Studio.video-clip;
+                        value <=> Studio.video-start;
+                        edited => { Studio.video-changed(); }
+                    }
+                    VideoNumber {
+                        label: "Ends at";
+                        unit: "s";
+                        minimum: 0;
+                        maximum: Studio.video-clip;
+                        value <=> Studio.video-end;
+                        edited => { Studio.video-changed(); }
+                    }
+                    if root.rebuild && Studio.video-max-parts > 0: VideoNumber {
+                        label: "Moving parts kept (at most)";
+                        unit: "";
+                        minimum: 0;
+                        maximum: Studio.video-max-parts;
+                        step: 1;
+                        value: Studio.video-parts;
+                        edited => { Studio.video-parts = self.value; Studio.video-changed(); }
+                    }
+                    if Studio.video-music != "": HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Loop with the music (" + Studio.video-music + ")";
+                            color: Palette.text-mid;
+                            font-size: Type.body-sm;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                        Toggle {
+                            checked <=> Studio.video-fit;
+                            toggled => { Studio.video-changed(); }
+                        }
+                    }
+                    Text {
+                        text: Studio.video-estimate;
+                        color: Studio.video-ok ? Palette.text-lo : Palette.warning;
+                        font-size: Type.body-sm;
+                        wrap: word-wrap;
+                    }
+                    if Studio.video-busy || Studio.video-status != "": VerticalLayout {
+                        spacing: 6px;
+                        if Studio.video-busy: Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Palette.surface3;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * max(0, min(1, Studio.video-progress));
+                                border-radius: 3px;
+                                background: Palette.accent;
+                            }
+                        }
+                        Text {
+                            text: Studio.video-status;
+                            color: Palette.text-mid;
+                            font-size: Type.body-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Palette.outline; }
+            HorizontalLayout {
+                padding: 16px;
+                padding-left: 22px;
+                padding-right: 22px;
+                spacing: 10px;
+                alignment: end;
+                if Studio.video-busy: Btn {
+                    text: "Stop";
+                    kind: ButtonKind.secondary;
+                    clicked => { Studio.video-stop(); }
+                }
+                if !Studio.video-busy: Btn {
+                    text: "Cancel";
+                    kind: ButtonKind.secondary;
+                    clicked => { Studio.video-close(); }
+                }
+                if !Studio.video-busy && !root.rebuild: Btn {
+                    text: "Make the video";
+                    kind: ButtonKind.primary;
+                    enabled: Studio.video-end > Studio.video-start && Studio.video-ok;
+                    clicked => { Studio.video-go(); }
+                }
+                if !Studio.video-busy && root.rebuild: Btn {
+                    text: Studio.video-ready ? "Take it apart again" : "Take it apart";
+                    kind: Studio.video-ready ? ButtonKind.secondary : ButtonKind.primary;
+                    enabled: Studio.video-end > Studio.video-start && Studio.video-ok;
+                    clicked => { Studio.video-go(); }
+                }
+                if !Studio.video-busy && root.rebuild && Studio.video-ready: Btn {
+                    text: "Add the layers";
+                    kind: ButtonKind.primary;
+                    clicked => { Studio.video-add(); }
+                }
+            }
+        }
+    }
+}
+
 export component StudioPage inherits Rectangle {
     VerticalLayout {
         padding-left: 28px;
@@ -2299,7 +2619,7 @@ export component StudioPage inherits Rectangle {
                     x: canvas.x;
                     y: controls.y + 32px + 8px;
                     width: canvas.width;
-                    text: "Drag the round handle to move where they start, the square one to resize it.";
+                    text: Studio.area-hint;
                     color: Palette.text-lo;
                     font-size: Type.label-md;
                     overflow: elide;
@@ -2380,7 +2700,7 @@ export component StudioPage inherits Rectangle {
                     if Studio.show-area: HorizontalLayout {
                         alignment: start;
                         Btn {
-                            text: "Change picture";
+                            text: Studio.picture-label;
                             icon: Icons.image;
                             has-icon: true;
                             compact: true;
@@ -2443,6 +2763,11 @@ export component StudioPage inherits Rectangle {
         height: root.height;
     }
     if Studio.preset-window > 0: PresetWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }    if Studio.video-window > 0: VideoWindow {
         x: 0;
         y: 0;
         width: root.width;
