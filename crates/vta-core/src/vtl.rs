@@ -109,8 +109,8 @@ impl Layered {
             for part in &s.parts {
                 let mut keys = Vec::new();
                 for (i, k) in part.keys.iter().enumerate() {
-                    // (gone for a while: hidden until it's back)
-                    if i > 0 && k.step > part.keys[i - 1].step + 3 {
+                    // (gone for a step or more: hidden until it's back)
+                    if i > 0 && k.step > part.keys[i - 1].step + 1 {
                         keys.push(hide(part.keys[i - 1].step + 1, part.keys[i - 1].picture));
                     }
                     keys.push(Key { step: k.step, picture: k.picture as u16, x: k.x, y: k.y, w: k.w, h: k.h, hidden: false });
@@ -200,18 +200,20 @@ impl Layered {
         let size: Vec<(u32, u32)> = self.pictures.iter().map(|p| p.dimensions()).collect();
         let most: Vec<f64> = size.iter().map(|&(w, h)| (MAX_SIDE as f64 / w.max(h) as f64).min(1.0)).collect();
         let want: Vec<f64> = size.iter().zip(&seen).map(|(&(w, h), &v)| (v.max(1.0) / (w as f64 * h as f64)).cbrt()).collect();
+        // (small ones, a figure or an object, stay sharp: they cost little and shrunk they smear)
+        let small: Vec<bool> = size.iter().map(|&(w, h)| w * h <= SMALL_PICTURE).collect();
         let cost = |c: f64| -> u64 {
             size.iter()
                 .enumerate()
                 .map(|(i, &(w, h))| {
-                    let k = (c * want[i]).min(most[i]);
+                    let k = if small[i] { most[i] } else { (c * want[i]).min(most[i]) };
                     let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
                     stored_w(nw) as u64 * nh as u64 + 1024 + PICTURE_OBJECT
                 })
                 .sum()
         };
         let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        while cost(hi) <= bytes && hi < 1e6 && size.iter().enumerate().any(|(i, _)| hi * want[i] < most[i]) {
+        while cost(hi) <= bytes && hi < 1e6 && size.iter().enumerate().any(|(i, _)| !small[i] && hi * want[i] < most[i]) {
             hi *= 2.0;
         }
         for _ in 0..40 {
@@ -224,7 +226,7 @@ impl Layered {
         }
         for (i, p) in self.pictures.iter_mut().enumerate() {
             let (w, h) = size[i];
-            let k = (lo * want[i]).min(most[i]);
+            let k = if small[i] { most[i] } else { (lo * want[i]).min(most[i]) };
             let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
             if (nw, nh) != (w, h) {
                 *p = image::imageops::resize(p, nw, nh, image::imageops::FilterType::Triangle);
@@ -232,6 +234,9 @@ impl Layered {
         }
     }
 }
+
+/// A picture this small (px) is kept at its own size when the pictures are fitted to memory.
+const SMALL_PICTURE: u32 = 96 * 96;
 
 fn hide(step: u32, picture: usize) -> Key {
     Key { step, picture: picture as u16, x: 0.0, y: 0.0, w: 0.0, h: 0.0, hidden: true }
