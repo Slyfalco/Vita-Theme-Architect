@@ -230,11 +230,17 @@ export global Studio {
     in property <bool> video-ok: true;
     in-out property <int> video-parts: 3;
     // a colour made see-through: 0 none, 1 the colour round the edges, 2 green, 3 blue, 4 black,
-    // 5 white; how close a colour still goes clear, and how soft its edges are (0..1)
+    // 5 any colour (video-key-hex, or clicked on the picture); how close a colour still goes
+    // clear, and how soft its edges are (0..1)
     in-out property <int> video-key;
+    in-out property <string> video-key-hex;
+    // the picture was clicked at (x, y) of its box (w x h): that colour goes see-through
+    callback video-key-at(float, float, float, float);
     in property <color> video-key-color;
     in-out property <float> video-key-tol: 0.25;
     in-out property <float> video-key-soft: 0.15;
+    // how see-through the colour goes (1 fully clear)
+    in-out property <float> video-key-strength: 1.0;
     // where it goes: it stays still like the wave (false) or moves with the page when you swipe
     // (true); its layer: still, 0 behind the page picture / 1 over it; moving, 0 behind the
     // icons / 1 in front of them
@@ -2148,6 +2154,11 @@ component VideoWindow inherits Rectangle {
                             source: Studio.video-thumb;
                             image-fit: contain;
                         }
+                        // (click a colour in the picture to make it see-through)
+                        if !root.rebuild: TouchArea {
+                            mouse-cursor: crosshair;
+                            clicked => { Studio.video-key-at(self.pressed-x / 1px, self.pressed-y / 1px, self.width / 1px, self.height / 1px); }
+                        }
                     }
                     Text {
                         text: Studio.video-name;
@@ -2183,7 +2194,25 @@ component VideoWindow inherits Rectangle {
                             Segment { scale: 0.78; text: "Green"; selected: Studio.video-key == 2; clicked => { Studio.video-key = 2; Studio.video-changed(); } }
                             Segment { scale: 0.78; text: "Blue"; selected: Studio.video-key == 3; clicked => { Studio.video-key = 3; Studio.video-changed(); } }
                             Segment { scale: 0.78; text: "Black"; selected: Studio.video-key == 4; clicked => { Studio.video-key = 4; Studio.video-changed(); } }
-                            Segment { scale: 0.78; text: "White"; selected: Studio.video-key == 5; clicked => { Studio.video-key = 5; Studio.video-changed(); } }
+                            Segment { scale: 0.78; text: "Any colour"; selected: Studio.video-key == 5; clicked => { Studio.video-key = 5; Studio.video-changed(); } }
+                        }
+                        if Studio.video-key == 5: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Click a colour in the picture, or type it:";
+                                color: Palette.text-lo;
+                                font-size: Type.label-md;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                            }
+                            LineEdit {
+                                width: 96px;
+                                font-size: Type.body-sm;
+                                placeholder-text: "#00ff00";
+                                text <=> Studio.video-key-hex;
+                                accepted => { Studio.video-changed(); }
+                            }
                         }
                         if Studio.video-key > 0: VideoSlider {
                             label: "How close";
@@ -2193,6 +2222,11 @@ component VideoWindow inherits Rectangle {
                         if Studio.video-key > 0: VideoSlider {
                             label: "Soft edges";
                             value <=> Studio.video-key-soft;
+                            edited => { Studio.video-changed(); }
+                        }
+                        if Studio.video-key > 0: VideoSlider {
+                            label: "Strength";
+                            value <=> Studio.video-key-strength;
                             edited => { Studio.video-changed(); }
                         }
                     }

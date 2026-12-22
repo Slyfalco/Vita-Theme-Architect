@@ -700,7 +700,11 @@ impl FxStage {
                                         Frames::Video { reader: Some(r), .. } => (r.info.fps, r.info.loop_start),
                                         _ => (anim.fps, 0),
                                     };
-                                    anim::video_frame(count, fps, ls, t)
+                                    match anim.section_at(song) {
+                                        // a song section: its piece of the video, round and round
+                                        Some(sec) => anim::video_frame_in(count, fps, song.map_or(clock, |p| p - sec.song[0]), sec.clip[0], sec.clip[1]),
+                                        None => anim::video_frame(count, fps, ls, t),
+                                    }
                                 } else {
                                     anim::frame_at(count, anim.fps, anim.frame_pingpong, t)
                                 };

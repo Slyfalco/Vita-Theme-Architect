@@ -179,10 +179,52 @@ fn chroma_key(app: &AppWindow, first: Option<&image::RgbaImage>) -> Option<vi::C
         2 => [0, 177, 64],
         3 => [0, 71, 187],
         4 => [0, 0, 0],
-        5 => [255, 255, 255],
+        5 => parse_hex(&s.get_video_key_hex())?,
         _ => return None,
     };
-    Some(vi::ChromaKey { rgb, tolerance: s.get_video_key_tol(), softness: s.get_video_key_soft() })
+    Some(vi::ChromaKey { rgb, tolerance: s.get_video_key_tol(), softness: s.get_video_key_soft(), strength: s.get_video_key_strength() })
+}
+
+/// `#rrggbb` / `rrggbb` / `#rgb` as a colour.
+fn parse_hex(t: &str) -> Option<[u8; 3]> {
+    let t = t.trim().trim_start_matches('#');
+    let t: String = if t.len() == 3 { t.chars().flat_map(|c| [c, c]).collect() } else { t.into() };
+    if t.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(&t, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+/// The picture clicked at (x, y) of its w x h box: that colour (a 5 x 5 average, so noise in the
+/// clip doesn't matter) becomes the see-through colour.
+fn key_at(app: &AppWindow, x: f32, y: f32, w: f32, h: f32) {
+    let Some(img) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.first.clone())) else { return };
+    // (the picture fits its box, centred)
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let k = (w / iw).min(h / ih);
+    let (px, py) = ((x - (w - iw * k) / 2.0) / k, (y - (h - ih * k) / 2.0) / k);
+    if px < 0.0 || py < 0.0 || px >= iw || py >= ih {
+        return;
+    }
+    let (mut sum, mut n) = ([0u32; 3], 0u32);
+    for dy in -2i32..=2 {
+        for dx in -2i32..=2 {
+            let (qx, qy) = (px as i32 + dx, py as i32 + dy);
+            if qx >= 0 && qy >= 0 && (qx as u32) < img.width() && (qy as u32) < img.height() {
+                let p = img.get_pixel(qx as u32, qy as u32);
+                for c in 0..3 {
+                    sum[c] += p[c] as u32;
+                }
+                n += 1;
+            }
+        }
+    }
+    let c = sum.map(|v| (v / n.max(1)) as u8);
+    let s = app.global::<Studio>();
+    s.set_video_key(5);
+    s.set_video_key_hex(format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]).into());
+    changed(app);
 }
 
 /// The window's picture: the first frame, with its see-through part on a checkerboard.
@@ -566,6 +608,12 @@ pub(super) fn wire(app: &AppWindow) {
     s.on_video_changed(move || {
         if let Some(app) = a.upgrade() {
             changed(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_video_key_at(move |x, y, w, h| {
+        if let Some(app) = a.upgrade() {
+            key_at(&app, x, y, w, h);
         }
     });
     let a = app.as_weak();

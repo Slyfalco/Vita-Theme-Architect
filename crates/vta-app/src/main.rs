@@ -821,11 +821,19 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
         }
         // videokey <0-5> [tolerance softness]; videoplace <moves 0|1> <layer 0|1>
         "videokey" => {
-            let mut n = rest.split_whitespace();
+            let n = rest.split_whitespace();
+            // (a colour after the number: `videokey 5 #ff00ff`)
+            let mut n = n.peekable();
             st.set_video_key(n.next().and_then(|v| v.parse().ok()).unwrap_or(0));
+            if let Some(hex) = n.next_if(|v| v.starts_with('#')) {
+                st.set_video_key_hex(hex.into());
+            }
             if let (Some(t), Some(s)) = (n.next().and_then(|v| v.parse().ok()), n.next().and_then(|v| v.parse().ok())) {
                 st.set_video_key_tol(t);
                 st.set_video_key_soft(s);
+            }
+            if let Some(v) = n.next().and_then(|v| v.parse().ok()) {
+                st.set_video_key_strength(v);
             }
             st.invoke_video_changed();
         }

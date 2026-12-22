@@ -15,6 +15,16 @@ use crate::xml_util::{attr, child, element, is, set};
 
 /// Tracks per effect (`FX_TRACKS`).
 pub const TRACKS: usize = 4;
+/// A video's song sections (`FX_SECTIONS`).
+pub const SECTIONS: usize = 8;
+
+/// `<Section song="from to" clip="from to"/>`: while the (song-timed) video's music is between
+/// `song`, the video loops its piece `clip` (seconds into the video).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Section {
+    pub song: [f32; 2],
+    pub clip: [f32; 2],
+}
 /// Keys per track (`FX_TRACK_KEYS`).
 pub const KEYS: usize = 12;
 /// Copies of one track (`FX_TRACK_COPY`).
@@ -244,6 +254,8 @@ pub struct Anim {
     pub scroll: [f32; 2],
     pub tracks: Vec<Track>,
     pub timing: Timing,
+    /// A song-timed video's song sections (see `Section`).
+    pub sections: Vec<Section>,
     /// (band, size, alpha), kept as written.
     pub pulse: Option<(usize, f32, f32)>,
 }
@@ -398,6 +410,18 @@ fn read_track(n: &XmlNode) -> Option<Track> {
 
 /// `<Track>` with each key listing only what changed from the one before (the plugin carries
 /// the rest over, so it reads back the same).
+fn read_section(n: &XmlNode) -> Option<Section> {
+    let XmlNode::Element { attrs, .. } = n else { return None };
+    let song = attr(attrs, "song").map(floats)?;
+    let clip = attr(attrs, "clip").map(floats)?;
+    let ok = |v: &[f32]| v.len() >= 2 && v[0] >= 0.0 && v[1] > v[0] && v[1] <= 3600.0;
+    (ok(&song) && ok(&clip)).then(|| Section { song: [song[0], song[1]], clip: [clip[0], clip[1]] })
+}
+
+fn write_section(s: &Section) -> XmlNode {
+    element("Section", vec![("song".into(), fmt_list(&s.song)), ("clip".into(), fmt_list(&s.clip))], "")
+}
+
 fn write_track(tr: &Track) -> XmlNode {
     let mut a = Vec::new();
     match tr.looping {
@@ -508,6 +532,7 @@ impl Anim {
             scroll,
             tracks,
             timing: Timing::read(attrs),
+            sections: children.iter().filter(|c| is(c, "Section")).filter_map(read_section).take(SECTIONS).collect(),
             pulse: band_attr(attrs, "pulse", 2).map(|(b, v)| (b, v[0], v[1].min(1.0))),
         })
     }
@@ -530,6 +555,20 @@ impl Anim {
         set(attrs, "scroll", (self.tile && self.scroll != [0.0; 2]).then(|| fmt_list(&self.scroll)));
         self.timing.write(attrs);
         replace_children(children, "Track", self.tracks.iter().take(TRACKS).map(write_track).collect());
+        let sections = if self.timing.song { self.sections.iter().take(SECTIONS).map(write_section).collect() } else { Vec::new() };
+        replace_children(children, "Section", sections);
+    }
+
+    /// The song section playing at song position `song` (None: no music, so the first), as the
+    /// plugin's `song_section`.
+    pub fn section_at(&self, song: Option<f32>) -> Option<&Section> {
+        if !self.timing.song {
+            return None;
+        }
+        match song {
+            None => self.sections.first(),
+            Some(p) => self.sections.iter().rev().find(|s| p >= s.song[0] && p < s.song[1]),
+        }
     }
 
     pub fn is_video(&self) -> bool {
@@ -724,6 +763,16 @@ pub fn video_frame(count: u32, fps: f32, loop_start: u32, t: f32) -> u32 {
     ls + (f - ls) % (count - ls)
 }
 
+/// The frame `t` seconds into a song section looping the video's piece `from`..`to` (seconds),
+/// as the plugin's `vta_video_frame_in`.
+pub fn video_frame_in(count: u32, fps: f32, t: f32, from: f32, to: f32) -> u32 {
+    let count = count.max(1) as i64;
+    let a = ((from * fps + 0.5) as i64).clamp(0, count - 1);
+    let b = ((to * fps + 0.5) as i64).min(count).max(a + 1);
+    let k = ((t * fps) as i64).max(0);
+    (a + k % (b - a)) as u32
+}
+
 /// One tile of a tiling, as drawn: its centre and size.
 pub fn tiles(key: &Key, scroll: [f32; 2], t: f32) -> Vec<[f32; 4]> {
     if key.w < 8.0 || key.h < 8.0 {
@@ -781,6 +830,7 @@ pub fn new_anim(image: &str, x: f32, y: f32, w: f32, h: f32) -> Anim {
         scroll: [0.0; 2],
         tracks: vec![Track { keys: vec![Key { x, y, w, h, ..FIRST_KEY }], ..Track::default() }],
         timing: Timing::default(),
+        sections: Vec::new(),
         pulse: None,
     }
 }

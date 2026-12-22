@@ -295,6 +295,8 @@ pub struct ChromaKey {
     pub tolerance: f32,
     /// Then how far it takes to fade back in (soft edges).
     pub softness: f32,
+    /// How see-through the colour goes: 1 fully clear, 0.5 half, 0 not at all.
+    pub strength: f32,
 }
 
 /// The colour around a picture's edge (its most common, roughly): what a green / blue screen is.
@@ -340,6 +342,8 @@ pub fn chroma_key(img: &mut RgbaImage, k: &ChromaKey) {
         let d = if grey_key { (y - ky).abs() * 1.4 + (cb.hypot(cr)) } else { (cb - kcb).hypot(cr - kcr) + (y - ky).abs() * 0.15 };
         let keep = ((d - lo) / (hi - lo)).clamp(0.0, 1.0);
         let keep = keep * keep * (3.0 - 2.0 * keep);
+        // (strength: how far towards clear the key takes it)
+        let keep = 1.0 - (1.0 - keep) * k.strength.clamp(0.0, 1.0);
         if keep < 1.0 && !grey_key {
             // near the key: its colour pulled down to the others' (the spill)
             let mut c = [r, g, b];
@@ -355,7 +359,7 @@ pub fn chroma_key(img: &mut RgbaImage, k: &ChromaKey) {
 }
 
 /// How a clip is made into a video for the Vita.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VideoOptions {
     /// Its size (`w` a multiple of 16): 480x272 plays smoothly; drawn stretched to the screen.
     pub w: u32,
@@ -370,6 +374,36 @@ pub struct VideoOptions {
     pub loop_at: f32,
     /// A colour made see-through (None: as the clip is).
     pub key: Option<ChromaKey>,
+    /// Song sections: only these parts of the clip (seconds, in order, not overlapping; see
+    /// `plan_pieces`), one after another at their own speed. Empty: `start`..`end`.
+    pub pieces: Vec<[f32; 2]>,
+}
+
+/// The parts of the clip song sections loop (`clips`, seconds into the clip): sorted, the
+/// overlapping ones joined, so the clip is read once and nothing is stored twice. Gives the
+/// pieces to make, and each section's part in the video made from them (seconds into it).
+pub fn plan_pieces(clips: &[[f32; 2]]) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+    let mut sorted: Vec<[f32; 2]> = clips.iter().copied().filter(|c| c[1] > c[0]).collect();
+    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut pieces: Vec<[f32; 2]> = Vec::new();
+    for c in sorted {
+        match pieces.last_mut() {
+            Some(p) if c[0] <= p[1] => p[1] = p[1].max(c[1]),
+            _ => pieces.push(c),
+        }
+    }
+    let at = |t: f32| {
+        let mut out = 0.0;
+        for p in &pieces {
+            if t <= p[1] {
+                return out + (t - p[0]).max(0.0);
+            }
+            out += p[1] - p[0];
+        }
+        out
+    };
+    let parts = clips.iter().map(|c| [at(c[0]), at(c[1].max(c[0]))]).collect();
+    (pieces, parts)
 }
 
 impl VideoOptions {
@@ -384,6 +418,16 @@ impl VideoOptions {
 
     /// The clip time output frame `i` shows.
     fn source_time(&self, i: u32) -> f32 {
+        if !self.pieces.is_empty() {
+            let mut t = i as f32 / self.stored_fps();
+            for p in &self.pieces {
+                if t < p[1] - p[0] {
+                    return p[0] + t;
+                }
+                t -= p[1] - p[0];
+            }
+            return self.pieces.last().map_or(0.0, |p| p[1]);
+        }
         let speed = (self.end - self.start) / self.length.max(0.01);
         self.start + i as f32 / self.stored_fps() * speed
     }
@@ -541,7 +585,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
     const PH: u32 = 272;
     let span = (end - start).max(0.2);
     let want = ((span * RATE) as usize).clamp(2, 240);
-    let o = VideoOptions { w: PW, h: PH, fps: RATE, start, end, length: span, loop_at: 0.0, key: None };
+    let o = VideoOptions { w: PW, h: PH, fps: RATE, start, end, length: span, loop_at: 0.0, key: None, pieces: Vec::new() };
     let o = VideoOptions { fps: want as f32 / span, ..o };
     let mut big: Vec<RgbaImage> = Vec::new();
     output_frames(path, &o, cancel, &mut |i, img| {
@@ -795,7 +839,7 @@ mod tests {
         let info = probe(&gif).unwrap();
         assert_eq!((info.w, info.h, info.frames), (160, 90, 24));
         assert!((info.seconds - 2.4).abs() < 0.05, "{info:?}");
-        let o = VideoOptions { w: 96, h: 64, fps: 10.0, start: 0.0, end: 2.4, length: 2.4, loop_at: 0.0, key: None };
+        let o = VideoOptions { w: 96, h: 64, fps: 10.0, start: 0.0, end: 2.4, length: 2.4, loop_at: 0.0, key: None, pieces: Vec::new() };
         let out = dir.join("dot.vtv");
         let made = convert(&gif, &out, &o, &|_| {}, &|| false).unwrap();
         assert_eq!(made.count, 24);
@@ -804,6 +848,20 @@ mod tests {
         let p = &r.parts[0];
         assert!(p.keys.last().unwrap().1 > p.keys[0].1 + 200.0, "it moves right: {:?}", p.keys);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sections_share_and_join_pieces() {
+        // two sections on the same part, one overlapping it, one later
+        let (pieces, parts) = plan_pieces(&[[10.0, 12.0], [10.0, 12.0], [11.0, 13.0], [20.0, 21.0]]);
+        assert_eq!(pieces, vec![[10.0, 13.0], [20.0, 21.0]]);
+        assert_eq!(parts, vec![[0.0, 2.0], [0.0, 2.0], [1.0, 3.0], [3.0, 4.0]]);
+        let o = VideoOptions { w: 16, h: 16, fps: 10.0, start: 0.0, end: 0.0, length: 4.0, loop_at: 0.0, key: None, pieces };
+        assert_eq!(o.frame_count(), 40);
+        assert!((o.source_time(5) - 10.5).abs() < 1e-4);
+        assert!((o.source_time(35) - 20.5).abs() < 1e-4);
+        // the plugin's frame for 3.2 s into the third section: its part 1..3 s at 10 a second
+        assert_eq!(crate::anim::video_frame_in(40, 10.0, 3.2, parts[2][0], parts[2][1]), 10 + 12);
     }
 
     #[test]
@@ -820,7 +878,7 @@ mod tests {
         });
         let key = edge_colour(&img);
         assert!(key[1] > 150, "{key:?}");
-        chroma_key(&mut img, &ChromaKey { rgb: key, tolerance: 0.25, softness: 0.15 });
+        chroma_key(&mut img, &ChromaKey { rgb: key, tolerance: 0.25, softness: 0.15, strength: 1.0 });
         assert_eq!(img.get_pixel(2, 2)[3], 0, "the screen goes");
         assert_eq!(img.get_pixel(30, 30)[3], 255, "the figure stays");
         assert!(img.get_pixel(47, 30)[3] < 128, "the shadow mostly goes: {:?}", img.get_pixel(47, 30));
@@ -850,7 +908,7 @@ mod tests {
         let t = std::time::Instant::now();
         let info = probe(&clip).unwrap();
         println!("{info:?} in {:?}", t.elapsed());
-        let o = VideoOptions { w: 480, h: 272, fps: 15.0, start: 0.0, end: info.seconds.min(8.0), length: info.seconds.min(8.0), loop_at: 0.0, key: None };
+        let o = VideoOptions { w: 480, h: 272, fps: 15.0, start: 0.0, end: info.seconds.min(8.0), length: info.seconds.min(8.0), loop_at: 0.0, key: None, pieces: Vec::new() };
         let made = convert(&clip, &out.join("clip.vtv"), &o, &|_| {}, &|| false).unwrap();
         println!("made {made:?} in {:?}, {} bytes", t.elapsed(), std::fs::metadata(out.join("clip.vtv")).unwrap().len());
         let r = rebuild(&clip, 0.0, info.seconds.min(8.0), 3, &|_| {}, &|| false).unwrap();
