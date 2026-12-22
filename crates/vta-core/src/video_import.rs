@@ -507,7 +507,17 @@ pub fn fit_length(clip: f32, music: f32) -> f32 {
 fn output_frames(path: &Path, o: &VideoOptions, cancel: &dyn Fn() -> bool, f: &mut dyn FnMut(u32, RgbaImage) -> bool) -> Result<u32, String> {
     let n = o.frame_count();
     let mut next = 0u32;
+    // (the clip frame showing now, as read; made Vita size only once it's used: most clip
+    // frames are passed over, and sizing every one took most of the time)
+    let mut raw: Option<RgbaImage> = None;
     let mut held: Option<RgbaImage> = None;
+    let make = |img: &RgbaImage| {
+        let mut c = cover(img, o.w, o.h);
+        if let Some(k) = &o.key {
+            chroma_key(&mut c, k);
+        }
+        c
+    };
     let mut stopped = false;
     frames(path, &mut |t, img| {
         if cancel() {
@@ -516,6 +526,9 @@ fn output_frames(path: &Path, o: &VideoOptions, cancel: &dyn Fn() -> bool, f: &m
         }
         // every output frame due before this clip frame shows the one before it
         while next < n && o.source_time(next) < t {
+            if held.is_none() {
+                held = raw.as_ref().map(&make);
+            }
             let Some(h) = &held else { break };
             if !f(next, h.clone()) {
                 return false;
@@ -526,11 +539,11 @@ fn output_frames(path: &Path, o: &VideoOptions, cancel: &dyn Fn() -> bool, f: &m
             return false;
         }
         if o.source_time(next) >= t - 1e-4 {
-            let mut c = cover(img, o.w, o.h);
-            if let Some(k) = &o.key {
-                chroma_key(&mut c, k);
+            match &mut raw {
+                Some(r) if r.dimensions() == img.dimensions() => r.copy_from_slice(img),
+                r => *r = Some(img.clone()),
             }
-            held = Some(c);
+            held = None;
         }
         true
     })?;
@@ -538,6 +551,9 @@ fn output_frames(path: &Path, o: &VideoOptions, cancel: &dyn Fn() -> bool, f: &m
         return Err("Stopped.".into());
     }
     // (the clip's last frame holds to the end)
+    if held.is_none() {
+        held = raw.as_ref().map(&make);
+    }
     while next < n {
         let Some(h) = &held else { break };
         if !f(next, h.clone()) {

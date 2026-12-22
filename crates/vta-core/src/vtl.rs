@@ -35,6 +35,9 @@ pub const PICTURE_OBJECT: u64 = 1280;
 /// The most it may ever take (all the plugin's own memory but a little; it's only given this on
 /// a page with nothing else).
 pub const MOST_BYTES: u64 = 1700 * 1024;
+/// What the plugin works in while it unpacks the pictures (a piece read in, a piece unpacked),
+/// held with them until they're all in.
+pub const UNPACK_BYTES: u64 = 16 * 1024;
 /// The longest side a picture may have.
 pub const MAX_SIDE: u32 = 1024;
 
@@ -177,8 +180,10 @@ impl Layered {
         self.fit_pictures_within(MAX_BYTES);
     }
 
-    /// `fit_pictures` with room for `bytes` (what the page has free).
+    /// `fit_pictures` with room for `bytes` (what the page has free; the unpacking's share
+    /// kept out of it).
     pub fn fit_pictures_within(&mut self, bytes: u64) {
+        let bytes = bytes.saturating_sub(UNPACK_BYTES);
         let n = self.pictures.len();
         if n == 0 {
             return;

@@ -562,17 +562,27 @@ fn go(app: &AppWindow) {
     // (its pictures get what the page has free, a little kept spare)
     let room = (super::page_room(None) as f64 * 0.95) as u64;
     let budget = room.saturating_sub(32 * 1024).clamp(300 * 1024, vta_core::vtl::MOST_BYTES);
-    let on_music = (rebuild && on_timeline(app) && timeline::is_open()).then(|| {
-        let clips = timeline::clips();
-        let (_, plan) = timeline::plan(&clips);
-        (clips, plan)
-    });
-    let (from, to) = match &on_music {
-        Some((clips, _)) if !clips.is_empty() => {
-            let used: Vec<[f32; 2]> = clips.iter().map(|c| c.used()).collect();
-            (used.iter().map(|u| u[0]).fold(f32::MAX, f32::min), used.iter().map(|u| u[1]).fold(0.0, f32::max))
-        }
-        _ => (o.start, o.end),
+    // (on the music: the timing goes in the file, so it always plays the part for where the
+    // song is, also when its page is left and shown again. Without the timeline: the clip from
+    // the song's start, round and round)
+    let clips = if rebuild && on_timeline(app) && timeline::is_open() { timeline::clips() } else { Vec::new() };
+    let (from, to) = if clips.is_empty() {
+        (o.start, o.end)
+    } else {
+        let used: Vec<[f32; 2]> = clips.iter().map(|c| c.used()).collect();
+        (used.iter().map(|u| u[0]).fold(f32::MAX, f32::min), used.iter().map(|u| u[1]).fold(0.0, f32::max))
+    };
+    let on_music: Option<vi::SongPlan> = if !rebuild {
+        None
+    } else if !clips.is_empty() {
+        let (_, mut plan) = timeline::plan(&clips);
+        plan.sections = clips.iter().map(|c| (c.song, c.used().map(|t| t - from))).collect();
+        Some(plan)
+    } else {
+        creator::theme_song_loop().filter(|_| s.get_video_fit()).map(|l| {
+            let end = l.end as f32;
+            vi::SongPlan { bgm: [end, l.start as f32, end], sections: vec![([0.0, end], [0.0, to - from])], own: false, gaps: Vec::new() }
+        })
     };
     let weak = app.as_weak();
     std::thread::spawn(move || {
@@ -599,18 +609,8 @@ fn go(app: &AppWindow) {
             let made = vi::rebuild(&path, from, to, &progress, &stop).and_then(|r| {
                 let mut v = vta_core::vtl::Layered::from_rebuilt(&r);
                 v.fit_pictures_within(budget);
-                if let Some((clips, plan)) = &on_music {
-                    let step = |t: f32| ((t - from) * v.fps).round().clamp(0.0, v.count as f32) as u32;
-                    let mut sections: Vec<vta_core::vtv::VSection> = clips
-                        .iter()
-                        .map(|c| {
-                            let u = c.used();
-                            let (a, b) = (step(u[0]), step(u[1]));
-                            vta_core::vtv::VSection { song: c.song, frames: [a, b.max(a + 1).min(v.count)] }
-                        })
-                        .collect();
-                    sections.extend(plan.gaps.iter().map(|g| vta_core::vtv::VSection { song: *g, frames: [0, 0] }));
-                    v.timing = Some(vta_core::vtv::SongTiming { bgm: plan.bgm, sections, own: plan.own });
+                if let Some(plan) = &on_music {
+                    v.timing = Some(plan.timing(v.fps, v.count));
                 }
                 let dir = std::env::temp_dir().join("vta_studio");
                 let _ = std::fs::create_dir_all(&dir);
@@ -718,33 +718,23 @@ fn save_timing(app: &AppWindow) {
     let Some(r) = vta_core::vtv::Reader::open(&path) else {
         return crate::show_toast(app, "The video can't be read.", true);
     };
-    let (fps, count) = (r.info.fps, r.info.count);
-    let (_, plan) = timeline::plan(&timeline::clips());
-    let (bgm, own) = (plan.bgm, plan.own);
     let clips = timeline::clips();
-    let mut sections: Vec<vta_core::vtv::VSection> = clips
-        .iter()
-        .map(|c| {
-            let u = c.used();
-            let first = ((u[0] * fps).round() as u32).min(count.saturating_sub(1));
-            let end = ((u[1] * fps).round() as u32).clamp(first + 1, count.max(first + 1));
-            vta_core::vtv::VSection { song: c.song, frames: [first, end] }
-        })
-        .collect();
-    // (the song between them: empty sections)
-    sections.extend(plan.gaps.into_iter().map(|g| vta_core::vtv::VSection { song: g, frames: [0, 0] }));
-    sections.sort_by(|a, b| a.song[0].total_cmp(&b.song[0]));
+    let (_, plan) = timeline::plan(&clips);
+    let own = plan.own;
+    let mut plan = plan;
+    plan.sections = clips.iter().map(|c| (c.song, c.used())).collect();
+    let timing = plan.timing(r.info.fps, r.info.count);
     let dir = std::env::temp_dir().join("vta_studio");
     let _ = std::fs::create_dir_all(&dir);
     let stem = a.image.rsplit_once('.').map_or(a.image.as_str(), |(s, _)| s).to_string();
-    let out = dir.join(format!("{stem}_timed_{}.vtv", std::process::id()));
-    let done = std::fs::copy(&path, &out)
-        .map_err(|e| e.to_string())
-        .and_then(|_| vta_core::vtv::set_timing(&out, Some(&vta_core::vtv::SongTiming { bgm, sections, own })));
+    // (a layered video stays one: its kind is in its name)
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("vtv").to_ascii_lowercase();
+    let out = dir.join(format!("{stem}_timed_{}.{ext}", std::process::id()));
+    let done = std::fs::copy(&path, &out).map_err(|e| e.to_string()).and_then(|_| vta_core::vtv::set_timing(&out, Some(&timing)));
     if let Err(e) = done {
         return crate::show_toast(app, &format!("The timing couldn't be saved: {e}"), true);
     }
-    let name = theme_picture_name(&format!("{stem}.vtv"), &out);
+    let name = theme_picture_name(&format!("{stem}.{ext}"), &out);
     let file = out.to_string_lossy().into_owned();
     recorded(app, "Change the video's timing".into(), None, || {
         a.image = name.clone();
