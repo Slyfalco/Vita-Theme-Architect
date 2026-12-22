@@ -1296,7 +1296,13 @@ component AddWindow inherits Rectangle {
             // header
             Rectangle {
                 height: head.preferred-height;
-                background: @linear-gradient(90deg, Palette.primary.transparentize(78%) 0%, transparent 70%);
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: Palette.header-glow;
+                    image-fit: fill;
+                    image-rendering: pixelated;
+                }
                 head := HorizontalLayout {
                     padding: 22px;
                     padding-bottom: 18px;
@@ -1744,7 +1750,13 @@ component PresetWindow inherits Rectangle {
             // header
             Rectangle {
                 height: head.preferred-height;
-                background: @linear-gradient(90deg, Palette.primary.transparentize(78%) 0%, transparent 70%);
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: Palette.header-glow;
+                    image-fit: fill;
+                    image-rendering: pixelated;
+                }
                 head := HorizontalLayout {
                     padding: 22px;
                     padding-bottom: 18px;
@@ -2271,7 +2283,13 @@ component VideoWindow inherits Rectangle {
         col := VerticalLayout {
             Rectangle {
                 height: head.preferred-height;
-                background: @linear-gradient(90deg, Palette.primary.transparentize(78%) 0%, transparent 70%);
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: Palette.header-glow;
+                    image-fit: fill;
+                    image-rendering: pixelated;
+                }
                 head := HorizontalLayout {
                     padding: 22px;
                     padding-bottom: 18px;

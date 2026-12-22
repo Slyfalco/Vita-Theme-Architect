@@ -28,6 +28,9 @@ export global Palette {
     // Optional backdrop image behind the panels (empty = none)
     in-out property <image> backdrop;
     in-out property <float> backdrop-opacity: 0.0;
+    // Dialog headers' fade from the primary colour, dithered (a gradient this faint shows its
+    // colour steps as lines); drawn from the colours above by src/app_theme.rs
+    in-out property <image> header-glow;
     // Shape
     in-out property <length> radius-control: 8px;
     in-out property <length> radius-card: 16px;

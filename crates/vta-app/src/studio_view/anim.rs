@@ -1296,8 +1296,11 @@ fn thumb(look: Look) -> Image {
         }
         Look::Video => {
             rect(&mut img, 40, 20, 112, 68, soft);
-            for k in 0..14 {
-                rect(&mut img, 86 + k, 38 + k / 2, 1, 32 - k, white);
+            // a play arrow pointing right, 28 x 32, its middle (a third of the way in) on the
+            // screen's centre: each column shorter at both ends, coming to a point
+            for k in 0..28 {
+                let half = (16.0 * (1.0 - k as f32 / 28.0)).round() as i32;
+                rect(&mut img, 87 + k, 54 - half, 1, 2 * half, white);
             }
         }
         Look::Layers => {
