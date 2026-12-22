@@ -781,7 +781,7 @@ fn main() -> Result<(), slint::PlatformError> {
 /// "pick <kind>" (the Add window on that kind), "hover <option>", "endadd", "mute", "name <preset
 /// name>", "tick <part>", "target <page>", "closepreset", "sysicon <tag> <picture>", "row <kind
 /// or look> <n>", "col <key> <title>" (the colour picker), "hex <rrggbb>", "coldone", "answer
-/// <button>" (a dialog), or Studio steps.
+/// <button>" (a dialog), "particlepic <picture>", or Studio steps.
 #[cfg(debug_assertions)]
 fn dev_demo_line(app: &AppWindow, cmd: &str) {
     let st = app.global::<Studio>();
@@ -833,6 +833,7 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
         "hex" => app.global::<crate::ColorPicker>().invoke_hex_edited(format!("ff{rest}").into()),
         "coldone" => app.global::<crate::ColorPicker>().invoke_done(true),
         "answer" => app.global::<crate::Dialog>().invoke_answer(rest.parse().unwrap_or(0)),
+        "particlepic" => studio_view::change_picture_from(app, rest),
         _ => dev_studio_steps(app, cmd),
     }
 }

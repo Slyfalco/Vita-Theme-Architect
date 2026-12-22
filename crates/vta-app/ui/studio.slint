@@ -204,6 +204,8 @@ export global Studio {
     in property <image> fx-behind-icons;
     in property <image> fx-front;
     in property <bool> show-area;
+    // (the preview shows its home screen, not an app: the area's box is only drawn then)
+    in-out property <bool> stage-home: true;
     in property <float> area-x;
     in property <float> area-y;
     in property <float> area-w;
@@ -251,6 +253,7 @@ export global Studio {
     callback change-picture();
     callback restart();
     callback move-area(float, float);
+    callback resize-area(float, float);
     // the mouse over the preview stands in for tilting the Vita
     callback tilt(bool, float, float);
     // this frame's turn of the Vita the icons follow (the theme's MotionDepth)
@@ -2157,6 +2160,7 @@ export component StudioPage inherits Rectangle {
                             if !Studio.adding: VitaStage {
                                 width: parent.width;
                                 height: parent.height;
+                                changed home-in-front => { Studio.stage-home = self.home-in-front; }
                                 sim-id: 1;
                                 plugin-anims: true;
                                 app-anim: Creator.sim-app-anim;
@@ -2215,19 +2219,55 @@ export component StudioPage inherits Rectangle {
                                 motion-x: Studio.motion-x;
                                 motion-y: Studio.motion-y;
                             }
-                            // where the selected effect's particles start; drag to move it
-                            if Studio.show-area: area := Rectangle {
+                            // Where the selected effect's particles start: only drawn, so the preview
+                            // still swipes, taps and tilts through it. The round handle in its middle
+                            // moves it, the square one on its corner resizes it (both kept on the
+                            // preview when the area runs off the screen).
+                            if Studio.show-area && Studio.stage-home: Rectangle {
                                 x: Studio.area-x * fit.k * 1px;
                                 y: Studio.area-y * fit.k * 1px;
                                 width: max(Studio.area-w * fit.k * 1px, 6px);
                                 height: max(Studio.area-h * fit.k * 1px, 6px);
                                 border-width: 2px;
                                 border-color: Palette.accent;
-                                background: Palette.accent.transparentize(85%);
-                                drag := TouchArea {
+                                background: Palette.accent.transparentize(88%);
+                            }
+                            if Studio.show-area && Studio.stage-home: Rectangle {
+                                property <length> cx: (Studio.area-x + Studio.area-w / 2) * fit.k * 1px;
+                                property <length> cy: (Studio.area-y + Studio.area-h / 2) * fit.k * 1px;
+                                width: 22px;
+                                height: 22px;
+                                x: clamp(self.cx - 11px, 0px, parent.width - 22px);
+                                y: clamp(self.cy - 11px, 0px, parent.height - 22px);
+                                border-radius: 11px;
+                                background: Palette.accent;
+                                border-width: 2px;
+                                border-color: white;
+                                drop-shadow-blur: 4px;
+                                drop-shadow-color: #00000080;
+                                TouchArea {
                                     mouse-cursor: move;
                                     moved => {
                                         Studio.move-area((self.mouse-x - self.pressed-x) / fit.k / 1px, (self.mouse-y - self.pressed-y) / fit.k / 1px);
+                                    }
+                                }
+                            }
+                            if Studio.show-area && Studio.stage-home: Rectangle {
+                                property <length> cx: (Studio.area-x + Studio.area-w) * fit.k * 1px;
+                                property <length> cy: (Studio.area-y + Studio.area-h) * fit.k * 1px;
+                                width: 14px;
+                                height: 14px;
+                                // (never under the round handle, for an area that's a point)
+                                x: max(clamp(self.cx - 7px, 0px, parent.width - 14px), min(clamp((Studio.area-x + Studio.area-w / 2) * fit.k * 1px - 11px, 0px, parent.width - 22px) + 26px, parent.width - 14px));
+                                y: clamp(self.cy - 7px, 0px, parent.height - 14px);
+                                border-radius: 3px;
+                                background: white;
+                                border-width: 2px;
+                                border-color: Palette.accent;
+                                TouchArea {
+                                    mouse-cursor: nwse-resize;
+                                    moved => {
+                                        Studio.resize-area((self.mouse-x - self.pressed-x) / fit.k / 1px, (self.mouse-y - self.pressed-y) / fit.k / 1px);
                                     }
                                 }
                             }
@@ -2259,7 +2299,7 @@ export component StudioPage inherits Rectangle {
                     x: canvas.x;
                     y: controls.y + 32px + 8px;
                     width: canvas.width;
-                    text: "Drag the box to move where the particles start.";
+                    text: "Drag the round handle to move where they start, the square one to resize it.";
                     color: Palette.text-lo;
                     font-size: Type.label-md;
                     overflow: elide;
@@ -2336,6 +2376,17 @@ export component StudioPage inherits Rectangle {
                         color: Palette.text-mid;
                         font-size: Type.body-sm;
                         wrap: word-wrap;
+                    }
+                    if Studio.show-area: HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Change picture";
+                            icon: Icons.image;
+                            has-icon: true;
+                            compact: true;
+                            kind: ButtonKind.secondary;
+                            clicked => { Studio.change-picture(); }
+                        }
                     }
                     if Studio.effect-tools: HorizontalLayout {
                         alignment: start;

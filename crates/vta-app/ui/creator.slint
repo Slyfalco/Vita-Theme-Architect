@@ -1537,6 +1537,8 @@ export component VitaStage inherits Rectangle {
     // leaves in ~150 ms; after a peel the wave shows alone for a moment, then
     // the home comes back in ~300 ms.
     property <bool> home-shown: root.la-index < 0 || root.la-home;
+    // the home screen is in front (no app's LiveArea over it)
+    out property <bool> home-in-front: root.home-shown;
     property <length> home-x: root.home-shown ? 0px : -root.width;
     animate home-x {
         duration: root.home-shown ? 300ms : 150ms;

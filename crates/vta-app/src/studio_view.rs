@@ -2896,6 +2896,70 @@ fn move_area(app: &AppWindow, dx: f32, dy: f32) {
     refresh_inspector(app);
 }
 
+fn resize_area(app: &AppWindow, dw: f32, dh: f32) {
+    let Some(mut e) = selected_emitter(app) else { return };
+    e.area[2] = (e.area[2] + dw).round().max(0.0);
+    e.area[3] = (e.area[3] + dh).round().max(0.0);
+    edit_emitter(app, &e);
+    refresh_inspector(app);
+}
+
+/// The biggest a particle picture is made (its side, px): it comes out of the shell's small
+/// picture pool, 4 bytes a pixel, so 64x64 takes 16 KB.
+const PARTICLE_PICTURE: u32 = 64;
+
+/// The selected particles get a picture the user picks (made at most PARTICLE_PICTURE square,
+/// never enlarged, as a PNG with its transparency).
+fn change_picture(app: &AppWindow) {
+    if selected_emitter(app).is_none() {
+        return;
+    }
+    if let Some(src) = creator::pick_image("Choose the particles' picture") {
+        change_picture_from(app, &src);
+    }
+}
+
+/// The selected particles get the picture `src` (see `change_picture`).
+pub(crate) fn change_picture_from(app: &AppWindow, src: &str) {
+    let Some(mut e) = selected_emitter(app) else { return };
+    let made = (|| -> Result<(String, std::path::PathBuf), String> {
+        let img = image::open(src).map_err(|e| e.to_string())?;
+        let img = if img.width() > PARTICLE_PICTURE || img.height() > PARTICLE_PICTURE {
+            img.resize(PARTICLE_PICTURE, PARTICLE_PICTURE, image::imageops::FilterType::Lanczos3)
+        } else {
+            img
+        };
+        let stem: String = std::path::Path::new(src)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .take(20)
+            .collect();
+        let stem = if stem.trim_matches('_').is_empty() { "picture".to_string() } else { stem };
+        let dir = std::env::temp_dir().join("vta_studio");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let out = dir.join(format!("fx_{stem}.png"));
+        img.to_rgba8().save(&out).map_err(|e| e.to_string())?;
+        Ok((theme_picture_name(&format!("fx_{stem}.png"), &out), out))
+    })();
+    let (name, out) = match made {
+        Ok(m) => m,
+        Err(err) => return crate::show_toast(app, &format!("Couldn't use that picture: {err}"), true),
+    };
+    recorded(app, "Change the picture".into(), None, || {
+        if creator::plugin_file(&name).is_none() {
+            creator::edit_plugin(app, |_, files| {
+                files.insert(name.clone(), out.to_string_lossy().into_owned());
+            });
+        }
+        e.image = name.clone();
+        edit_emitter(app, &e);
+    });
+    refresh_inspector(app);
+}
+
 /// One preview frame: the page's wave and its effects, moved on by the real time passed.
 fn tick(app: &AppWindow) {
     if app.global::<Shell>().get_page() != crate::Page::Studio {
@@ -3326,6 +3390,18 @@ pub fn wire(app: &AppWindow) {
     s.on_move_area(move |dx, dy| {
         if let Some(app) = a.upgrade() {
             recorded(&app, "Move where they start".into(), Some("area"), || move_area(&app, dx, dy));
+        }
+    });
+    let a = app.as_weak();
+    s.on_resize_area(move |dw, dh| {
+        if let Some(app) = a.upgrade() {
+            recorded(&app, "Move where they start".into(), Some("area"), || resize_area(&app, dw, dh));
+        }
+    });
+    let a = app.as_weak();
+    s.on_change_picture(move || {
+        if let Some(app) = a.upgrade() {
+            change_picture(&app);
         }
     });
     s.on_tilt(|hover, x, y| crate::wave::set_tilt(crate::wave::Sim::Studio, hover.then_some((x, y))));
