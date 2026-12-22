@@ -559,6 +559,9 @@ fn go(app: &AppWindow) {
     s.set_video_status(if rebuild { "Taking it apart..." } else { "Making the video..." }.into());
     // (taken apart on the timeline: the whole stretch of the clip its pieces use, then each
     // piece's steps put on the music as the timeline has them)
+    // (its pictures get what the page has free, a little kept spare)
+    let room = (super::page_room(None) as f64 * 0.95) as u64;
+    let budget = room.saturating_sub(32 * 1024).clamp(300 * 1024, vta_core::vtl::MOST_BYTES);
     let on_music = (rebuild && on_timeline(app) && timeline::is_open()).then(|| {
         let clips = timeline::clips();
         let (_, plan) = timeline::plan(&clips);
@@ -595,7 +598,7 @@ fn go(app: &AppWindow) {
         if rebuild {
             let made = vi::rebuild(&path, from, to, &progress, &stop).and_then(|r| {
                 let mut v = vta_core::vtl::Layered::from_rebuilt(&r);
-                v.fit_pictures();
+                v.fit_pictures_within(budget);
                 if let Some((clips, plan)) = &on_music {
                     let step = |t: f32| ((t - from) * v.fps).round().clamp(0.0, v.count as f32) as u32;
                     let mut sections: Vec<vta_core::vtv::VSection> = clips

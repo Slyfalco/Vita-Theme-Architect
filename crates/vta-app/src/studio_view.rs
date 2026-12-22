@@ -1003,6 +1003,17 @@ fn memory_note(id: i32) -> String {
     }
 }
 
+/// The plugin memory the page being edited has free for one more effect (`except`: an effect
+/// it replaces, whose memory comes back).
+pub(super) fn page_room(except: Option<i32>) -> u64 {
+    use plugin_memory::{OWN_BUDGET, PLUGIN_BASE, SHELL_SPARE};
+    let page = ST.with(|st| st.borrow().page);
+    let mem = creator::page_memory(page_no(page));
+    let mine = except.and_then(|id| mem.effects.iter().find(|(i, _)| *i == id)).map_or(0, |(_, c)| c.own);
+    let own = mem.own.saturating_sub(mine);
+    SHELL_SPARE.saturating_sub(PLUGIN_BASE + own).min(OWN_BUDGET.saturating_sub(own))
+}
+
 /// The memory meter: what page `page` (0-based) takes of the Vita's memory for the plugin's
 /// pictures, and what that means on the console.
 fn refresh_memory(app: &AppWindow, page: usize, mem: &plugin_memory::PageUse) {

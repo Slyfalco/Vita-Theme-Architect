@@ -605,8 +605,8 @@ pub struct Shot {
     pub to: u32,
     /// Its background (an index into `pictures`), bigger than the screen when the camera moves.
     pub plate: usize,
-    /// Where the background's middle is on the screen at each of its steps.
-    pub path: Vec<(f32, f32)>,
+    /// Where the background is on the screen at each of its steps: middle x, y, width, height.
+    pub path: Vec<(f32, f32, f32, f32)>,
     /// What stays put on the screen while the scene moves (a HUD): picture, top-left x, y.
     pub fixed: Option<(usize, i32, i32)>,
     pub parts: Vec<Part>,
@@ -705,10 +705,17 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         .collect();
     // 1. frame to frame: the camera's move, and the scene changes (a frame unlike the one before
     // that the next frames carry on from; a flash, gone a frame later, isn't one)
-    let mut step = vec![(0i32, 0i32); big.len()];
+    let mut step = vec![Move::NONE; big.len()];
     let mut cuts = vec![0usize];
     for k in 1..big.len() {
-        let (dx, dy, left) = best_shift(&grey[k - 1], &grey[k], 6);
+        let (dx, dy, mut left) = best_shift(&grey[k - 1], &grey[k], 6);
+        let mut mv = Move { z: 1.0, dx: dx as f32, dy: dy as f32 };
+        // (still off after sliding: the camera may have zoomed)
+        if left > 4.0 {
+            if let Some((m, l)) = best_zoom(&grey[k - 1], &grey[k], 6, left) {
+                (mv, left) = (m, l);
+            }
+        }
         let new_scene = left > 28.0 && hist_diff(&grey[k - 1], &grey[k]) > 0.45 && {
             let back = (k + 1..(k + 3).min(big.len())).map(|j| grey_diff(&grey[k - 1], &grey[j])).fold(f32::MAX, f32::min);
             back > 28.0
@@ -716,7 +723,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         if new_scene && k - cuts.last().unwrap() >= 2 {
             cuts.push(k);
         } else if left <= 28.0 {
-            step[k] = (dx, dy);
+            step[k] = mv;
         }
         if cancel() {
             return Err("Stopped.".into());
@@ -796,35 +803,111 @@ const PATCH_W: u32 = 120;
 const PATCH_H: u32 = 68;
 
 /// The most backgrounds a clip is given (each takes memory; more of them are each kept smaller).
-const MAX_SHOTS: usize = 8;
+const MAX_SHOTS: usize = 16;
 /// The fewest frames a split-off part of a scene has.
 const MIN_SPLIT: usize = 4;
 /// How badly (typical frame, grey levels) one background may fit its frames before the scene is
 /// split.
 const MISFIT: f32 = 9.0;
 
+/// How the camera moved from one frame to the next (small grey frames' px): what was at `p` is
+/// at `z * (p - middle) + middle + (dx, dy)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Move {
+    z: f32,
+    dx: f32,
+    dy: f32,
+}
+
+impl Move {
+    const NONE: Move = Move { z: 1.0, dx: 0.0, dy: 0.0 };
+}
+
+/// Where a frame's pixels are in the scene: scene point = `s * p + (tx, ty)` (the first frame's
+/// pixels are the scene's).
+#[derive(Debug, Clone, Copy)]
+struct Cam {
+    s: f32,
+    tx: f32,
+    ty: f32,
+}
+
+/// Each frame's camera from the steps between them, for frames `up` times the small grey ones.
+fn cams(step: &[Move], up: f32) -> Vec<Cam> {
+    let (cx, cy) = (AW as f32 * 0.5, AH as f32 * 0.5);
+    let mut out = Vec::with_capacity(step.len());
+    let (mut s, mut tx, mut ty) = (1.0f32, 0.0f32, 0.0f32);
+    for (k, m) in step.iter().enumerate() {
+        if k > 0 {
+            // p_before = (p - middle - d) / z + middle
+            tx += s * (cx - (cx + m.dx) / m.z);
+            ty += s * (cy - (cy + m.dy) / m.z);
+            s /= m.z;
+        }
+        out.push(Cam { s, tx: tx * up, ty: ty * up });
+    }
+    out
+}
+
+/// The zoom (and slide) that best puts frame `b` on frame `a`, if it's clearly better than
+/// sliding alone (`left` off).
+fn best_zoom(a: &[u8], b: &[u8], r: i32, left: f32) -> Option<(Move, f32)> {
+    let (w, h) = (AW as i32, AH as i32);
+    let (cx, cy) = (AW as f32 * 0.5, AH as f32 * 0.5);
+    let mut best: Option<(Move, f32)> = None;
+    for z in [0.92f32, 0.95, 0.97, 0.985, 1.015, 1.03, 1.05, 1.08] {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let (mut sum, mut n) = (0u64, 0u64);
+                for y in (2..h - 2).step_by(3) {
+                    for x in (2..w - 2).step_by(3) {
+                        let bx = (z * (x as f32 - cx) + cx + dx as f32) as i32;
+                        let by = (z * (y as f32 - cy) + cy + dy as f32) as i32;
+                        if bx < 0 || by < 0 || bx >= w || by >= h {
+                            continue;
+                        }
+                        sum += (a[(y * w + x) as usize] as i32 - b[(by * w + bx) as usize] as i32).unsigned_abs() as u64;
+                        n += 1;
+                    }
+                }
+                if n < (w * h / 18) as u64 {
+                    continue;
+                }
+                let e = sum as f32 / n as f32;
+                if best.is_none_or(|b| e < b.1) {
+                    best = Some((Move { z, dx: dx as f32, dy: dy as f32 }, e));
+                }
+            }
+        }
+    }
+    best.filter(|b| b.1 < left * 0.85)
+}
+
 /// How badly one background fits these frames (small grey frames, the camera's steps between
 /// them): the typical frame's average difference from the background, slid to where the camera
 /// is.
-fn plate_misfit(grey: &[Vec<u8>], step: &[(i32, i32)]) -> f32 {
+fn plate_misfit(grey: &[Vec<u8>], step: &[Move]) -> f32 {
     let n = grey.len();
     if n < 2 {
         return 0.0;
     }
-    let mut at = vec![(0i32, 0i32); n];
-    for k in 1..n {
-        at[k] = (at[k - 1].0 + step[k].0, at[k - 1].1 + step[k].1);
-    }
-    let (minx, maxx) = (at.iter().map(|o| o.0).min().unwrap(), at.iter().map(|o| o.0).max().unwrap());
-    let (miny, maxy) = (at.iter().map(|o| o.1).min().unwrap(), at.iter().map(|o| o.1).max().unwrap());
-    let (cw, ch) = (AW as i32 + maxx - minx, AH as i32 + maxy - miny);
+    let mut st = step.to_vec();
+    st[0] = Move::NONE;
+    let cam = cams(&st, 1.0);
+    let (aw, ah) = (AW as f32, AH as f32);
+    let x0 = cam.iter().map(|c| c.tx).fold(f32::MAX, f32::min);
+    let y0 = cam.iter().map(|c| c.ty).fold(f32::MAX, f32::min);
+    let x1 = cam.iter().map(|c| c.tx + c.s * aw).fold(f32::MIN, f32::max);
+    let y1 = cam.iter().map(|c| c.ty + c.s * ah).fold(f32::MIN, f32::max);
+    let (cw, ch) = (((x1 - x0).ceil() as i32).clamp(1, 4 * AW as i32), ((y1 - y0).ceil() as i32).clamp(1, 4 * AH as i32));
+    let at = |c: &Cam, wx: f32, wy: f32| (((wx - c.tx) / c.s) as i32, ((wy - c.ty) / c.s) as i32);
     let mut plate = vec![0u8; (cw * ch) as usize];
     let mut vals = Vec::with_capacity(n);
     for y in 0..ch {
         for x in 0..cw {
             vals.clear();
-            for (g, o) in grey.iter().zip(&at) {
-                let (fx, fy) = (x - maxx + o.0, y - maxy + o.1);
+            for (g, c) in grey.iter().zip(&cam) {
+                let (fx, fy) = at(c, x0 + x as f32 + 0.5, y0 + y as f32 + 0.5);
                 if fx >= 0 && fy >= 0 && fx < AW as i32 && fy < AH as i32 {
                     vals.push(g[(fy * AW as i32 + fx) as usize]);
                 }
@@ -837,12 +920,13 @@ fn plate_misfit(grey: &[Vec<u8>], step: &[(i32, i32)]) -> f32 {
     }
     let mut errs: Vec<f32> = grey
         .iter()
-        .zip(&at)
-        .map(|(g, o)| {
+        .zip(&cam)
+        .map(|(g, c)| {
             let (mut sum, mut cnt) = (0u32, 0u32);
             for fy in (0..AH as i32).step_by(2) {
                 for fx in (0..AW as i32).step_by(2) {
-                    let (x, y) = (fx + maxx - o.0, fy + maxy - o.1);
+                    let x = ((c.s * (fx as f32 + 0.5) + c.tx - x0) as i32).clamp(0, cw - 1);
+                    let y = ((c.s * (fy as f32 + 0.5) + c.ty - y0) as i32).clamp(0, ch - 1);
                     sum += (g[(fy * AW as i32 + fx) as usize] as i32 - plate[(y * cw + x) as usize] as i32).unsigned_abs();
                     cnt += 1;
                 }
@@ -858,7 +942,7 @@ fn plate_misfit(grey: &[Vec<u8>], step: &[(i32, i32)]) -> f32 {
 /// One scene: its background, the camera's path, what stays put and the parts that move.
 fn take_apart_shot(
     big: &[RgbaImage],
-    step: &[(i32, i32)],
+    step: &[Move],
     first: u32,
     max_looks: usize,
     pictures: &mut Vec<RgbaImage>,
@@ -867,31 +951,39 @@ fn take_apart_shot(
 ) -> Result<Shot, String> {
     let (pw, ph) = (REBUILD_W, REBUILD_H);
     let n = big.len();
-    // the camera: where each frame is against the first (grey px -> screen px)
-    let k_up = (pw / AW) as i32;
-    let mut shift = vec![(0i32, 0i32); n];
-    for k in 1..n {
-        shift[k] = (shift[k - 1].0 + step[k].0, shift[k - 1].1 + step[k].1);
+    // the camera: where each frame is in the scene (screen px)
+    let k_up = (pw / AW) as f32;
+    let mut st = step.to_vec();
+    st[0] = Move::NONE;
+    let mut cam = cams(&st, k_up);
+    let moves = |f: fn(&Cam) -> f32| cam.iter().map(f).fold(f32::MIN, f32::max) - cam.iter().map(f).fold(f32::MAX, f32::min);
+    let panning = moves(|c| c.tx) >= 2.0 * k_up || moves(|c| c.ty) >= 2.0 * k_up || moves(|c| c.s) > 0.02;
+    if !panning {
+        cam.iter_mut().for_each(|c| *c = Cam { s: 1.0, tx: 0.0, ty: 0.0 });
     }
-    let range = |c: fn(&(i32, i32)) -> i32| shift.iter().map(c).max().unwrap_or(0) - shift.iter().map(c).min().unwrap_or(0);
-    let panning = range(|s| s.0) >= 2 || range(|s| s.1) >= 2;
-    let off: Vec<(i32, i32)> = shift.iter().map(|s| if panning { (s.0 * k_up, s.1 * k_up) } else { (0, 0) }).collect();
-    // the background: each place's middle value over the frames that show it (frame pixel fx
-    // shows background place fx - off; the background's x 0 is the place furthest left, -maxx)
-    let (minx, maxx) = (off.iter().map(|o| o.0).min().unwrap_or(0), off.iter().map(|o| o.0).max().unwrap_or(0));
-    let (miny, maxy) = (off.iter().map(|o| o.1).min().unwrap_or(0), off.iter().map(|o| o.1).max().unwrap_or(0));
-    let (cw, ch) = ((pw as i32 + maxx - minx) as u32, (ph as i32 + maxy - miny) as u32);
+    // the background: each place's middle value over the frames that show it, on a grid over
+    // the whole part of the scene seen (a px of it is `ps` scene px: kept to a size that's
+    // quick to make)
+    let (fw, fh) = (pw as f32, ph as f32);
+    let x0 = cam.iter().map(|c| c.tx).fold(f32::MAX, f32::min);
+    let y0 = cam.iter().map(|c| c.ty).fold(f32::MAX, f32::min);
+    let x1 = cam.iter().map(|c| c.tx + c.s * fw).fold(f32::MIN, f32::max);
+    let y1 = cam.iter().map(|c| c.ty + c.s * fh).fold(f32::MIN, f32::max);
+    let ps = (((x1 - x0) * (y1 - y0)) / 3.0e6).sqrt().max(1.0);
+    let (cw, ch) = ((((x1 - x0) / ps).ceil() as u32).max(1), (((y1 - y0) / ps).ceil() as u32).max(1));
     let make_plate = |skip: Option<&RgbaImage>, p0: f32, p1: f32| -> Result<RgbaImage, String> {
         let mut plate = RgbaImage::new(cw, ch);
         let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for y in 0..ch {
+            let wy = y0 + (y as f32 + 0.5) * ps;
             for x in 0..cw {
+                let wx = x0 + (x as f32 + 0.5) * ps;
                 for v in &mut vals {
                     v.clear();
                 }
-                for (f, o2) in big.iter().zip(&off) {
-                    let (fx, fy) = (x as i32 - maxx + o2.0, y as i32 - maxy + o2.1);
-                    if fx >= 0 && fy >= 0 && (fx as u32) < pw && (fy as u32) < ph && !skip.is_some_and(|s| s.get_pixel(fx as u32, fy as u32)[3] > 0) {
+                for (f, c) in big.iter().zip(&cam) {
+                    let (fx, fy) = ((wx - c.tx) / c.s, (wy - c.ty) / c.s);
+                    if fx >= 0.0 && fy >= 0.0 && fx < fw && fy < fh && !skip.is_some_and(|s| s.get_pixel(fx as u32, fy as u32)[3] > 0) {
                         let p = f.get_pixel(fx as u32, fy as u32);
                         for c in 0..3 {
                             vals[c].push(p[c]);
@@ -920,7 +1012,17 @@ fn take_apart_shot(
     let mut plate = make_plate(None, 0.0, 0.3)?;
     // what stays put on the screen while the scene moves (a HUD, a logo): a picture of its own in
     // front, kept out of the background (made again without it) and the moving parts
-    let fixed = if panning && n >= 4 { screen_fixed(big, &plate, &off, (maxx, maxy)) } else { None };
+    let fixed = if panning && n >= 4 {
+        let behind0 = |fi: usize, x: u32, y: u32| -> image::Rgba<u8> {
+            let c = cam[fi];
+            let px = ((c.s * (x as f32 + 0.5) + c.tx - x0) / ps) as i32;
+            let py = ((c.s * (y as f32 + 0.5) + c.ty - y0) / ps) as i32;
+            *plate.get_pixel(px.clamp(0, cw as i32 - 1) as u32, py.clamp(0, ch as i32 - 1) as u32)
+        };
+        screen_fixed(big, &behind0)
+    } else {
+        None
+    };
     // (kept out with a few px around it: its soft edges and shadows would leave smears)
     let around = fixed.as_ref().map(|f| grow(f, 8));
     if let Some(f) = &around {
@@ -934,8 +1036,10 @@ fn take_apart_shot(
     }
     let mut runs: Vec<Run> = Vec::new();
     let behind = |fi: usize, x: u32, y: u32| -> image::Rgba<u8> {
-        let (ox, oy) = (maxx - off[fi].0, maxy - off[fi].1);
-        *plate.get_pixel((x as i32 + ox).clamp(0, cw as i32 - 1) as u32, (y as i32 + oy).clamp(0, ch as i32 - 1) as u32)
+        let c = cam[fi];
+        let px = ((c.s * (x as f32 + 0.5) + c.tx - x0) / ps) as i32;
+        let py = ((c.s * (y as f32 + 0.5) + c.ty - y0) / ps) as i32;
+        *plate.get_pixel(px.clamp(0, cw as i32 - 1) as u32, py.clamp(0, ch as i32 - 1) as u32)
     };
     for (fi, f) in big.iter().enumerate() {
         let mut mask = vec![false; (pw * ph) as usize];
@@ -1031,8 +1135,9 @@ fn take_apart_shot(
         }
         parts.push(Part { keys });
     }
-    // the background's middle on the screen at each frame (frame k shows it from maxx - off on)
-    let path: Vec<(f32, f32)> = off.iter().map(|o| ((o.0 - maxx) as f32 + cw as f32 * 0.5, (o.1 - maxy) as f32 + ch as f32 * 0.5)).collect();
+    // the background on the screen at each frame: its middle and size
+    let (sw, sh) = (cw as f32 * ps, ch as f32 * ps);
+    let path: Vec<(f32, f32, f32, f32)> = cam.iter().map(|c| ((x0 + sw * 0.5 - c.tx) / c.s, (y0 + sh * 0.5 - c.ty) / c.s, sw / c.s, sh / c.s)).collect();
     pictures.push(plate);
     let plate = pictures.len() - 1;
     let fixed = fixed.and_then(crop_to_content).map(|(img, x, y)| {
@@ -1068,7 +1173,7 @@ fn look_distance(a: &RgbaImage, b: &RgbaImage) -> Option<f32> {
 /// kept where at least four in five frames show (nearly) the same colour as their middle value
 /// and most of them differ from the background they'd show there (so a flat colour the camera
 /// passes over isn't taken), in pieces big enough to be something.
-fn screen_fixed(frames: &[RgbaImage], plate: &RgbaImage, off: &[(i32, i32)], (maxx, maxy): (i32, i32)) -> Option<RgbaImage> {
+fn screen_fixed(frames: &[RgbaImage], behind: &dyn Fn(usize, u32, u32) -> image::Rgba<u8>) -> Option<RgbaImage> {
     let (w, h) = frames[0].dimensions();
     let mut out = RgbaImage::new(w, h);
     let mut mask = vec![false; (w * h) as usize];
@@ -1093,9 +1198,8 @@ fn screen_fixed(frames: &[RgbaImage], plate: &RgbaImage, off: &[(i32, i32)], (ma
                 let p = f.get_pixel(x, y);
                 (0..3).map(|c| (p[c] as i32 - m[c] as i32).abs()).sum::<i32>() <= 24
             });
-            let unlike = frames.iter().zip(off).filter(|(_, o)| {
-                let (px, py) = (x as i32 - o.0 + maxx, y as i32 - o.1 + maxy);
-                let q = plate.get_pixel(px.clamp(0, plate.width() as i32 - 1) as u32, py.clamp(0, plate.height() as i32 - 1) as u32);
+            let unlike = (0..frames.len()).filter(|&fi| {
+                let q = behind(fi, x, y);
                 (0..3).map(|c| (q[c] as i32 - m[c] as i32).abs()).sum::<i32>() > 60
             });
             if same.count() * 5 >= frames.len() * 4 && unlike.count() * 2 >= frames.len() {

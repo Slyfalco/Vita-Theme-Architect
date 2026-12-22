@@ -26,6 +26,9 @@ use crate::vtv::{Palette, SongTiming};
 /// What all of a layered video's pictures may take on the Vita (8-bit: a byte a pixel), so the
 /// plugin's picture memory has room for it beside the page's other pictures.
 pub const MAX_BYTES: u64 = 1200 * 1024;
+/// The most it may ever take (all the plugin's own memory but a little; it's only given this on
+/// a page with nothing else).
+pub const MOST_BYTES: u64 = 1700 * 1024;
 /// The longest side a picture may have.
 pub const MAX_SIDE: u32 = 1024;
 
@@ -84,12 +87,11 @@ impl Layered {
         let mut layers = Vec::new();
         for s in &r.shots {
             // the background, every step of the scene (the camera's path), hidden after it
-            let (bw, bh) = r.pictures[s.plate].dimensions();
             let mut keys: Vec<Key> = s
                 .path
                 .iter()
                 .enumerate()
-                .map(|(k, p)| Key { step: s.from + k as u32, picture: s.plate as u16, x: p.0, y: p.1, w: bw as f32, h: bh as f32, hidden: false })
+                .map(|(k, p)| Key { step: s.from + k as u32, picture: s.plate as u16, x: p.0, y: p.1, w: p.2, h: p.3, hidden: false })
                 .collect();
             // (a step that only carries the line on is left out)
             keys = thin(keys);
@@ -159,28 +161,64 @@ impl Layered {
     }
 
     /// Its pictures made to fit the Vita: no side over `MAX_SIDE`, and all of them together
-    /// within `MAX_BYTES` (the biggest made smaller first; they're drawn at the same size).
+    /// within `MAX_BYTES`. They're drawn at the same size whatever they're kept at, so the
+    /// memory goes where it shows most: a picture on screen big and for long (a background)
+    /// keeps more of its detail than a look of a part seen for a moment.
     pub fn fit_pictures(&mut self) {
-        for p in &mut self.pictures {
-            let (w, h) = p.dimensions();
-            if w.max(h) > MAX_SIDE {
-                let k = MAX_SIDE as f32 / w.max(h) as f32;
-                *p = image::imageops::resize(p, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle);
+        self.fit_pictures_within(MAX_BYTES);
+    }
+
+    /// `fit_pictures` with room for `bytes` (what the page has free).
+    pub fn fit_pictures_within(&mut self, bytes: u64) {
+        let n = self.pictures.len();
+        if n == 0 {
+            return;
+        }
+        // how much each one shows: screen pixels times steps
+        let mut seen = vec![0f64; n];
+        for l in &self.layers {
+            for step in 0..self.count.max(1) {
+                if let Some((pic, _, _, w, h)) = l.at(step as f32) {
+                    if let Some(v) = seen.get_mut(pic as usize) {
+                        *v += (w * h).max(1.0) as f64;
+                    }
+                }
             }
         }
-        // (all of them a little smaller alike, until they fit: the screen size of each stays)
-        for _ in 0..8 {
-            let total = self.picture_bytes();
-            if total <= MAX_BYTES {
-                break;
+        // the scale of each: a sharper picture costs its area, and the detail lost shows as much
+        // as it's seen, so the best split keeps (seen / area)^(1/3) in proportion (never above
+        // its own size, nor any side over MAX_SIDE)
+        let size: Vec<(u32, u32)> = self.pictures.iter().map(|p| p.dimensions()).collect();
+        let most: Vec<f64> = size.iter().map(|&(w, h)| (MAX_SIDE as f64 / w.max(h) as f64).min(1.0)).collect();
+        let want: Vec<f64> = size.iter().zip(&seen).map(|(&(w, h), &v)| (v.max(1.0) / (w as f64 * h as f64)).cbrt()).collect();
+        let cost = |c: f64| -> u64 {
+            size.iter()
+                .enumerate()
+                .map(|(i, &(w, h))| {
+                    let k = (c * want[i]).min(most[i]);
+                    let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
+                    stored_w(nw) as u64 * nh as u64 + 1024
+                })
+                .sum()
+        };
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        while cost(hi) <= bytes && hi < 1e6 && size.iter().enumerate().any(|(i, _)| hi * want[i] < most[i]) {
+            hi *= 2.0;
+        }
+        for _ in 0..40 {
+            let mid = (lo + hi) * 0.5;
+            if cost(mid) <= bytes {
+                lo = mid;
+            } else {
+                hi = mid;
             }
-            let k = (MAX_BYTES as f32 / total as f32).sqrt() * 0.97;
-            for p in &mut self.pictures {
-                let (w, h) = p.dimensions();
-                let (nw, nh) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
-                if (nw, nh) != (w, h) && w > 8 {
-                    *p = image::imageops::resize(p, nw, nh, image::imageops::FilterType::Triangle);
-                }
+        }
+        for (i, p) in self.pictures.iter_mut().enumerate() {
+            let (w, h) = size[i];
+            let k = (lo * want[i]).min(most[i]);
+            let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
+            if (nw, nh) != (w, h) {
+                *p = image::imageops::resize(p, nw, nh, image::imageops::FilterType::Triangle);
             }
         }
     }
@@ -199,7 +237,8 @@ fn thin(keys: Vec<Key>) -> Vec<Key> {
     for i in 1..keys.len() - 1 {
         let (a, k, b) = (*out.last().unwrap(), keys[i], keys[i + 1]);
         let f = (k.step - a.step) as f32 / (b.step - a.step).max(1) as f32;
-        let off = (k.x - (a.x + (b.x - a.x) * f)).abs().max((k.y - (a.y + (b.y - a.y) * f)).abs());
+        let l = |p: f32, q: f32, v: f32| (v - (p + (q - p) * f)).abs();
+        let off = l(a.x, b.x, k.x).max(l(a.y, b.y, k.y)).max(l(a.w, b.w, k.w)).max(l(a.h, b.h, k.h));
         if off > 0.5 || k.picture != a.picture {
             out.push(k);
         }

@@ -56,6 +56,9 @@ pub struct Cost {
     pub pool: u64,
     /// why it won't load at all (a file too big, a picture in a form the plugin can't use)
     pub problem: Option<String>,
+    /// the biggest single block it needs, when it's loaded in pieces (a layered video: one per
+    /// picture); else all of `own` is one
+    pub block: Option<u64>,
 }
 
 /// A page's total.
@@ -79,7 +82,7 @@ impl PageUse {
 
     /// The effects whose picture needs one block bigger than `SAFE_BLOCK` (id, bytes).
     pub fn big_blocks(&self) -> Vec<(i32, u64)> {
-        self.effects.iter().filter(|(_, c)| c.own > SAFE_BLOCK).map(|(id, c)| (*id, c.own)).collect()
+        self.effects.iter().map(|(id, c)| (*id, c.block.unwrap_or(c.own))).filter(|(_, b)| *b > SAFE_BLOCK).collect()
     }
 }
 
@@ -203,6 +206,7 @@ pub fn effect_cost(node: &XmlNode, file: &dyn Fn(&str) -> Option<PathBuf>) -> Co
                 return c;
             };
             c.own = round4k(sizes.iter().map(|&(w, h)| w as u64 * h as u64 + 1024 + 64).sum::<u64>() + OWN_SLACK);
+            c.block = sizes.iter().map(|&(w, h)| w as u64 * h as u64 + 1024 + 64).max();
         }
         "png" if stream => {
             let Some((w, h, ..)) = png_header(&bytes) else {
@@ -351,7 +355,7 @@ mod tests {
         for &(id, own, pool) in costs {
             p.own += own;
             p.pool += pool;
-            p.effects.push((id, Cost { own, pool, problem: None }));
+            p.effects.push((id, Cost { own, pool, problem: None, block: None }));
         }
         p
     }
