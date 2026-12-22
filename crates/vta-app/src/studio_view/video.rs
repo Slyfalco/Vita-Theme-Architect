@@ -266,7 +266,7 @@ fn options(app: &AppWindow) -> Option<VideoOptions> {
         _ => 0.0,
     };
     let key = JOB.with(|j| chroma_key(app, j.borrow().as_ref().and_then(|j| j.first.as_ref())));
-    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length: span, loop_at, key })
+    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length: span, loop_at, key, pieces: Vec::new() })
 }
 
 /// A setting changed: what it will make.
