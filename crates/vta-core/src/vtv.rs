@@ -3,9 +3,10 @@
 //!
 //! ```text
 //!   0  "VTV1"          4  u16 width, u16 height     8  u32 frame count
-//!   12 u32 fps x 1000  16 u32 flags (0)             20 u32 loop start frame
+//!   12 u32 fps x 1000  16 u32 flags                  20 u32 loop start frame
 //!   24 u32 reserved x2
 //!   32 u32 offsets[count + 1]   (file offset of each frame; the last = end of file)
+//!   flags & 1 (frames share data: a picture used again is stored once): u32 sizes[count]
 //!   frame: u32 kind (0 raw, 1 zlib), u32 stored bytes, then (unpacked) 256 x RGBA + w*h indices
 //! ```
 //!
@@ -57,6 +58,8 @@ pub struct Reader {
     file: File,
     pub info: Info,
     offsets: Vec<u32>,
+    /// (frames that share data) each frame's size
+    sizes: Option<Vec<u32>>,
 }
 
 impl Reader {
@@ -65,16 +68,22 @@ impl Reader {
         let mut hd = [0u8; 32];
         file.read_exact(&mut hd).ok()?;
         let info = parse_info(&hd)?;
-        let mut raw = vec![0u8; (info.count as usize + 1) * 4];
+        let shared = u32_at(&hd, 16) & 1 != 0;
+        let n = info.count as usize + 1 + if shared { info.count as usize } else { 0 };
+        let mut raw = vec![0u8; n * 4];
         file.read_exact(&mut raw).ok()?;
-        let offsets = raw.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-        Some(Reader { file, info, offsets })
+        let all: Vec<u32> = raw.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let (offsets, sizes) = all.split_at(info.count as usize + 1);
+        Some(Reader { file, info, offsets: offsets.to_vec(), sizes: shared.then(|| sizes.to_vec()) })
     }
 
     /// Frame `f` as straight RGBA (w x h). None if it can't be read.
     pub fn frame(&mut self, f: u32) -> Option<Vec<u8>> {
-        let (at, end) = (*self.offsets.get(f as usize)?, *self.offsets.get(f as usize + 1)?);
-        let n = end.checked_sub(at)? as usize;
+        let at = *self.offsets.get(f as usize)?;
+        let n = match &self.sizes {
+            Some(sz) => *sz.get(f as usize)? as usize,
+            None => self.offsets.get(f as usize + 1)?.checked_sub(at)? as usize,
+        };
         if n < 8 || n > 8 + 1024 + (MAX_W * MAX_H) as usize + 65536 {
             return None;
         }
@@ -172,73 +181,100 @@ pub fn write(
     }
     let fps = fps.clamp(1.0, 60.0);
     let tmp = path.with_extension("vtv.part");
-    let mut f = std::io::BufWriter::new(File::create(&tmp).map_err(|e| e.to_string())?);
-    let head = 32 + (count as u64 + 1) * 4;
-    let mut offsets: Vec<u32> = Vec::with_capacity(count as usize + 1);
-    f.write_all(&vec![0u8; head as usize]).map_err(|e| e.to_string())?;
-    let mut at = head;
+    let body_path = path.with_extension("vtv.body");
+    let mut body = std::io::BufWriter::new(File::create(&body_path).map_err(|e| e.to_string())?);
+    // (each frame: where it is in the body and its size; a picture seen before points at the
+    // first copy: one palette for the whole video, so the same indices are the same picture)
+    let mut frames_at: Vec<(u64, u32)> = Vec::with_capacity(count as usize);
+    let mut seen: std::collections::HashMap<(u64, u64), (u64, u32)> = Default::default();
+    let mut at = 0u64;
     let px = (w * h) as usize;
     let mut done = 0u32;
-    for rgba in frames.take(count as usize) {
-        if rgba.len() != px * 4 {
-            return Err("A frame has the wrong size.".into());
+    let result = (|| -> Result<(), String> {
+        for rgba in frames.take(count as usize) {
+            if rgba.len() != px * 4 {
+                return Err("A frame has the wrong size.".into());
+            }
+            let mut un = Vec::with_capacity(1024 + px);
+            un.extend_from_slice(&pal.rgba);
+            for p in rgba.chunks_exact(4) {
+                let i = pal.index(p);
+                un.push(i);
+            }
+            let key = picture_key(&un[1024..]);
+            if let Some(&same) = seen.get(&key) {
+                frames_at.push(same);
+            } else {
+                let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+                z.write_all(&un).map_err(|e| e.to_string())?;
+                let packed = z.finish().map_err(|e| e.to_string())?;
+                body.write_all(&1u32.to_le_bytes()).and_then(|_| body.write_all(&(packed.len() as u32).to_le_bytes())).and_then(|_| body.write_all(&packed)).map_err(|e| e.to_string())?;
+                let me = (at, 8 + packed.len() as u32);
+                seen.insert(key, me);
+                frames_at.push(me);
+                at += me.1 as u64;
+            }
+            done += 1;
+            progress(done, count);
         }
-        let mut un = Vec::with_capacity(1024 + px);
-        un.extend_from_slice(&pal.rgba);
-        for p in rgba.chunks_exact(4) {
-            let i = pal.index(p);
-            un.push(i);
+        body.flush().map_err(|e| e.to_string())
+    })();
+    drop(body);
+    let finish = result.and_then(|_| {
+        if done == 0 {
+            return Err("The video has no frames.".to_string());
         }
-        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
-        z.write_all(&un).map_err(|e| e.to_string())?;
-        let packed = z.finish().map_err(|e| e.to_string())?;
-        offsets.push(at as u32);
-        f.write_all(&1u32.to_le_bytes()).and_then(|_| f.write_all(&(packed.len() as u32).to_le_bytes())).and_then(|_| f.write_all(&packed)).map_err(|e| e.to_string())?;
-        at += 8 + packed.len() as u64;
-        if at > u32::MAX as u64 {
+        let shared = seen.len() < done as usize;
+        let head = 32 + (done as u64 + 1) * 4 + if shared { done as u64 * 4 } else { 0 };
+        if head + at > u32::MAX as u64 {
             return Err("The video is too big.".into());
         }
-        done += 1;
-        progress(done, count);
-    }
-    if done == 0 {
-        return Err("The video has no frames.".into());
-    }
-    offsets.push(at as u32);
-    let mut hd = Vec::with_capacity(head as usize);
-    hd.extend_from_slice(b"VTV1");
-    hd.extend_from_slice(&(w as u16).to_le_bytes());
-    hd.extend_from_slice(&(h as u16).to_le_bytes());
-    hd.extend_from_slice(&done.to_le_bytes());
-    hd.extend_from_slice(&((fps * 1000.0).round() as u32).to_le_bytes());
-    hd.extend_from_slice(&0u32.to_le_bytes());
-    let ls = if loop_start < done { loop_start } else { 0 };
-    hd.extend_from_slice(&ls.to_le_bytes());
-    hd.extend_from_slice(&[0u8; 8]);
-    for o in &offsets {
-        hd.extend_from_slice(&o.to_le_bytes());
-    }
-    let mut file = f.into_inner().map_err(|e| e.to_string())?;
-    // (a clip that ended early: the table is shorter, the frames move up)
-    if done < count {
-        drop(file);
-        let mut all = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-        let shift = ((count - done) * 4) as usize;
-        let body = all.split_off(head as usize);
-        let mut out = hd.clone();
-        for (k, o) in offsets.iter().enumerate() {
-            out[32 + k * 4..36 + k * 4].copy_from_slice(&(o - shift as u32).to_le_bytes());
+        let mut hd = Vec::with_capacity(head as usize);
+        hd.extend_from_slice(b"VTV1");
+        hd.extend_from_slice(&(w as u16).to_le_bytes());
+        hd.extend_from_slice(&(h as u16).to_le_bytes());
+        hd.extend_from_slice(&done.to_le_bytes());
+        hd.extend_from_slice(&((fps * 1000.0).round() as u32).to_le_bytes());
+        hd.extend_from_slice(&(shared as u32).to_le_bytes()); // flags: 1 frames share data
+        let ls = if loop_start < done { loop_start } else { 0 };
+        hd.extend_from_slice(&ls.to_le_bytes());
+        hd.extend_from_slice(&[0u8; 8]);
+        for &(o, _) in &frames_at {
+            hd.extend_from_slice(&((head + o) as u32).to_le_bytes());
         }
-        out.extend_from_slice(&body);
-        std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
-    } else {
-        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        file.write_all(&hd).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        drop(file);
+        hd.extend_from_slice(&((head + at) as u32).to_le_bytes());
+        if shared {
+            for &(_, n) in &frames_at {
+                hd.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        let mut out = std::io::BufWriter::new(File::create(&tmp).map_err(|e| e.to_string())?);
+        out.write_all(&hd).map_err(|e| e.to_string())?;
+        std::io::copy(&mut File::open(&body_path).map_err(|e| e.to_string())?, &mut out).map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+        drop(out);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        Ok(Info { w, h, count: done, fps, loop_start: ls })
+    });
+    let _ = std::fs::remove_file(&body_path);
+    if finish.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    Ok(Info { w, h, count: done, fps, loop_start: ls })
+    finish
+}
+
+/// Two different hashes of a picture's indices: the same picture again.
+fn picture_key(idx: &[u8]) -> (u64, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut a = std::collections::hash_map::DefaultHasher::new();
+    idx.hash(&mut a);
+    let mut b: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in idx.chunks(8) {
+        let mut v = [0u8; 8];
+        v[..c.len()].copy_from_slice(c);
+        b = (b ^ u64::from_le_bytes(v)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
+    }
+    (a.finish(), b ^ idx.len() as u64)
 }
 
 #[cfg(test)]
@@ -264,6 +300,34 @@ mod tests {
         let f = r.frame(3).unwrap();
         let err: i32 = f.iter().zip(&frames[3]).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
         assert!(err < 48, "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_same_picture_is_stored_once() {
+        let dir = std::env::temp_dir().join(format!("vtv_share_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (32u32, 16u32);
+        let pic = |k: u8| -> Vec<u8> { (0..w * h).flat_map(|i| [(i as u8).wrapping_mul(k), k * 40, 200, 255]).collect() };
+        // a b a a b c: three pictures
+        let frames = vec![pic(1), pic(2), pic(1), pic(1), pic(2), pic(3)];
+        let refs: Vec<&[u8]> = frames.iter().map(|f| f.as_slice()).collect();
+        let mut pal = Palette::new(&refs);
+        let shared = dir.join("s.vtv");
+        write(&shared, w, h, 10.0, 0, &mut frames.clone().into_iter(), 6, &mut pal, &mut |_, _| {}).unwrap();
+        let distinct = dir.join("d.vtv");
+        let three = vec![pic(1), pic(2), pic(3)];
+        write(&distinct, w, h, 10.0, 0, &mut three.into_iter(), 3, &mut pal, &mut |_, _| {}).unwrap();
+        let (a, b) = (std::fs::metadata(&shared).unwrap().len(), std::fs::metadata(&distinct).unwrap().len());
+        // (six frames: only the bigger table, 3 x 4 offsets + 6 x 4 sizes, more than three)
+        assert_eq!(a, b + 3 * 4 + 6 * 4, "{a} {b}");
+        let hd = std::fs::read(&distinct).unwrap();
+        assert_eq!(u32_at(&hd, 16), 0, "nothing shared: no flag (older plugins read it)");
+        let mut r = Reader::open(&shared).unwrap();
+        let mut d = Reader::open(&distinct).unwrap();
+        assert_eq!(r.frame(3).unwrap(), d.frame(0).unwrap());
+        assert_eq!(r.frame(4).unwrap(), d.frame(1).unwrap());
+        assert_eq!(r.frame(5).unwrap(), d.frame(2).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
