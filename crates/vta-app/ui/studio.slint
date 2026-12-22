@@ -1150,39 +1150,36 @@ component MemoryMeter inherits VerticalLayout {
     }
 }
 
+// One option in the Add picker's grid: its picture on top, the name and what it is under it.
 component ExampleCard inherits Rectangle {
     in property <StudioExample> item;
     in property <bool> wide;
     callback picked(string);
-    height: 84px;
     border-radius: 10px;
     background: touch.has-hover ? Palette.surface3 : Palette.surface2;
     border-width: 1px;
     border-color: touch.has-hover ? Palette.accent.transparentize(30%) : Palette.outline.transparentize(50%);
-    HorizontalLayout {
-        padding: 10px;
-        spacing: 10px;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: root.wide ? 92px : 52px;
-                height: 52px;
-                border-radius: 8px;
-                clip: true;
-                background: #0b0d1a;
-                Image {
-                    width: root.wide ? parent.width : 40px;
-                    height: root.wide ? parent.height : 40px;
-                    source: root.item.thumb;
-                    image-fit: root.wide ? ImageFit.cover : ImageFit.contain;
-                }
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            height: (root.width - 16px) * 9 / 16;
+            border-radius: 7px;
+            clip: true;
+            background: #0b0d1a;
+            Image {
+                width: root.wide ? parent.width : min(parent.height * 0.6, 48px);
+                height: root.wide ? parent.height : min(parent.height * 0.6, 48px);
+                source: root.item.thumb;
+                image-fit: root.wide ? ImageFit.cover : ImageFit.contain;
             }
         }
-        // (always inside the card: the name on one line, the description on two at most)
+        // (always inside the card: the name on one line, the description on four at most)
         VerticalLayout {
-            alignment: center;
+            padding-left: 2px;
+            padding-right: 2px;
             spacing: 2px;
-            horizontal-stretch: 1;
             Text {
                 text: root.item.name;
                 color: Palette.text-hi;
@@ -1196,7 +1193,7 @@ component ExampleCard inherits Rectangle {
                 font-size: Type.label-sm;
                 wrap: word-wrap;
                 overflow: elide;
-                max-height: 2.6 * Type.label-sm * 1.25;
+                max-height: 4.6 * Type.label-sm * 1.25;
             }
         }
     }
@@ -1483,14 +1480,15 @@ component AddWindow inherits Rectangle {
                         alignment: start;
                         grid := Rectangle {
                             property <bool> wide: Studio.add-kind != "particles";
-                            property <int> cols: max(1, floor((options.visible-width - 12px + 12px) / (240px + 12px)));
+                            property <int> cols: max(2, floor((options.visible-width - 12px + 12px) / (150px + 12px)));
                             property <length> cw: (options.visible-width - 12px - (self.cols - 1) * 12px) / self.cols;
-                            property <length> ch: 84px;
+                            property <length> ch: 8px + (self.cw - 16px) * 9 / 16 + 8px + Type.body-sm * 1.4 + 2px + 4.6 * Type.label-sm * 1.25 + 8px;
                             height: ceil(Studio.add-options.length / self.cols) * (self.ch + 12px);
                             for o[i] in Studio.add-options: ExampleCard {
                                 x: mod(i, grid.cols) * (grid.cw + 12px);
                                 y: floor(i / grid.cols) * (grid.ch + 12px);
                                 width: grid.cw;
+                                height: grid.ch;
                                 item: o;
                                 wide: grid.wide;
                                 picked(k) => { Studio.add-option(k); }
