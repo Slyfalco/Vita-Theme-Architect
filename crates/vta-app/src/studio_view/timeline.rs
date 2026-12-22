@@ -34,7 +34,7 @@ impl Clip {
     }
     /// The part of its piece that's ever seen (a stretch shorter than its piece never gets to
     /// the rest, so the rest isn't stored).
-    fn used(&self) -> [f32; 2] {
+    pub(super) fn used(&self) -> [f32; 2] {
         [self.src[0], self.src[0] + self.piece().min(self.song[1] - self.song[0])]
     }
 }
@@ -102,7 +102,9 @@ const MAX_FRAMES: usize = 480;
 
 /// Starts the timeline for the clip at `path` (`src_len` seconds long), one clip filling the
 /// song to start with.
-pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32) {
+/// `piece`: how much of the clip the first clip plays (what fits the size limit), unless
+/// `clips` are given.
+pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips: Option<Vec<Clip>>) {
     close();
     let song = crate::creator_view::theme_song_loop();
     let song_len = song.map_or(super::video::max_length(), |l| l.end as f32).max(1.0);
@@ -128,10 +130,10 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32) {
             frames.lock().unwrap().done = true;
         });
     }
-    let first = Clip { song: [0.0, song_len], src: [0.0, src_len.min(song_len)] };
+    let clips = clips.unwrap_or_else(|| vec![Clip { song: [0.0, song_len], src: [0.0, piece.min(src_len).min(song_len).max(0.1)] }]);
     TL.with(|t| {
         *t.borrow_mut() = Some(Tl {
-            clips: vec![first],
+            clips,
             sel: Some(0),
             pps: 1.0,
             left: 0.0,

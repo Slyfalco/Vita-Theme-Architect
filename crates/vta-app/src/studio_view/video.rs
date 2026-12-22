@@ -20,6 +20,8 @@ struct Job {
     rebuilt: Option<Arc<Rebuilt>>,
     /// Its first frame (320 x 184), for the picture in the window.
     first: Option<image::RgbaImage>,
+    /// Editing an existing video's timing (the clip is the video: its frames stay).
+    retime: bool,
 }
 
 thread_local! {
@@ -61,6 +63,39 @@ fn pick_clip() -> Option<PathBuf> {
 /// Opens the window for a video (`replace`: the video effect it changes).
 pub(super) fn import(app: &AppWindow, replace: Option<i32>) {
     open(app, 1, replace);
+}
+
+/// Opens the timeline on video effect `id`'s own frames, to change only its timing on the
+/// music (the theme's music changed, or it should play differently).
+pub(super) fn retime(app: &AppWindow, id: i32) {
+    let Some(a) = creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)) else { return };
+    let Some(path) = creator::plugin_file(&a.image).filter(|_| a.is_video()) else { return };
+    if creator::theme_song_loop().is_none() {
+        return crate::show_toast(app, "Pick the theme's music in the creator first: the timing is set on it.", false);
+    }
+    if !load(app, &path, Some(id)) {
+        return;
+    }
+    JOB.with(|j| {
+        if let Some(j) = j.borrow_mut().as_mut() {
+            j.retime = true;
+        }
+    });
+    let s = app.global::<Studio>();
+    s.set_video_retime(true);
+    s.set_video_fit(true);
+    s.set_video_window(1);
+    changed(app);
+}
+
+/// The timing an existing video has, as timeline clips (None: it has none).
+fn clips_of(path: &Path) -> Option<Vec<timeline::Clip>> {
+    let r = vta_core::vtv::Reader::open(path)?;
+    let fps = r.info.fps.max(0.001);
+    let t = r.timing?;
+    let clips: Vec<timeline::Clip> =
+        t.sections.iter().map(|s| timeline::Clip { song: s.song, src: [s.frames[0] as f32 / fps, s.frames[1] as f32 / fps] }).collect();
+    (!clips.is_empty()).then_some(clips)
 }
 
 /// Opens the window to rebuild a video from layers.
@@ -144,6 +179,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     let music = creator::theme_song_loop();
     s.set_video_music(music.map(|l| format!("it plays to {:.1} s, then goes back to {:.1} s", l.end, l.start)).unwrap_or_default().into());
     s.set_video_fit(false);
+    s.set_video_retime(false);
     timeline::close();
     let used = page_effect_count();
     let free = effects::PER_PAGE.saturating_sub(used + 1) as i32;
@@ -153,7 +189,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     s.set_video_progress(0.0);
     s.set_video_status("".into());
     s.set_video_ready(false);
-    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), first, replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None }));
+    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), first, retime: false, replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None }));
     changed(app);
     true
 }
@@ -308,15 +344,28 @@ pub(super) fn changed(app: &AppWindow) {
     let want = on_timeline(app);
     s.set_video_timeline(want);
     if want && !timeline::is_open() {
-        let (path, len) = (JOB.with(|j| j.borrow().as_ref().map(|j| j.path.clone())), s.get_video_clip());
-        if let Some(path) = path {
-            timeline::open(app, &path, len);
+        let (path, len) = (JOB.with(|j| j.borrow().as_ref().map(|j| (j.path.clone(), j.retime))), s.get_video_clip());
+        if let Some((path, retime)) = path {
+            timeline::open(app, &path, len, s.get_video_end(), if retime { clips_of(&path) } else { None });
         }
     } else if !want && timeline::is_open() {
         timeline::close();
     }
     show_thumb(app);
     s.set_video_ok(true);
+    if JOB.with(|j| j.borrow().as_ref().is_some_and(|j| j.retime)) {
+        // (only its timing changes: nothing to size up)
+        let clips = timeline::clips().len();
+        s.set_video_ok(clips > 0);
+        s.set_video_estimate(
+            format!(
+                "{clips} clip{} on the music. Only the video's timing changes: its frames stay as they are.",
+                if clips == 1 { "" } else { "s" }
+            )
+            .into(),
+        );
+        return;
+    }
     let Some(o) = options(app) else {
         s.set_video_ok(false);
         s.set_video_estimate("Pick where it starts and ends.".into());
@@ -401,9 +450,12 @@ pub(super) fn changed(app: &AppWindow) {
 }
 
 fn go(app: &AppWindow) {
+    if JOB.with(|j| j.borrow().as_ref().is_some_and(|j| j.retime)) {
+        return save_timing(app);
+    }
     let Some(o) = options(app) else { return };
     let s = app.global::<Studio>();
-    if s.get_video_window() == 1 && (o.length > max_length() + 0.01 || estimate_bytes(&o) > MAX_BYTES) {
+    if s.get_video_window() == 1 && ((o.length > max_length() + 0.01 && !on_timeline(app)) || estimate_bytes(&o) > MAX_BYTES) {
         return;
     }
     let Some((path, cancel)) = JOB.with(|j| {
@@ -506,6 +558,156 @@ fn go(app: &AppWindow) {
             }
         });
     });
+}
+
+/// The timeline's clips as the video's new timing: a copy of the video with it takes its place
+/// (so undo brings the old one back).
+fn save_timing(app: &AppWindow) {
+    let Some((path, Some(id))) = JOB.with(|j| j.borrow().as_ref().map(|j| (j.path.clone(), j.replace))) else { return };
+    let Some(mut a) = creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)) else { return };
+    let Some(r) = vta_core::vtv::Reader::open(&path) else {
+        return crate::show_toast(app, "The video can't be read.", true);
+    };
+    let (fps, count) = (r.info.fps, r.info.count);
+    let bgm = creator::theme_song_loop().map_or([0.0; 3], |l| [l.end as f32, l.start as f32, l.end as f32]);
+    let sections = timeline::clips()
+        .iter()
+        .map(|c| {
+            let u = c.used();
+            let first = ((u[0] * fps).round() as u32).min(count.saturating_sub(1));
+            let end = ((u[1] * fps).round() as u32).clamp(first + 1, count.max(first + 1));
+            vta_core::vtv::VSection { song: c.song, frames: [first, end] }
+        })
+        .collect();
+    let dir = std::env::temp_dir().join("vta_studio");
+    let _ = std::fs::create_dir_all(&dir);
+    let stem = a.image.rsplit_once('.').map_or(a.image.as_str(), |(s, _)| s).to_string();
+    let out = dir.join(format!("{stem}_timed_{}.vtv", std::process::id()));
+    let done = std::fs::copy(&path, &out)
+        .map_err(|e| e.to_string())
+        .and_then(|_| vta_core::vtv::set_timing(&out, Some(&vta_core::vtv::SongTiming { bgm, sections })));
+    if let Err(e) = done {
+        return crate::show_toast(app, &format!("The timing couldn't be saved: {e}"), true);
+    }
+    let name = theme_picture_name(&format!("{stem}.vtv"), &out);
+    let file = out.to_string_lossy().into_owned();
+    recorded(app, "Change the video's timing".into(), None, || {
+        a.image = name.clone();
+        a.timing.song = true;
+        let id = own_effect(app, a.id);
+        a.id = id;
+        creator::edit_plugin(app, |p, files| {
+            files.insert(name.clone(), file.clone());
+            if let Some(n) = effects::effect_mut(p, id) {
+                a.write(n);
+            }
+        });
+    });
+    let s = app.global::<Studio>();
+    s.set_video_window(0);
+    timeline::close();
+    JOB.with(|j| *j.borrow_mut() = None);
+    refresh_all(app);
+    crate::show_toast(app, "The video's timing is saved.", false);
+}
+
+thread_local! {
+    /// Music changes already asked about (the theme's music then), so it asks once.
+    static ASKED: RefCell<Option<[f32; 3]>> = const { RefCell::new(None) };
+}
+
+/// The music `bgm` (length, loop start, loop end) as the theme's now.
+fn theme_bgm() -> Option<[f32; 3]> {
+    creator::theme_song_loop().map(|l| [l.end as f32, l.start as f32, l.end as f32])
+}
+
+/// Song time `t` on music `old` moved to music `new`: before the loop scales with the intro, in
+/// the loop with the loop, so each part keeps its place in the song.
+fn move_time(t: f32, old: [f32; 3], new: [f32; 3]) -> f32 {
+    let (ls, le, nls, nle) = (old[1], old[2].max(old[1] + 0.01), new[1], new[2].max(new[1] + 0.01));
+    let v = if t <= ls { if ls > 0.0 { t / ls * nls } else { 0.0 } } else { nls + (t - ls) / (le - ls) * (nle - nls) };
+    (v.clamp(0.0, new[0].max(nle)) * 1000.0).round() / 1000.0
+}
+
+/// The theme's videos timed to other music than the theme's now: offers to fit them to it
+/// (the Studio opening; asked once per music).
+pub(super) fn check_music(app: &AppWindow) {
+    let Some(now) = theme_bgm() else { return };
+    if ASKED.with(|a| *a.borrow() == Some(now)) {
+        return;
+    }
+    let off = |a: [f32; 3]| a.iter().zip(now).any(|(x, y)| (x - y).abs() > 0.05);
+    let stale: Vec<(i32, PathBuf, vta_core::vtv::SongTiming)> = creator::plugin(|p| {
+        effects::all_effects(p)
+            .into_iter()
+            .filter_map(Anim::read)
+            .filter(|a| a.is_video())
+            .filter_map(|a| {
+                let path = creator::plugin_file(&a.image)?;
+                let t = vta_core::vtv::Reader::open(&path)?.timing?;
+                (t.bgm[0] > 0.0 && !t.sections.is_empty() && off(t.bgm)).then_some((a.id, path, t))
+            })
+            .collect()
+    });
+    if stale.is_empty() {
+        return;
+    }
+    ASKED.with(|a| *a.borrow_mut() = Some(now));
+    let old = stale[0].2.bgm;
+    let n = stale.len();
+    let text = format!(
+        "{} timed to music that played to {:.1} s and looped from {:.1} s. The theme's music now plays to {:.1} s and loops from {:.1} s.\n\nFit {} to the new music? Each part keeps its place in the song (the part before the loop with the new intro, the rest with the new loop). To set them by hand instead, pick a video and use \"Edit its timing on the music\".",
+        if n == 1 { "A video was".to_string() } else { format!("{n} videos were") },
+        old[2],
+        old[1],
+        now[2],
+        now[1],
+        if n == 1 { "it" } else { "them" }
+    );
+    crate::dialogs::confirm(app, crate::DialogIcon::Info, "The theme's music changed", &text, "Fit to the new music", false, move |app| {
+        fit_videos(app, stale, now);
+    });
+}
+
+/// Gives each video its timing moved onto music `now` (copies take their places: one undo step).
+fn fit_videos(app: &AppWindow, list: Vec<(i32, PathBuf, vta_core::vtv::SongTiming)>, now: [f32; 3]) {
+    let dir = std::env::temp_dir().join("vta_studio");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut made: Vec<(i32, String, String)> = Vec::new();
+    for (id, path, t) in list {
+        let sections = t
+            .sections
+            .iter()
+            .map(|s| vta_core::vtv::VSection { song: [move_time(s.song[0], t.bgm, now), move_time(s.song[1], t.bgm, now)], frames: s.frames })
+            .filter(|s| s.song[1] > s.song[0])
+            .collect();
+        let Some(a) = creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)) else { continue };
+        let stem = a.image.rsplit_once('.').map_or(a.image.as_str(), |(s, _)| s).to_string();
+        let out = dir.join(format!("{stem}_refit_{}_{id}.vtv", std::process::id()));
+        let ok = std::fs::copy(&path, &out).is_ok() && vta_core::vtv::set_timing(&out, Some(&vta_core::vtv::SongTiming { bgm: now, sections })).is_ok();
+        if ok {
+            made.push((id, theme_picture_name(&format!("{stem}.vtv"), &out), out.to_string_lossy().into_owned()));
+        }
+    }
+    if made.is_empty() {
+        return crate::show_toast(app, "The videos couldn't be changed.", true);
+    }
+    let n = made.len();
+    recorded(app, "Fit the videos to the new music".into(), None, || {
+        creator::edit_plugin(app, |p, files| {
+            for (id, name, file) in &made {
+                files.insert(name.clone(), file.clone());
+                if let Some(node) = effects::effect_mut(p, *id) {
+                    if let Some(mut a) = Anim::read(node) {
+                        a.image = name.clone();
+                        a.write(node);
+                    }
+                }
+            }
+        });
+    });
+    refresh_all(app);
+    crate::show_toast(app, &format!("{n} video{} fitted to the new music.", if n == 1 { "" } else { "s" }), false);
 }
 
 fn clip_stem(path: &Path) -> String {

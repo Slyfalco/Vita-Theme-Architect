@@ -123,6 +123,19 @@ pub fn frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
     if is_mp4(path) {
         return mp4_frames(path, f);
     }
+    if ext(path) == "vtv" {
+        // (a video made for the plugin: its timing is edited on its own frames)
+        let mut r = vtv::Reader::open(path).ok_or("Not a video the plugin plays.")?;
+        let (w, h, fps) = (r.info.w, r.info.h, r.info.fps);
+        for i in 0..r.info.count {
+            let px = r.frame(i).ok_or("A frame of the video can't be read.")?;
+            let img = RgbaImage::from_raw(w, h, px).ok_or("A frame of the video can't be read.")?;
+            if !f(i as f32 / fps, &img) {
+                break;
+            }
+        }
+        return Ok(());
+    }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let r = BufReader::new(file);
     let list: Box<dyn Iterator<Item = image::ImageResult<image::Frame>>> = match ext(path).as_str() {
@@ -257,6 +270,10 @@ pub fn probe(path: &Path) -> Result<ClipInfo, String> {
         let n = t.sample_count();
         let fps = if secs > 0.0 { n as f32 / secs } else { t.frame_rate() as f32 };
         return Ok(ClipInfo { w, h, fps: fps.max(1.0), frames: n, seconds: secs.max(n as f32 / fps.max(1.0)) });
+    }
+    if ext(path) == "vtv" {
+        let r = vtv::Reader::open(path).ok_or("Not a video the plugin plays.")?;
+        return Ok(ClipInfo { w: r.info.w, h: r.info.h, fps: r.info.fps, frames: r.info.count, seconds: r.info.seconds() });
     }
     let mut info = ClipInfo { w: 0, h: 0, fps: 10.0, frames: 0, seconds: 0.0 };
     let mut last = 0.0;

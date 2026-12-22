@@ -80,6 +80,7 @@ const TIME_DEFS: &[Def] = &[
     button("t.now", "Start where the music is now", TIME),
     button("t.loopstart", "Start where the music loops", TIME),
     button("t.fit", "Fit it to the music's loop", TIME),
+    button("t.retime", "Edit its timing on the music", TIME),
 ];
 
 const BAR_DEFS: &[Def] = &[
@@ -142,14 +143,15 @@ pub(super) fn anim_title(a: &Anim) -> &'static str {
 
 // ------------------------------------------------------------------ inspector rows
 
-fn timing_rows(t: &vta_core::anim::Timing, anim: bool) -> Vec<StudioField> {
+fn timing_rows(t: &vta_core::anim::Timing, anim: bool, video: bool) -> Vec<StudioField> {
     let looped = creator::theme_song_loop();
     TIME_DEFS
         .iter()
         .filter(|d| match d.key {
             "t.from" | "t.ends" | "t.now" | "t.loopstart" => t.song,
             "t.to" => t.song && t.to.is_some(),
-            "t.fit" => anim,
+            "t.fit" => anim && !video,
+            "t.retime" => video,
             _ => true,
         })
         .map(|d| {
@@ -175,6 +177,9 @@ fn timing_rows(t: &vta_core::anim::Timing, anim: bool) -> Vec<StudioField> {
             if d.key == "t.fit" {
                 r.hint = "Changes its speed a little so it loops exactly with the music.".into();
             }
+            if d.key == "t.retime" {
+                r.hint = "Opens the timeline on this video: move, cut and repeat its parts on the music. Its frames stay as they are.".into();
+            }
             r
         })
         .collect()
@@ -187,7 +192,7 @@ fn clock(s: f64) -> String {
 }
 
 pub(super) fn emitter_timing_rows(e: &Emitter) -> Vec<StudioField> {
-    timing_rows(&e.timing, false)
+    timing_rows(&e.timing, false, false)
 }
 
 fn anim_rows(a: &Anim) -> Vec<StudioField> {
@@ -294,7 +299,7 @@ fn anim_rows(a: &Anim) -> Vec<StudioField> {
         };
         out.push(row(d, v, Color::default(), false, Vec::new()));
     }
-    out.extend(timing_rows(&a.timing, true));
+    out.extend(timing_rows(&a.timing, true, a.is_video()));
     out
 }
 
@@ -319,7 +324,7 @@ fn bars_rows(bars: &Bars) -> Vec<StudioField> {
         })
         .filter(|r| r.key != "ba.front" || bars.attach == Attach::Page)
         .collect();
-    out.extend(timing_rows(&bars.timing, false));
+    out.extend(timing_rows(&bars.timing, false, false));
     out
 }
 
@@ -434,6 +439,12 @@ fn edit_bars(app: &AppWindow, bars: &Bars) {
 /// One inspector value changed for an animation, music bars or a timing (`an.` / `ba.` / `t.`).
 /// True when it was one of theirs.
 pub(super) fn set_field(app: &AppWindow, key: &str, v: f32) -> bool {
+    if key == "t.retime" {
+        if let Some(a) = selected_anim(app) {
+            super::video::retime(app, a.id);
+        }
+        return true;
+    }
     if key.starts_with("t.") {
         set_timing(app, key, v);
         refresh_layers(app);

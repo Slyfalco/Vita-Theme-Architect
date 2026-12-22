@@ -237,6 +237,8 @@ export global Studio {
     in-out property <int> video-parts: 3;
     // the timeline (following the music): the music and the video's clips on the song's time
     in property <bool> video-timeline;
+    // editing an existing video's timing (its frames stay)
+    in property <bool> video-retime;
     in property <image> tl-image;
     in property <[StudioTlLabel]> tl-labels;
     in property <string> tl-head-text;
@@ -2277,13 +2279,15 @@ component VideoWindow inherits Rectangle {
                         spacing: 3px;
                         horizontal-stretch: 1;
                         Text {
-                            text: root.rebuild ? "Rebuild a video from layers" : "Add a video";
+                            text: root.rebuild ? "Rebuild a video from layers" : Studio.video-retime ? "The video's timing" : "Add a video";
                             color: Palette.text-hi;
                             font-size: Type.headline-md;
                             font-weight: 600;
                         }
                         Text {
-                            text: root.rebuild
+                            text: Studio.video-retime
+                                ? "Its parts on the music: move, cut, trim and repeat them. Only the timing changes; the frames stay as they are."
+                                : root.rebuild
                                 ? "The still background, its pan and the parts that move are taken out of the clip and added as pictures: sharp, light, and easy to change."
                                 : "The clip is made into a video the Vita plays on the page: in the wave's place, or as a layer of its own with a see-through colour.";
                             color: Palette.text-mid;
@@ -2345,7 +2349,7 @@ component VideoWindow inherits Rectangle {
                         font-size: Type.body-sm;
                         wrap: word-wrap;
                     }
-                    if !root.rebuild: VerticalLayout {
+                    if !root.rebuild && !Studio.video-retime: VerticalLayout {
                         spacing: 6px;
                         HorizontalLayout {
                             spacing: 8px;
@@ -2416,7 +2420,7 @@ component VideoWindow inherits Rectangle {
                     spacing: 10px;
                     alignment: start;
                     horizontal-stretch: 1;
-                    if !root.rebuild: VerticalLayout {
+                    if !root.rebuild && !Studio.video-retime: VerticalLayout {
                         spacing: 6px;
                         Text { text: "Size"; color: Palette.text-mid; font-size: Type.body-sm; }
                         HorizontalLayout {
@@ -2426,7 +2430,7 @@ component VideoWindow inherits Rectangle {
                             Segment { text: "640 x 368"; selected: Studio.video-size == 2; clicked => { Studio.video-size = 2; Studio.video-changed(); } }
                         }
                     }
-                    if !root.rebuild: VideoNumber {
+                    if !root.rebuild && !Studio.video-retime: VideoNumber {
                         label: "Frames a second";
                         unit: "";
                         minimum: 1;
@@ -2451,7 +2455,7 @@ component VideoWindow inherits Rectangle {
                         value <=> Studio.video-end;
                         edited => { Studio.video-changed(); }
                     }
-                    if !root.rebuild: VerticalLayout {
+                    if !root.rebuild && !Studio.video-retime: VerticalLayout {
                         spacing: 6px;
                         Text { text: "When you swipe"; color: Palette.text-mid; font-size: Type.body-sm; }
                         HorizontalLayout {
@@ -2483,7 +2487,7 @@ component VideoWindow inherits Rectangle {
                         value: Studio.video-parts;
                         edited => { Studio.video-parts = self.value; Studio.video-changed(); }
                     }
-                    if Studio.video-music != "": HorizontalLayout {
+                    if Studio.video-music != "" && !Studio.video-retime: HorizontalLayout {
                         spacing: 10px;
                         Text {
                             text: "Follow the music (" + Studio.video-music + ")";
@@ -2526,8 +2530,15 @@ component VideoWindow inherits Rectangle {
                     }
                 }
                 }
-                if Studio.video-timeline: VideoTimeline { }
             }
+            }
+            // (the timeline stays in view under the settings, which scroll)
+            if Studio.video-timeline: Rectangle { height: 1px; background: Palette.outline; }
+            if Studio.video-timeline: VideoTimeline {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-top: 12px;
+                padding-bottom: 8px;
             }
             Rectangle { height: 1px; background: Palette.outline; }
             HorizontalLayout {
@@ -2547,9 +2558,9 @@ component VideoWindow inherits Rectangle {
                     clicked => { Studio.video-close(); }
                 }
                 if !Studio.video-busy && !root.rebuild: Btn {
-                    text: "Make the video";
+                    text: Studio.video-retime ? "Save the timing" : "Make the video";
                     kind: ButtonKind.primary;
-                    enabled: Studio.video-end > Studio.video-start && Studio.video-ok;
+                    enabled: (Studio.video-retime || Studio.video-end > Studio.video-start) && Studio.video-ok;
                     clicked => { Studio.video-go(); }
                 }
                 if !Studio.video-busy && root.rebuild: Btn {

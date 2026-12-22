@@ -1480,6 +1480,7 @@ pub fn open(app: &AppWindow) {
     refresh_all(app);
     pick_first_effect(app);
     app.global::<Shell>().set_page(crate::Page::Studio);
+    video::check_music(app);
 }
 
 /// Picks the page's first effect (front first), if it has one (the list is the page's already).
