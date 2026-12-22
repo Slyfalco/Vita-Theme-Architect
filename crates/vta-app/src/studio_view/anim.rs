@@ -92,6 +92,7 @@ const TIME_DEFS: &[Def] = &[
     button("t.loopstart", "Start where the music loops", TIME),
     button("t.fit", "Fit it to the music's loop", TIME),
     button("t.retime", "Edit its timing on the music", TIME),
+    button("t.layers", "Take it apart into layers", TIME),
 ];
 
 const BAR_DEFS: &[Def] = &[
@@ -162,7 +163,7 @@ fn timing_rows(t: &vta_core::anim::Timing, anim: bool, video: bool) -> Vec<Studi
             "t.from" | "t.ends" | "t.now" | "t.loopstart" => t.song,
             "t.to" => t.song && t.to.is_some(),
             "t.fit" => anim && !video,
-            "t.retime" => video,
+            "t.retime" | "t.layers" => video,
             _ => true,
         })
         .map(|d| {
@@ -190,6 +191,9 @@ fn timing_rows(t: &vta_core::anim::Timing, anim: bool, video: bool) -> Vec<Studi
             }
             if d.key == "t.retime" {
                 r.hint = "Opens the timeline on this video: move, cut and repeat its parts on the music. Its frames stay as they are.".into();
+            }
+            if d.key == "t.layers" {
+                r.hint = "Makes it into pictures instead: a still background, its pan and the parts that move. Lighter on the memory card and sharp; the video stays until you remove it.".into();
             }
             r
         })
@@ -467,6 +471,12 @@ pub(super) fn set_field(app: &AppWindow, key: &str, v: f32) -> bool {
     if key == "t.retime" {
         if let Some(a) = selected_anim(app) {
             super::video::retime(app, a.id);
+        }
+        return true;
+    }
+    if key == "t.layers" {
+        if let Some(a) = selected_anim(app) {
+            super::video::rebuild_video(app, a.id);
         }
         return true;
     }

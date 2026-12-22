@@ -50,13 +50,18 @@ fn estimate_bytes(o: &VideoOptions) -> u64 {
     (n * o.w as f64 * o.h as f64 * 0.35 + 1024.0 * n) as u64
 }
 
-fn pick_clip() -> Option<PathBuf> {
+/// (`ours`: the plugin's own videos can be picked too, to take apart into layers)
+fn pick_clip(ours: bool) -> Option<PathBuf> {
     if let Some(v) = dev_picked() {
         return v.into_iter().next();
     }
+    let mut kinds: Vec<&str> = vi::EXTENSIONS.to_vec();
+    if ours {
+        kinds.push("vtv");
+    }
     rfd::FileDialog::new()
         .set_title("Choose a video clip")
-        .add_filter("Video clips", &crate::platform::any_case(vi::EXTENSIONS))
+        .add_filter("Video clips", &crate::platform::any_case(&kinds))
         .pick_file()
 }
 
@@ -108,8 +113,18 @@ pub(super) fn rebuild(app: &AppWindow) {
     open(app, 2, None);
 }
 
+/// Opens the window to take video effect `id` (a video made for the plugin) apart into layers.
+pub(super) fn rebuild_video(app: &AppWindow, id: i32) {
+    let Some(a) = creator::plugin(|p| effects::effect(p, id).and_then(Anim::read)) else { return };
+    let Some(path) = creator::plugin_file(&a.image).filter(|_| a.is_video()) else { return };
+    if load(app, &path, None) {
+        app.global::<Studio>().set_video_window(2);
+        changed(app);
+    }
+}
+
 fn open(app: &AppWindow, window: i32, replace: Option<i32>) {
-    let Some(path) = pick_clip() else { return };
+    let Some(path) = pick_clip(window == 2) else { return };
     let clip = path.clone();
     with_decoder(app, &clip, move |app| {
         if load(app, &path, replace) {
@@ -864,13 +879,25 @@ fn add_layers(app: &AppWindow) {
     let _ = (w, h);
     let (bw, bh) = (pw as f32 * 2.0, ph as f32 * 2.0);
     let mut bg = if r.scroll != [0.0; 2] {
-        let mut a = anim::new_anim(&bg_name, 0.0, 0.0, bw, bh);
+        // (its left edge on the screen's at the start, as the clip's first frame shows it)
+        let mut a = anim::new_anim(&bg_name, bw * 0.5, bh * 0.5, bw, bh);
         a.tile = true;
         a.scroll = r.scroll;
         // (the music going back to its loop point moves the tiles back by whole tiles: no jump)
         if let Some(l) = music {
             super::anim::fit_scroll(&mut a, l.length() as f32);
         }
+        a
+    } else if !r.path.is_empty() {
+        // (the camera moves about: the background follows its path, then starts again)
+        let mut a = anim::new_anim(&bg_name, r.path[0].1, r.path[0].2, bw, bh);
+        let keys: Vec<Key> = r.path.iter().take(anim::KEYS).map(|p| Key { t: (p.0 * k * 1000.0).round() / 1000.0, x: p.1, y: p.2, w: bw, h: bh, alpha: 1.0, ease: Ease::Linear, ..anim::FIRST_KEY }).collect();
+        let mut keys = keys;
+        keys[0].t = 0.0;
+        if keys.len() < anim::KEYS && keys.last().is_some_and(|l| l.t < r.cycle * k - 0.05) {
+            keys.push(Key { t: r.cycle * k, ..*keys.last().unwrap() });
+        }
+        a.tracks = vec![Track { keys, looping: Loop::Repeat, ..Track::default() }];
         a
     } else {
         anim::new_anim(&bg_name, 480.0, 272.0, 960.0, 544.0)
@@ -907,6 +934,18 @@ fn add_layers(app: &AppWindow) {
         (a.attach, a.timing) = (Attach::BehindImage, timing);
         nodes.push(anim::anim_node(&a));
     }
+    // what stays put on the screen (a HUD), in front of the rest
+    if let Some((pic, x, y)) = &r.fixed {
+        let want = format!("rb_{stem}_still.png");
+        if let Ok((made, ..)) = super::anim::plugin_picture(image::DynamicImage::ImageRgba8(pic.clone()), 512, 512, &want) {
+            let name = theme_picture_name(&want, &made);
+            files.push((name.clone(), made));
+            let (w, h) = (pic.width() as f32 * 2.0, pic.height() as f32 * 2.0);
+            let mut a = anim::new_anim(&name, *x as f32 * 2.0 + w * 0.5, *y as f32 * 2.0 + h * 0.5, w, h);
+            (a.attach, a.timing) = (Attach::BehindImage, timing);
+            nodes.push(anim::anim_node(&a));
+        }
+    }
     s.set_video_window(0);
     recorded(app, "Rebuild a video from layers".into(), None, || {
         creator::edit_plugin(app, |_, map| {
@@ -937,7 +976,7 @@ pub(super) fn wire(app: &AppWindow) {
     s.on_video_pick(move || {
         if let Some(app) = a.upgrade() {
             let replace = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.replace));
-            if let Some(p) = pick_clip() {
+            if let Some(p) = pick_clip(app.global::<Studio>().get_video_window() == 2) {
                 let q = p.clone();
                 with_decoder(&app, &p, move |app| {
                     load(app, &q, replace);

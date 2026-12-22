@@ -191,7 +191,11 @@ fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
         let sets: Vec<Vec<u8>> = c.sequence_parameter_sets.iter().chain(c.picture_parameter_sets.iter()).map(|p| p.bytes.clone()).collect();
         (t.track_id(), n, fps.max(1.0), (c.length_size_minus_one as usize + 1, sets))
     };
-    let mut dec = openh264::decoder::Decoder::with_api_config(h264_api()?, openh264::decoder::DecoderConfig::new()).map_err(|e| e.to_string())?;
+    // (no flush after each frame: clips with B-frames, as screen and game recordings often have,
+    // hold frames back to put them in order, and flushing them early broke the rest of the clip)
+    let config = openh264::decoder::DecoderConfig::new().flush_after_decode(openh264::decoder::Flush::NoFlush);
+    let mut dec = openh264::decoder::Decoder::with_api_config(h264_api()?, config).map_err(|e| e.to_string())?;
+    let mut lost = false;
     let (len_size, sets) = avcc;
     let mut annexb = Vec::new();
     let mut shown = 0u32;
@@ -208,7 +212,7 @@ fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
         let Some(s) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
         annexb.clear();
         // (its settings before every key frame: start codes instead of lengths)
-        if s.is_sync || i == 1 {
+        if s.is_sync || i == 1 || lost {
             for p in &sets {
                 annexb.extend_from_slice(&[0, 0, 0, 1]);
                 annexb.extend_from_slice(p);
@@ -227,12 +231,14 @@ fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
         }
         match dec.decode(&annexb) {
             Ok(Some(yuv)) => {
+                lost = false;
                 if !emit(&yuv, &mut shown) {
                     return Ok(());
                 }
             }
-            Ok(None) => {}
-            Err(_) => {} // (a damaged frame: the next key frame carries on)
+            Ok(None) => lost = false,
+            // (a damaged frame: its settings go with the next one, so the decoder carries on)
+            Err(e) => { lost = true; if std::env::var_os("VTA_DBG").is_some() { eprintln!("{i} err {e} sync={} len={}", s.is_sync, s.bytes.len()); } }
         }
     }
     if let Ok(rest) = dec.flush_remaining() {
@@ -586,6 +592,12 @@ pub struct Rebuilt {
     /// clip pans (it then scrolls by `scroll` px a second, repeating).
     pub plate: RgbaImage,
     pub scroll: [f32; 2],
+    /// Or where the background's middle is on the screen over time (t, x, y), when the camera
+    /// moves about rather than drifting steadily (empty: it doesn't).
+    pub path: Vec<(f32, f32, f32)>,
+    /// What stays put on the screen while the scene pans (a HUD), and where its top-left is (in
+    /// 480 x 272 px: twice that on the screen).
+    pub fixed: Option<(RgbaImage, u32, u32)>,
     /// How long the part taken apart lasts (seconds).
     pub cycle: f32,
     pub parts: Vec<Part>,
@@ -667,52 +679,70 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
     let n = big.len() as f32;
     let secs = n / o.fps;
     let total = shift[big.len() - 1];
-    // (a steady drift counts as a pan; a little wobble doesn't)
+    // (the camera moving counts as a pan, a little wobble doesn't; a steady drift is a scroll, one
+    // that changes speed or goes back, like a game camera following a player, a path)
     let pan = [total.0 as f32 / (n - 1.0), total.1 as f32 / (n - 1.0)];
-    let panning = pan[0].abs() * (n - 1.0) >= 4.0 || pan[1].abs() * (n - 1.0) >= 4.0;
+    let range = |c: fn(&(i32, i32)) -> i32| shift.iter().map(c).max().unwrap_or(0) - shift.iter().map(c).min().unwrap_or(0);
+    let panning = range(|s| s.0) >= 4 || range(|s| s.1) >= 4;
+    let steady = shift.iter().enumerate().all(|(k, s)| (s.0 as f32 - pan[0] * k as f32).abs() <= 3.0 && (s.1 as f32 - pan[1] * k as f32).abs() <= 3.0);
     // in big-frame px: AW -> PW
     let k_up = PW as f32 / AW as f32;
     let off: Vec<(i32, i32)> = shift.iter().map(|s| if panning { ((s.0 as f32 * k_up).round() as i32, (s.1 as f32 * k_up).round() as i32) } else { (0, 0) }).collect();
     // 2. how long it lasts: the whole part used (it isn't guessed from the pictures: with the
     // music, its loop point decides where it goes back to)
     let cycle = secs;
-    // 3. the background: each place's middle value over the frames that show it
+    // 3. the background: each place's middle value over the frames that show it. (The scene
+    // moves by `off` in a frame: frame pixel fx shows background place fx - off, and the
+    // background's x 0 is the place furthest left any frame shows, -maxx.)
     let (minx, maxx) = (off.iter().map(|o| o.0).min().unwrap_or(0), off.iter().map(|o| o.0).max().unwrap_or(0));
     let (miny, maxy) = (off.iter().map(|o| o.1).min().unwrap_or(0), off.iter().map(|o| o.1).max().unwrap_or(0));
     let (cw, ch) = ((PW as i32 + maxx - minx) as u32, (PH as i32 + maxy - miny) as u32);
-    let mut plate = RgbaImage::new(cw, ch);
-    let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for y in 0..ch {
-        for x in 0..cw {
-            for v in &mut vals {
-                v.clear();
-            }
-            for (f, o2) in big.iter().zip(&off) {
-                let (fx, fy) = (x as i32 + minx - o2.0, y as i32 + miny - o2.1);
-                if fx >= 0 && fy >= 0 && (fx as u32) < PW && (fy as u32) < PH {
-                    let p = f.get_pixel(fx as u32, fy as u32);
-                    for c in 0..3 {
-                        vals[c].push(p[c]);
+    let make_plate = |skip: Option<&RgbaImage>, p0: f32, p1: f32| -> Result<RgbaImage, String> {
+        let mut plate = RgbaImage::new(cw, ch);
+        let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for y in 0..ch {
+            for x in 0..cw {
+                for v in &mut vals {
+                    v.clear();
+                }
+                for (f, o2) in big.iter().zip(&off) {
+                    let (fx, fy) = (x as i32 - maxx + o2.0, y as i32 - maxy + o2.1);
+                    if fx >= 0 && fy >= 0 && (fx as u32) < PW && (fy as u32) < PH && !skip.is_some_and(|s| s.get_pixel(fx as u32, fy as u32)[3] > 0) {
+                        let p = f.get_pixel(fx as u32, fy as u32);
+                        for c in 0..3 {
+                            vals[c].push(p[c]);
+                        }
                     }
                 }
+                if vals[0].is_empty() {
+                    continue;
+                }
+                let mut px = [0u8, 0, 0, 255];
+                for c in 0..3 {
+                    let m = vals[c].len() / 2;
+                    px[c] = *vals[c].select_nth_unstable(m).1;
+                }
+                plate.put_pixel(x, y, image::Rgba(px));
             }
-            if vals[0].is_empty() {
-                continue;
+            if y % 16 == 0 {
+                progress(p0 + (p1 - p0) * y as f32 / ch as f32);
+                if cancel() {
+                    return Err("Stopped.".into());
+                }
             }
-            let mut px = [0u8, 0, 0, 255];
-            for c in 0..3 {
-                let m = vals[c].len() / 2;
-                px[c] = *vals[c].select_nth_unstable(m).1;
-            }
-            plate.put_pixel(x, y, image::Rgba(px));
         }
-        if y % 16 == 0 {
-            progress(0.5 + 0.25 * y as f32 / ch as f32);
-            if cancel() {
-                return Err("Stopped.".into());
-            }
-        }
+        Ok(plate)
+    };
+    let mut plate = make_plate(None, 0.5, 0.65)?;
+    // what stays put on the screen while the scene pans (a game's HUD, a logo): a picture of
+    // its own in front, kept out of the background (made again without it) and the moving parts
+    let fixed = if panning { screen_fixed(&big, &plate, &off, (maxx, maxy)) } else { None };
+    // (kept out with a few px around it: its soft edges and shadows would leave smears)
+    let around = fixed.as_ref().map(|f| grow(f, 4));
+    if let Some(f) = &around {
+        plate = make_plate(Some(f), 0.65, 0.75)?;
     }
+    let on_fixed = |x: u32, y: u32| around.as_ref().is_some_and(|f| f.get_pixel(x, y)[3] > 0);
     // 4. the moving parts: what differs from the background, followed from frame to frame
     let sx = 960.0 / PW as f32;
     let sy = 544.0 / PH as f32;
@@ -723,17 +753,30 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
     }
     let mut runs: Vec<Run> = Vec::new();
     for (fi, f) in big.iter().enumerate() {
-        let (ox, oy) = (off[fi].0 - minx, off[fi].1 - miny);
+        let (ox, oy) = (maxx - off[fi].0, maxy - off[fi].1);
         let mut mask = vec![false; (PW * PH) as usize];
+        let mut changed = 0u32;
         for y in 0..PH {
             for x in 0..PW {
+                if on_fixed(x, y) {
+                    continue;
+                }
                 let p = f.get_pixel(x, y);
                 let q = plate.get_pixel((x as i32 + ox).clamp(0, cw as i32 - 1) as u32, (y as i32 + oy).clamp(0, ch as i32 - 1) as u32);
                 let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
                 mask[(y * PW + x) as usize] = d > 60;
+                changed += (d > 60) as u32;
             }
         }
+        // (a flash or a fade changes most of the picture: it isn't something moving)
+        if changed > PW * PH * 2 / 5 {
+            continue;
+        }
         for blob in blobs(&mask, PW, PH, 60) {
+            // (nor is anything nearly as big as the screen)
+            if blob.4 > PW * PH / 4 {
+                continue;
+            }
             let (cx, cy) = ((blob.0 + blob.2) as f32 * 0.5, (blob.1 + blob.3) as f32 * 0.5);
             let (bw, bh) = ((blob.2 - blob.0 + 1) as f32, (blob.3 - blob.1 + 1) as f32);
             // the nearest run still going, if near enough
@@ -778,7 +821,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
         let &(fi, cx, cy, bw, bh, _) = r.seen.iter().max_by_key(|s| s.5).unwrap();
         let (x0, y0) = ((cx - bw * 0.5).max(0.0) as u32, (cy - bh * 0.5).max(0.0) as u32);
         let (w, h) = ((bw as u32).min(PW - x0).max(1), (bh as u32).min(PH - y0).max(1));
-        let (ox, oy) = (off[fi].0 - minx, off[fi].1 - miny);
+        let (ox, oy) = (maxx - off[fi].0, maxy - off[fi].1);
         let mut pic = RgbaImage::new(w, h);
         for y in 0..h {
             for x in 0..w {
@@ -805,8 +848,137 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
         }
         parts.push(Part { picture: pic, keys });
     }
+    // the background's path when the camera doesn't drift steadily: where its middle is on the
+    // screen over time (frame k shows the background from (maxx - off) on), at most 12 points
+    let mut path = Vec::new();
+    if panning && !steady {
+        let at = |k: usize| ((off[k].0 - maxx) as f32 * sx + cw as f32 * sx * 0.5, (off[k].1 - maxy) as f32 * sy + ch as f32 * sy * 0.5);
+        let pts: Vec<(f32, f32, f32)> = (0..big.len()).map(|k| (k as f32 / o.fps, at(k).0, at(k).1)).collect();
+        path = simplify(&pts, 12);
+    }
+    let scroll = if panning && steady { [pan[0] * k_up * o.fps * sx, pan[1] * k_up * o.fps * sy] } else { [0.0; 2] };
     progress(1.0);
-    Ok(Rebuilt { palette: main_colours(&plate, 6), plate, scroll: [-pan[0] * k_up * o.fps * sx, -pan[1] * k_up * o.fps * sy], cycle, parts })
+    Ok(Rebuilt { palette: main_colours(&plate, 6), plate, scroll, path, fixed: fixed.and_then(crop_to_content), cycle, parts })
+}
+
+/// What stays the same on the screen while the scene behind moves (`None`: too little of it):
+/// kept where at least four in five frames show (nearly) the same colour as their middle value
+/// and most of them differ from the background they'd show there (so a flat colour the camera
+/// passes over isn't taken), in pieces big enough to be something.
+fn screen_fixed(frames: &[RgbaImage], plate: &RgbaImage, off: &[(i32, i32)], (maxx, maxy): (i32, i32)) -> Option<RgbaImage> {
+    let (w, h) = frames[0].dimensions();
+    let mut out = RgbaImage::new(w, h);
+    let mut mask = vec![false; (w * h) as usize];
+    let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for y in 0..h {
+        for x in 0..w {
+            for v in &mut vals {
+                v.clear();
+            }
+            for f in frames {
+                let p = f.get_pixel(x, y);
+                for c in 0..3 {
+                    vals[c].push(p[c]);
+                }
+            }
+            let mut m = [0u8; 3];
+            for c in 0..3 {
+                let k = vals[c].len() / 2;
+                m[c] = *vals[c].select_nth_unstable(k).1;
+            }
+            let same = frames.iter().filter(|f| {
+                let p = f.get_pixel(x, y);
+                (0..3).map(|c| (p[c] as i32 - m[c] as i32).abs()).sum::<i32>() <= 24
+            });
+            let unlike = frames.iter().zip(off).filter(|(_, o)| {
+                let (px, py) = (x as i32 - o.0 + maxx, y as i32 - o.1 + maxy);
+                let q = plate.get_pixel(px.clamp(0, plate.width() as i32 - 1) as u32, py.clamp(0, plate.height() as i32 - 1) as u32);
+                (0..3).map(|c| (q[c] as i32 - m[c] as i32).abs()).sum::<i32>() > 60
+            });
+            if same.count() * 5 >= frames.len() * 4 && unlike.count() * 2 >= frames.len() {
+                mask[(y * w + x) as usize] = true;
+                out.put_pixel(x, y, image::Rgba([m[0], m[1], m[2], 255]));
+            }
+        }
+    }
+    // (only pieces of some size: a flat colour the camera passes over isn't a HUD)
+    let mut keep = vec![false; mask.len()];
+    for b in blobs(&mask, w, h, 80) {
+        for y in b.1..=b.3 {
+            for x in b.0..=b.2 {
+                keep[(y * w + x) as usize] = true;
+            }
+        }
+    }
+    let mut any = 0u32;
+    for (i, p) in out.pixels_mut().enumerate() {
+        if !(keep[i] && mask[i]) {
+            *p = image::Rgba([0, 0, 0, 0]);
+        } else {
+            any += 1;
+        }
+    }
+    // (most of the screen staying put means the camera didn't really move)
+    (any >= 80 && any < w * h / 3).then_some(out)
+}
+
+/// `img`'s shown pixels and everything within `r` px of them (as a mask: alpha 255).
+fn grow(img: &RgbaImage, r: i32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = RgbaImage::new(w, h);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p[3] == 0 {
+            continue;
+        }
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx >= 0 && ny >= 0 && (nx as u32) < w && (ny as u32) < h {
+                    out.put_pixel(nx as u32, ny as u32, image::Rgba([0, 0, 0, 255]));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The part of `img` that isn't see-through, and where it starts.
+fn crop_to_content(img: RgbaImage) -> Option<(RgbaImage, u32, u32)> {
+    let (w, h) = img.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p[3] > 0 {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    (x1 >= x0 && y1 >= y0).then(|| (image::imageops::crop_imm(&img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image(), x0, y0))
+}
+
+/// `pts` (t, x, y) cut to at most `n` points, keeping the ones that turn the path most.
+fn simplify(pts: &[(f32, f32, f32)], n: usize) -> Vec<(f32, f32, f32)> {
+    if pts.len() <= n {
+        return pts.to_vec();
+    }
+    let mut keep = vec![0, pts.len() - 1];
+    while keep.len() < n {
+        // the point furthest from where the kept ones would put it
+        let mut best = (0.0f32, 0usize, 0usize);
+        for w in 0..keep.len() - 1 {
+            let (a, b) = (pts[keep[w]], pts[keep[w + 1]]);
+            for (i, p) in pts.iter().enumerate().take(keep[w + 1]).skip(keep[w] + 1) {
+                let f = (p.0 - a.0) / (b.0 - a.0).max(1e-6);
+                let d = (p.1 - (a.1 + (b.1 - a.1) * f)).hypot(p.2 - (a.2 + (b.2 - a.2) * f));
+                if d > best.0 {
+                    best = (d, i, w + 1);
+                }
+            }
+        }
+        if best.0 < 2.0 {
+            break;
+        }
+        keep.insert(best.2, best.1);
+    }
+    keep.iter().map(|&i| pts[i]).collect()
 }
 
 /// Joined areas of `mask` at least `min` px big: (x0, y0, x1, y1, area).
