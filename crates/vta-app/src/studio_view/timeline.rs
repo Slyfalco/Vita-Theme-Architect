@@ -230,7 +230,22 @@ pub(super) fn plan(clips: &[Clip]) -> (Vec<[f32; 2]>, vi::SongPlan) {
     let used: Vec<[f32; 2]> = clips.iter().map(Clip::used).collect();
     let (pieces, parts) = vi::plan_pieces(&used);
     let bgm = crate::creator_view::theme_song_loop().map_or([0.0; 3], |l| [l.end as f32, l.start as f32, l.end as f32]);
-    (pieces, vi::SongPlan { bgm, sections: clips.iter().zip(parts).map(|(c, p)| (c.song, p)).collect() })
+    // the song between the clips (and before and after them): a see-through frame
+    let end = if bgm[2] > 0.0 { bgm[2] } else { clips.iter().map(|c| c.song[1]).fold(0.0, f32::max) };
+    let mut song: Vec<[f32; 2]> = clips.iter().map(|c| c.song).collect();
+    song.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut gaps = Vec::new();
+    let mut at = 0.0f32;
+    for c in &song {
+        if c[0] > at + 0.01 {
+            gaps.push([at, c[0]]);
+        }
+        at = at.max(c[1]);
+    }
+    if end > at + 0.01 {
+        gaps.push([at, end]);
+    }
+    (pieces, vi::SongPlan { bgm, sections: clips.iter().zip(parts).map(|(c, p)| (c.song, p)).collect(), gaps })
 }
 
 /// The source frame at the playhead (None: no clip there, or not read yet).
