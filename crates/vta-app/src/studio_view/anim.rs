@@ -281,7 +281,8 @@ fn anim_rows(a: &Anim) -> Vec<StudioField> {
         out.push(row(d, v, Color::default(), false, Vec::new()));
     }
     for d in SHOW_DEFS {
-        if d.key == "an.after_fade" && a.timing.song {
+        // (in front of the icons: only for what moves with the page)
+        if (d.key == "an.after_fade" && a.timing.song) || (d.key == "an.front" && a.attach != Attach::Page) {
             continue;
         }
         let v = match d.key {
@@ -316,6 +317,7 @@ fn bars_rows(bars: &Bars) -> Vec<StudioField> {
             let sw = if d.key == "ba.color" { swatch_of(bars.color) } else { Color::default() };
             row(d, v, sw, false, Vec::new())
         })
+        .filter(|r| r.key != "ba.front" || bars.attach == Attach::Page)
         .collect();
     out.extend(timing_rows(&bars.timing, false));
     out

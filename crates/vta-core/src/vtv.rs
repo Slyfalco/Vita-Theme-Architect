@@ -104,6 +104,9 @@ impl Reader {
     }
 }
 
+/// Pixels less opaque than this are drawn fully clear (palette colour 0).
+const CLEAR: u8 = 8;
+
 /// One palette for a whole clip, from up to `samples` of its frames (straight RGBA).
 pub struct Palette {
     nq: color_quant::NeuQuant,
@@ -122,21 +125,28 @@ impl Palette {
                 px.extend_from_slice(p);
             }
         }
+        // (colour 0 is fully clear, exactly: see-through parts stay see-through; the other 255
+        // are made from the pixels that show)
+        px = px.chunks_exact(4).filter(|p| p[3] >= CLEAR).flatten().copied().collect();
         if px.is_empty() {
             px.extend_from_slice(&[0, 0, 0, 255]);
         }
-        let nq = color_quant::NeuQuant::new(10, 256, &px);
-        let mut rgba = nq.color_map_rgba();
+        let nq = color_quant::NeuQuant::new(10, 255, &px);
+        let mut rgba = vec![0u8; 4];
+        rgba.extend(nq.color_map_rgba());
         rgba.resize(1024, 0);
         Palette { nq, rgba, cache: Default::default() }
     }
 
     fn index(&mut self, p: &[u8]) -> u8 {
+        if p[3] < CLEAR {
+            return 0;
+        }
         let key = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
         if let Some(&i) = self.cache.get(&key) {
             return i;
         }
-        let i = self.nq.index_of(p) as u8;
+        let i = (self.nq.index_of(p) + 1).min(255) as u8;
         if self.cache.len() < 1 << 20 {
             self.cache.insert(key, i);
         }

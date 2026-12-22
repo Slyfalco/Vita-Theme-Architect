@@ -18,6 +18,8 @@ struct Job {
     cancel: Arc<AtomicBool>,
     /// (rebuild) what the clip came apart into
     rebuilt: Option<Arc<Rebuilt>>,
+    /// Its first frame (320 x 184), for the picture in the window.
+    first: Option<image::RgbaImage>,
 }
 
 thread_local! {
@@ -129,7 +131,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     let s = app.global::<Studio>();
     s.set_video_name(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into());
     s.set_video_about(format!("{} x {}, {:.1} s, {} frames at {:.0} a second.", info.w, info.h, info.seconds, info.frames, info.fps).into());
-    s.set_video_thumb(first_frame(path));
+    let first = first_frame(path);
     s.set_video_clip(info.seconds);
     s.set_video_start(0.0);
     s.set_video_size(s.get_video_size().clamp(0, SIZES.len() as i32 - 1));
@@ -150,7 +152,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     s.set_video_progress(0.0);
     s.set_video_status("".into());
     s.set_video_ready(false);
-    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None }));
+    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), first, replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None }));
     changed(app);
     true
 }
@@ -160,14 +162,49 @@ fn page_effect_count() -> usize {
     creator::plugin(|p| effects::page_effects(p, page).len())
 }
 
-fn first_frame(path: &Path) -> Image {
+fn first_frame(path: &Path) -> Option<image::RgbaImage> {
     let mut out = None;
     let _ = vi::frames(path, &mut |_, img| {
-        let small = vi::cover(img, 320, 184);
-        out = Some(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(small.as_raw(), 320, 184)));
+        out = Some(vi::cover(img, 320, 184));
         false
     });
-    out.unwrap_or_default()
+    out
+}
+
+/// The see-through colour picked in the window (None: none).
+fn chroma_key(app: &AppWindow, first: Option<&image::RgbaImage>) -> Option<vi::ChromaKey> {
+    let s = app.global::<Studio>();
+    let rgb = match s.get_video_key() {
+        1 => vi::edge_colour(first?),
+        2 => [0, 177, 64],
+        3 => [0, 71, 187],
+        4 => [0, 0, 0],
+        5 => [255, 255, 255],
+        _ => return None,
+    };
+    Some(vi::ChromaKey { rgb, tolerance: s.get_video_key_tol(), softness: s.get_video_key_soft() })
+}
+
+/// The window's picture: the first frame, with its see-through part on a checkerboard.
+fn show_thumb(app: &AppWindow) {
+    let s = app.global::<Studio>();
+    let Some(mut img) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.first.clone())) else {
+        s.set_video_thumb(Image::default());
+        return;
+    };
+    if let Some(k) = chroma_key(app, Some(&img)) {
+        s.set_video_key_color(Color::from_rgb_u8(k.rgb[0], k.rgb[1], k.rgb[2]));
+        vi::chroma_key(&mut img, &k);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let bg: u32 = if (x / 10 + y / 10) % 2 == 0 { 70 } else { 110 };
+            let a = p[3] as u32;
+            for c in 0..3 {
+                p[c] = ((p[c] as u32 * a + bg * (255 - a)) / 255) as u8;
+            }
+            p[3] = 255;
+        }
+    }
+    s.set_video_thumb(Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height())));
 }
 
 /// The options as the window shows them.
@@ -186,12 +223,14 @@ fn options(app: &AppWindow) -> Option<VideoOptions> {
         Some(l) if (l.start as f32) < span => l.start as f32,
         _ => 0.0,
     };
-    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length: span, loop_at })
+    let key = JOB.with(|j| chroma_key(app, j.borrow().as_ref().and_then(|j| j.first.as_ref())));
+    Some(VideoOptions { w, h, fps: s.get_video_fps().clamp(1.0, 30.0), start, end, length: span, loop_at, key })
 }
 
 /// A setting changed: what it will make.
 fn changed(app: &AppWindow) {
     let s = app.global::<Studio>();
+    show_thumb(app);
     s.set_video_ok(true);
     let Some(o) = options(app) else {
         s.set_video_ok(false);
@@ -254,6 +293,15 @@ fn changed(app: &AppWindow) {
     } else if o.w <= 320 {
         text += " Small: light, a little soft when stretched over the screen.";
     }
+    let keyed = s.get_video_key() > 0;
+    text += match (s.get_video_moves(), s.get_video_layer(), keyed) {
+        (false, 0, false) => " It takes the wave's place on this page.",
+        (false, 0, true) => " The page's wave (stock, custom or a wave render) shows through its see-through parts.",
+        (false, _, true) => " It stays still over the page's picture; the picture shows through its see-through parts.",
+        (false, _, false) => " It stays still over the page's picture (and covers it).",
+        (true, 0, _) => " It moves with the page, behind the icons.",
+        (true, _, _) => " It moves with the page, in front of the icons.",
+    };
     s.set_video_estimate(text.into());
 }
 
@@ -356,7 +404,8 @@ fn go(app: &AppWindow) {
                 Ok(()) => {
                     s.set_video_window(0);
                     let fit = s.get_video_fit();
-                    add_video(&app, &out, &stem, fit);
+                    let keyed = s.get_video_key() > 0;
+                    add_video(&app, &out, &stem, fit, keyed, s.get_video_moves(), s.get_video_layer());
                 }
                 Err(e) => s.set_video_status(e.into()),
             }
@@ -377,7 +426,20 @@ fn clip_stem(path: &Path) -> String {
 }
 
 /// The made video put on the page (or in place of the one being changed).
-fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool) {
+/// Where a video goes (`place`, the window's choice), and whether it takes the wave's place: only
+/// behind the picture with nothing see-through; with a see-through colour the page's wave (stock,
+/// custom or a wave render) shows through it.
+fn placement(moves: bool, layer: i32, keyed: bool) -> (Attach, bool, bool) {
+    match (moves, layer) {
+        (true, 1) => (Attach::Page, true, false),
+        (true, _) => (Attach::Page, false, false),
+        (false, 1) => (Attach::Background, false, false),
+        (false, _) => (Attach::BehindImage, false, !keyed),
+    }
+}
+
+fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool, keyed: bool, moves: bool, layer: i32) {
+    let (attach, front, hide_wave) = placement(moves, layer, keyed);
     let replace = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.replace));
     let name = theme_picture_name(&format!("vid_{stem}.vtv"), made);
     let file = made.to_string_lossy().into_owned();
@@ -387,6 +449,7 @@ fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool) {
         recorded(app, "Change the video".into(), None, || {
             a.image = name.clone();
             (a.frames, a.stream) = (1, false);
+            (a.attach, a.front, a.hide_wave) = (attach, front, hide_wave);
             if fit {
                 a.timing = timing;
             }
@@ -404,7 +467,7 @@ fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool) {
     }
     let page = page_no(ST.with(|s| s.borrow().page));
     let mut a = anim::new_anim(&name, 480.0, 272.0, 960.0, 544.0);
-    (a.attach, a.hide_wave, a.timing) = (Attach::BehindImage, true, timing);
+    (a.attach, a.front, a.hide_wave, a.timing) = (attach, front, hide_wave, timing);
     recorded(app, "Add a video".into(), None, || {
         let added = creator::edit_plugin(app, |p, files| {
             let r = effects::add_effect(p, page, anim::anim_node(&a));

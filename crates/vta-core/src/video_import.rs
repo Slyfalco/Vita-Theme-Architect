@@ -287,6 +287,73 @@ pub fn cover(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     image::imageops::resize(&crop, w, h, image::imageops::FilterType::Triangle)
 }
 
+/// A chroma key: the colour `rgb` (and colours near it) made see-through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChromaKey {
+    pub rgb: [u8; 3],
+    /// How far from the colour still goes fully clear (0..1 of the widest difference).
+    pub tolerance: f32,
+    /// Then how far it takes to fade back in (soft edges).
+    pub softness: f32,
+}
+
+/// The colour around a picture's edge (its most common, roughly): what a green / blue screen is.
+pub fn edge_colour(img: &RgbaImage) -> [u8; 3] {
+    let (w, h) = img.dimensions();
+    let mut counts: std::collections::HashMap<[u8; 3], (u32, [u32; 3])> = Default::default();
+    let mut add = |x: u32, y: u32| {
+        let p = img.get_pixel(x, y);
+        let e = counts.entry([p[0] >> 4, p[1] >> 4, p[2] >> 4]).or_default();
+        e.0 += 1;
+        for c in 0..3 {
+            e.1[c] += p[c] as u32;
+        }
+    };
+    for x in (0..w).step_by(2) {
+        add(x, 0);
+        add(x, h - 1);
+    }
+    for y in (0..h).step_by(2) {
+        add(0, y);
+        add(w - 1, y);
+    }
+    let (n, sum) = counts.into_values().max_by_key(|v| v.0).unwrap_or((1, [0; 3]));
+    [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8]
+}
+
+/// The key's colour made see-through in `img` (by its hue and strength, so shadows on a green
+/// screen go too), and the key's colour taken out of what's left near it (no green fringes).
+pub fn chroma_key(img: &mut RgbaImage, k: &ChromaKey) {
+    // chroma (Cb, Cr) and brightness of a colour
+    let cc = |r: f32, g: f32, b: f32| (-0.1687 * r - 0.3313 * g + 0.5 * b, 0.5 * r - 0.4187 * g - 0.0813 * b, 0.299 * r + 0.587 * g + 0.114 * b);
+    let [kr, kg, kb] = k.rgb.map(|v| v as f32);
+    let (kcb, kcr, ky) = cc(kr, kg, kb);
+    let grey_key = kcb.hypot(kcr) < 24.0; // black / white / grey: by brightness instead
+    let lo = k.tolerance.clamp(0.0, 1.0) * 180.0;
+    let hi = lo + k.softness.clamp(0.0, 1.0) * 180.0 + 1.0;
+    // the channel the key is strongest in (for taking the spill out)
+    let main = if kg >= kr && kg >= kb { 1 } else if kb >= kr { 2 } else { 0 };
+    for p in img.pixels_mut() {
+        let [r, g, b, a] = p.0;
+        let (r, g, b) = (r as f32, g as f32, b as f32);
+        let (cb, cr, y) = cc(r, g, b);
+        let d = if grey_key { (y - ky).abs() * 1.4 + (cb.hypot(cr)) } else { (cb - kcb).hypot(cr - kcr) + (y - ky).abs() * 0.15 };
+        let keep = ((d - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let keep = keep * keep * (3.0 - 2.0 * keep);
+        if keep < 1.0 && !grey_key {
+            // near the key: its colour pulled down to the others' (the spill)
+            let mut c = [r, g, b];
+            let others = (0..3).filter(|&i| i != main).map(|i| c[i]).fold(0.0f32, f32::max);
+            if c[main] > others {
+                c[main] = others + (c[main] - others) * keep;
+            }
+            p.0 = [c[0] as u8, c[1] as u8, c[2] as u8, (a as f32 * keep) as u8];
+        } else {
+            p.0[3] = (a as f32 * keep) as u8;
+        }
+    }
+}
+
 /// How a clip is made into a video for the Vita.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoOptions {
@@ -301,6 +368,8 @@ pub struct VideoOptions {
     pub length: f32,
     /// Where it goes back to after its end (seconds into what's made).
     pub loop_at: f32,
+    /// A colour made see-through (None: as the clip is).
+    pub key: Option<ChromaKey>,
 }
 
 impl VideoOptions {
@@ -353,7 +422,11 @@ fn output_frames(path: &Path, o: &VideoOptions, cancel: &dyn Fn() -> bool, f: &m
             return false;
         }
         if o.source_time(next) >= t - 1e-4 {
-            held = Some(cover(img, o.w, o.h));
+            let mut c = cover(img, o.w, o.h);
+            if let Some(k) = &o.key {
+                chroma_key(&mut c, k);
+            }
+            held = Some(c);
         }
         true
     })?;
@@ -468,7 +541,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, max_parts: usize, progress: &(
     const PH: u32 = 272;
     let span = (end - start).max(0.2);
     let want = ((span * RATE) as usize).clamp(2, 240);
-    let o = VideoOptions { w: PW, h: PH, fps: RATE, start, end, length: span, loop_at: 0.0 };
+    let o = VideoOptions { w: PW, h: PH, fps: RATE, start, end, length: span, loop_at: 0.0, key: None };
     let o = VideoOptions { fps: want as f32 / span, ..o };
     let mut big: Vec<RgbaImage> = Vec::new();
     output_frames(path, &o, cancel, &mut |i, img| {
@@ -722,7 +795,7 @@ mod tests {
         let info = probe(&gif).unwrap();
         assert_eq!((info.w, info.h, info.frames), (160, 90, 24));
         assert!((info.seconds - 2.4).abs() < 0.05, "{info:?}");
-        let o = VideoOptions { w: 96, h: 64, fps: 10.0, start: 0.0, end: 2.4, length: 2.4, loop_at: 0.0 };
+        let o = VideoOptions { w: 96, h: 64, fps: 10.0, start: 0.0, end: 2.4, length: 2.4, loop_at: 0.0, key: None };
         let out = dir.join("dot.vtv");
         let made = convert(&gif, &out, &o, &|_| {}, &|| false).unwrap();
         assert_eq!(made.count, 24);
@@ -730,6 +803,37 @@ mod tests {
         assert!(!r.parts.is_empty(), "the dot is found");
         let p = &r.parts[0];
         assert!(p.keys.last().unwrap().1 > p.keys[0].1 + 200.0, "it moves right: {:?}", p.keys);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_green_screen_goes_clear() {
+        // green behind, a red-brown figure with a shadow on the green
+        let mut img = RgbaImage::from_fn(64, 64, |x, y| {
+            if (20..44).contains(&x) && (16..56).contains(&y) {
+                image::Rgba([170, 90, 60, 255])
+            } else if x >= 44 && x < 52 {
+                image::Rgba([20, 110, 30, 255]) // the figure's shadow on the screen
+            } else {
+                image::Rgba([30, 200, 50, 255])
+            }
+        });
+        let key = edge_colour(&img);
+        assert!(key[1] > 150, "{key:?}");
+        chroma_key(&mut img, &ChromaKey { rgb: key, tolerance: 0.25, softness: 0.15 });
+        assert_eq!(img.get_pixel(2, 2)[3], 0, "the screen goes");
+        assert_eq!(img.get_pixel(30, 30)[3], 255, "the figure stays");
+        assert!(img.get_pixel(47, 30)[3] < 128, "the shadow mostly goes: {:?}", img.get_pixel(47, 30));
+        // and a video of it keeps the clear part clear
+        let dir = std::env::temp_dir().join(format!("vk_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("k.vtv");
+        let frame = image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest).into_raw();
+        let mut pal = crate::vtv::Palette::new(&[&frame]);
+        crate::vtv::write(&path, 64, 64, 10.0, 0, &mut std::iter::once(frame.clone()), 1, &mut pal, &mut |_, _| {}).unwrap();
+        let back = crate::vtv::Reader::open(&path).unwrap().frame(0).unwrap();
+        assert_eq!(back[(2 * 64 + 2) * 4 + 3], 0);
+        assert_eq!(back[(30 * 64 + 30) * 4 + 3], 255);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -746,7 +850,7 @@ mod tests {
         let t = std::time::Instant::now();
         let info = probe(&clip).unwrap();
         println!("{info:?} in {:?}", t.elapsed());
-        let o = VideoOptions { w: 480, h: 272, fps: 15.0, start: 0.0, end: info.seconds.min(8.0), length: info.seconds.min(8.0), loop_at: 0.0 };
+        let o = VideoOptions { w: 480, h: 272, fps: 15.0, start: 0.0, end: info.seconds.min(8.0), length: info.seconds.min(8.0), loop_at: 0.0, key: None };
         let made = convert(&clip, &out.join("clip.vtv"), &o, &|_| {}, &|| false).unwrap();
         println!("made {made:?} in {:?}, {} bytes", t.elapsed(), std::fs::metadata(out.join("clip.vtv")).unwrap().len());
         let r = rebuild(&clip, 0.0, info.seconds.min(8.0), 3, &|_| {}, &|| false).unwrap();

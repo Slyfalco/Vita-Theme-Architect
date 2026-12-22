@@ -229,6 +229,17 @@ export global Studio {
     // within the limits (size on the card, length): it can be made
     in property <bool> video-ok: true;
     in-out property <int> video-parts: 3;
+    // a colour made see-through: 0 none, 1 the colour round the edges, 2 green, 3 blue, 4 black,
+    // 5 white; how close a colour still goes clear, and how soft its edges are (0..1)
+    in-out property <int> video-key;
+    in property <color> video-key-color;
+    in-out property <float> video-key-tol: 0.25;
+    in-out property <float> video-key-soft: 0.15;
+    // where it goes: it stays still like the wave (false) or moves with the page when you swipe
+    // (true); its layer: still, 0 behind the page picture / 1 over it; moving, 0 behind the
+    // icons / 1 in front of them
+    in-out property <bool> video-moves;
+    in-out property <int> video-layer;
     in property <int> video-max-parts: 3;
     in property <bool> video-busy;
     in property <float> video-progress;
@@ -2023,6 +2034,37 @@ component VideoNumber inherits VerticalLayout {
 
 // The video window: a clip turned into a video the Vita plays (1), or taken apart into a
 // background and moving pictures (2).
+// A short slider on one line (label, slider, value), for the see-through colour's settings.
+component VideoSlider inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <float> value;
+    callback edited();
+    spacing: 8px;
+    Text {
+        text: root.label;
+        width: 110px;
+        color: Palette.text-mid;
+        font-size: Type.body-sm;
+        vertical-alignment: center;
+    }
+    Slider {
+        height: 26px;
+        horizontal-stretch: 1;
+        minimum: 0;
+        maximum: 1;
+        value <=> root.value;
+        changed(v) => { root.edited(); }
+    }
+    Text {
+        text: round(root.value * 100) / 100;
+        width: 34px;
+        color: Palette.text-lo;
+        font-size: Type.label-md;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
 component VideoWindow inherits Rectangle {
     background: #000000b0;
     TouchArea { }
@@ -2067,7 +2109,7 @@ component VideoWindow inherits Rectangle {
                         Text {
                             text: root.rebuild
                                 ? "The still background, its pan and the parts that move are taken out of the clip and added as pictures: sharp, light, and easy to change."
-                                : "The clip is made into a video the Vita plays behind the page, in place of the wave.";
+                                : "The clip is made into a video the Vita plays on the page: in the wave's place, or as a layer of its own with a see-through colour.";
                             color: Palette.text-mid;
                             font-size: Type.body-sm;
                             wrap: word-wrap;
@@ -2083,7 +2125,12 @@ component VideoWindow inherits Rectangle {
                 }
             }
             Rectangle { height: 1px; background: Palette.outline; }
-            HorizontalLayout {
+            // (scrolls when the screen is too short for it all, so the buttons always show)
+            ScrollView {
+                vertical-stretch: 1;
+                min-height: 140px;
+                preferred-height: body.preferred-height;
+            body := HorizontalLayout {
                 padding: 22px;
                 spacing: 22px;
                 VerticalLayout {
@@ -2114,6 +2161,40 @@ component VideoWindow inherits Rectangle {
                         color: Palette.text-mid;
                         font-size: Type.body-sm;
                         wrap: word-wrap;
+                    }
+                    if !root.rebuild: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "See-through colour"; color: Palette.text-mid; font-size: Type.body-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                            if Studio.video-key > 0: Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: Palette.outline;
+                                background: Studio.video-key-color;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 2px;
+                            Segment { scale: 0.78; text: "None"; selected: Studio.video-key == 0; clicked => { Studio.video-key = 0; Studio.video-changed(); } }
+                            Segment { scale: 0.78; text: "Edges"; selected: Studio.video-key == 1; clicked => { Studio.video-key = 1; Studio.video-changed(); } }
+                            Segment { scale: 0.78; text: "Green"; selected: Studio.video-key == 2; clicked => { Studio.video-key = 2; Studio.video-changed(); } }
+                            Segment { scale: 0.78; text: "Blue"; selected: Studio.video-key == 3; clicked => { Studio.video-key = 3; Studio.video-changed(); } }
+                            Segment { scale: 0.78; text: "Black"; selected: Studio.video-key == 4; clicked => { Studio.video-key = 4; Studio.video-changed(); } }
+                            Segment { scale: 0.78; text: "White"; selected: Studio.video-key == 5; clicked => { Studio.video-key = 5; Studio.video-changed(); } }
+                        }
+                        if Studio.video-key > 0: VideoSlider {
+                            label: "How close";
+                            value <=> Studio.video-key-tol;
+                            edited => { Studio.video-changed(); }
+                        }
+                        if Studio.video-key > 0: VideoSlider {
+                            label: "Soft edges";
+                            value <=> Studio.video-key-soft;
+                            edited => { Studio.video-changed(); }
+                        }
                     }
                     HorizontalLayout {
                         alignment: start;
@@ -2163,6 +2244,29 @@ component VideoWindow inherits Rectangle {
                         maximum: Studio.video-clip;
                         value <=> Studio.video-end;
                         edited => { Studio.video-changed(); }
+                    }
+                    if !root.rebuild: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "When you swipe"; color: Palette.text-mid; font-size: Type.body-sm; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Segment { text: "Stays still, like the wave"; selected: !Studio.video-moves; clicked => { Studio.video-moves = false; Studio.video-changed(); } }
+                            Segment { text: "Moves with the page"; selected: Studio.video-moves; clicked => { Studio.video-moves = true; Studio.video-changed(); } }
+                        }
+                        Text { text: "Layer"; color: Palette.text-mid; font-size: Type.body-sm; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Segment {
+                                text: Studio.video-moves ? "Behind the icons" : "Over the wave, behind the picture";
+                                selected: Studio.video-layer == 0;
+                                clicked => { Studio.video-layer = 0; Studio.video-changed(); }
+                            }
+                            Segment {
+                                text: Studio.video-moves ? "In front of the icons" : "Over the picture";
+                                selected: Studio.video-layer == 1;
+                                clicked => { Studio.video-layer = 1; Studio.video-changed(); }
+                            }
+                        }
                     }
                     if root.rebuild && Studio.video-max-parts > 0: VideoNumber {
                         label: "Moving parts kept (at most)";
@@ -2215,6 +2319,7 @@ component VideoWindow inherits Rectangle {
                         }
                     }
                 }
+            }
             }
             Rectangle { height: 1px; background: Palette.outline; }
             HorizontalLayout {

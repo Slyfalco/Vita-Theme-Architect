@@ -819,6 +819,22 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
             st.set_video_fit(rest != "0");
             st.invoke_video_changed();
         }
+        // videokey <0-5> [tolerance softness]; videoplace <moves 0|1> <layer 0|1>
+        "videokey" => {
+            let mut n = rest.split_whitespace();
+            st.set_video_key(n.next().and_then(|v| v.parse().ok()).unwrap_or(0));
+            if let (Some(t), Some(s)) = (n.next().and_then(|v| v.parse().ok()), n.next().and_then(|v| v.parse().ok())) {
+                st.set_video_key_tol(t);
+                st.set_video_key_soft(s);
+            }
+            st.invoke_video_changed();
+        }
+        "videoplace" => {
+            let mut n = rest.split_whitespace();
+            st.set_video_moves(n.next() == Some("1"));
+            st.set_video_layer(n.next().and_then(|v| v.parse().ok()).unwrap_or(0));
+            st.invoke_video_changed();
+        }
         "mute" => st.set_music(false),
         "name" => st.set_preset_name(rest.into()),
         "closepreset" => st.set_preset_window(0),
