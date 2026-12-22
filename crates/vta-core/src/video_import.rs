@@ -238,7 +238,7 @@ fn mp4_frames(path: &Path, f: &mut dyn FnMut(f32, &RgbaImage) -> bool) -> Result
             }
             Ok(None) => lost = false,
             // (a damaged frame: its settings go with the next one, so the decoder carries on)
-            Err(e) => { lost = true; if std::env::var_os("VTA_DBG").is_some() { eprintln!("{i} err {e} sync={} len={}", s.is_sync, s.bytes.len()); } }
+            Err(_) => lost = true,
         }
     }
     if let Ok(rest) = dec.flush_remaining() {
