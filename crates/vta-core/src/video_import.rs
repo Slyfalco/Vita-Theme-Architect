@@ -1125,7 +1125,7 @@ fn take_apart_shot(
             }
             // (the closest look kept: used again when near enough, or when it has many already)
             let closest = mine.iter().copied().filter_map(|i| look_distance(&pictures[i], &pic).map(|d| (d, i))).min_by(|a, b| a.0.total_cmp(&b.0));
-            // (out of looks: the closest kept, else the one nearest its size, stretched)
+            // (out of looks: the closest kept, else the one nearest its size)
             let nearest_size = || {
                 let area = (pic.width() * pic.height()) as f32;
                 mine.iter().copied().min_by(|&a, &b| {
@@ -1142,7 +1142,10 @@ fn take_apart_shot(
                     pictures.len() - 1
                 }
             };
-            keys.push(PartKey { step: first + fi as u32, picture, x: x0 as f32 + w as f32 * 0.5, y: y0 as f32 + h as f32 * 0.5, w: w as f32, h: h as f32 });
+            // (shown at its own size, round where the part is now: a picture used again isn't
+            // stretched to this frame's outline, which squashed figures that turned)
+            let (lw, lh) = pictures[picture].dimensions();
+            keys.push(PartKey { step: first + fi as u32, picture, x: x0 as f32 + w as f32 * 0.5, y: y0 as f32 + h as f32 * 0.5, w: lw as f32, h: lh as f32 });
         }
         parts.push(Part { keys });
     }

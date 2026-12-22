@@ -66,7 +66,10 @@ impl Layer {
             Some(n) => {
                 let f = ((step - k.step as f32) / (n.step - k.step) as f32).clamp(0.0, 1.0);
                 let l = |a: f32, b: f32| a + (b - a) * f;
-                Some((k.picture, l(k.x, n.x), l(k.y, n.y), l(k.w, n.w), l(k.h, n.h)))
+                // (towards another picture only its place moves: its size is that picture's)
+                let g = if n.picture == k.picture { f } else { 0.0 };
+                let m = |a: f32, b: f32| a + (b - a) * g;
+                Some((k.picture, l(k.x, n.x), l(k.y, n.y), m(k.w, n.w), m(k.h, n.h)))
             }
             None => Some((k.picture, k.x, k.y, k.w, k.h)),
         }
