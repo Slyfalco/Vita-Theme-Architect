@@ -723,6 +723,33 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         }
     }
     cuts.push(big.len());
+    // 2. where one background can't stand for a whole scene (the camera turns or zooms, so the
+    // picture doesn't just slide), the worst stretch is split until each fits or the most are made
+    let mut segs: Vec<(usize, usize)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
+    while segs.len() < MAX_SHOTS {
+        let worst = segs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.1 - s.0 >= 2 * MIN_SPLIT)
+            .map(|(i, s)| (i, plate_misfit(&grey[s.0..s.1], &step[s.0..s.1])))
+            .filter(|(_, e)| *e > MISFIT)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((i, _)) = worst else { break };
+        let (a, b) = segs[i];
+        // (split where the two halves fit their own backgrounds best)
+        let at = (a + MIN_SPLIT..=b - MIN_SPLIT)
+            .step_by(((b - a) / 12).max(1))
+            .min_by(|&x, &y| {
+                let e = |m: usize| plate_misfit(&grey[a..m], &step[a..m]) * (m - a) as f32 + plate_misfit(&grey[m..b], &step[m..b]) * (b - m) as f32;
+                e(x).total_cmp(&e(y))
+            })
+            .unwrap_or((a + b) / 2);
+        segs.splice(i..=i, [(a, at), (at, b)]);
+        if cancel() {
+            return Err("Stopped.".into());
+        }
+    }
+    let cuts: Vec<usize> = segs.iter().map(|s| s.0).chain(std::iter::once(big.len())).collect();
     progress(0.35);
     let mut pictures: Vec<RgbaImage> = Vec::new();
     let mut shots = Vec::new();
@@ -732,11 +759,100 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let p0 = 0.35 + 0.65 * si as f32 / n_shots as f32;
         let p1 = 0.35 + 0.65 * (si + 1) as f32 / n_shots as f32;
         let sub = |f: f32| p0 + (p1 - p0) * f;
-        let shot = take_apart_shot(&big[a..b], &step[a..b], a as u32, &mut pictures, &|f| progress(sub(f)), cancel)?;
+        // (the more scenes, the fewer looks each part keeps: they all share the memory)
+        let looks = (2 * MAX_LOOKS / n_shots).clamp(4, MAX_LOOKS);
+        let shot = take_apart_shot(&big[a..b], &step[a..b], a as u32, looks, &mut pictures, &|f| progress(sub(f)), cancel)?;
         shots.push(shot);
     }
+    let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures };
+    // 3. the steps the layers still get badly wrong (a flash, a fade, a wipe: the whole picture
+    // changes for a moment) show a small picture of the whole frame over them instead
+    let v = crate::vtl::Layered::from_rebuilt(&r);
+    let mut bad: Vec<(f32, usize)> = (0..big.len())
+        .map(|k| {
+            let made = image::imageops::resize(&v.draw(k as f32), AW, AH, image::imageops::FilterType::Triangle);
+            let e = made.pixels().zip(grey[k].iter()).map(|(p, &g)| (luma(&p.0) - g as i32).unsigned_abs() as u64).sum::<u64>() as f32 / (AW * AH) as f32;
+            (e, k)
+        })
+        .filter(|(e, _)| *e > PATCH_OVER)
+        .collect();
+    bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+    bad.truncate(MAX_PATCHES);
+    for (_, k) in bad {
+        let Some(shot) = r.shots.iter_mut().find(|s| (s.from..s.to).contains(&(k as u32))) else { continue };
+        r.pictures.push(image::imageops::resize(&big[k], PATCH_W, PATCH_H, image::imageops::FilterType::Triangle));
+        let (w, h) = (REBUILD_W as f32, REBUILD_H as f32);
+        shot.parts.push(Part { keys: vec![PartKey { step: k as u32, picture: r.pictures.len() - 1, x: w * 0.5, y: h * 0.5, w, h }] });
+    }
     progress(1.0);
-    Ok(Rebuilt { fps, count: big.len() as u32, shots, pictures })
+    Ok(r)
+}
+
+/// A step the layers get this wrong (average grey difference) gets a whole-frame picture.
+const PATCH_OVER: f32 = 24.0;
+/// The most whole-frame pictures a clip gets, and their size (small: about 9 KB each).
+const MAX_PATCHES: usize = 12;
+const PATCH_W: u32 = 120;
+const PATCH_H: u32 = 68;
+
+/// The most backgrounds a clip is given (each takes memory; more of them are each kept smaller).
+const MAX_SHOTS: usize = 8;
+/// The fewest frames a split-off part of a scene has.
+const MIN_SPLIT: usize = 4;
+/// How badly (typical frame, grey levels) one background may fit its frames before the scene is
+/// split.
+const MISFIT: f32 = 9.0;
+
+/// How badly one background fits these frames (small grey frames, the camera's steps between
+/// them): the typical frame's average difference from the background, slid to where the camera
+/// is.
+fn plate_misfit(grey: &[Vec<u8>], step: &[(i32, i32)]) -> f32 {
+    let n = grey.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let mut at = vec![(0i32, 0i32); n];
+    for k in 1..n {
+        at[k] = (at[k - 1].0 + step[k].0, at[k - 1].1 + step[k].1);
+    }
+    let (minx, maxx) = (at.iter().map(|o| o.0).min().unwrap(), at.iter().map(|o| o.0).max().unwrap());
+    let (miny, maxy) = (at.iter().map(|o| o.1).min().unwrap(), at.iter().map(|o| o.1).max().unwrap());
+    let (cw, ch) = (AW as i32 + maxx - minx, AH as i32 + maxy - miny);
+    let mut plate = vec![0u8; (cw * ch) as usize];
+    let mut vals = Vec::with_capacity(n);
+    for y in 0..ch {
+        for x in 0..cw {
+            vals.clear();
+            for (g, o) in grey.iter().zip(&at) {
+                let (fx, fy) = (x - maxx + o.0, y - maxy + o.1);
+                if fx >= 0 && fy >= 0 && fx < AW as i32 && fy < AH as i32 {
+                    vals.push(g[(fy * AW as i32 + fx) as usize]);
+                }
+            }
+            if !vals.is_empty() {
+                let m = vals.len() / 2;
+                plate[(y * cw + x) as usize] = *vals.select_nth_unstable(m).1;
+            }
+        }
+    }
+    let mut errs: Vec<f32> = grey
+        .iter()
+        .zip(&at)
+        .map(|(g, o)| {
+            let (mut sum, mut cnt) = (0u32, 0u32);
+            for fy in (0..AH as i32).step_by(2) {
+                for fx in (0..AW as i32).step_by(2) {
+                    let (x, y) = (fx + maxx - o.0, fy + maxy - o.1);
+                    sum += (g[(fy * AW as i32 + fx) as usize] as i32 - plate[(y * cw + x) as usize] as i32).unsigned_abs();
+                    cnt += 1;
+                }
+            }
+            sum as f32 / cnt.max(1) as f32
+        })
+        .collect();
+    errs.sort_by(|a, b| a.total_cmp(b));
+    // (the frame three quarters up: a scene mostly fitting still splits when part of it doesn't)
+    errs[(n * 3 / 4).min(n - 1)]
 }
 
 /// One scene: its background, the camera's path, what stays put and the parts that move.
@@ -744,6 +860,7 @@ fn take_apart_shot(
     big: &[RgbaImage],
     step: &[(i32, i32)],
     first: u32,
+    max_looks: usize,
     pictures: &mut Vec<RgbaImage>,
     progress: &dyn Fn(f32),
     cancel: &(dyn Fn() -> bool + Sync),
@@ -891,7 +1008,10 @@ fn take_apart_shot(
                 for x in 0..w {
                     let p = big[fi].get_pixel(x0 + x, y0 + y);
                     let q = behind(fi, x0 + x, y0 + y);
+                    // (against how bright it is there: in a dark scene a figure differs by little)
                     let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
+                    let light = luma(&p.0).max(luma(&q.0));
+                    let d = d * 160 / (light + 60);
                     let a = ((d - 30) * 255 / 60).clamp(0, 255) as u8;
                     pic.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], a]));
                 }
@@ -899,8 +1019,8 @@ fn take_apart_shot(
             // (the closest look kept: used again when near enough, or when it has many already)
             let closest = mine.iter().copied().filter_map(|i| look_distance(&pictures[i], &pic).map(|d| (d, i))).min_by(|a, b| a.0.total_cmp(&b.0));
             let picture = match closest {
-                Some((d, i)) if d <= 10.0 || (mine.len() >= MAX_LOOKS && d <= 40.0) => i,
-                _ if mine.len() >= MAX_LOOKS * 2 => mine[mine.len() - 1],
+                Some((d, i)) if d <= 10.0 || (mine.len() >= max_looks && d <= 40.0) => i,
+                _ if mine.len() >= max_looks * 2 => closest.map_or(mine[mine.len() - 1], |c| c.1),
                 _ => {
                     pictures.push(pic);
                     mine.push(pictures.len() - 1);
