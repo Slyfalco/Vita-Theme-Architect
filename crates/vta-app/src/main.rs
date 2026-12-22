@@ -779,8 +779,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
 /// Debug builds: one VTA_DEV_DEMO command: "say <text>" (a caption), "add <kind>:<option>",
 /// "pick <kind>" (the Add window on that kind), "hover <option>", "endadd", "mute", "name <preset
-/// name>", "tick <part>", "target <page>", "closepreset", "sysicon <tag> <picture>",
-/// or Studio steps.
+/// name>", "tick <part>", "target <page>", "closepreset", "sysicon <tag> <picture>", "row <kind
+/// or look> <n>", "col <key> <title>" (the colour picker), "hex <rrggbb>", "coldone", "answer
+/// <button>" (a dialog), or Studio steps.
 #[cfg(debug_assertions)]
 fn dev_demo_line(app: &AppWindow, cmd: &str) {
     let st = app.global::<Studio>();
@@ -813,6 +814,25 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
             st.invoke_hover_option("".into());
             st.set_adding(false);
         }
+        "row" => {
+            // the n-th row on the left of a kind or look ("wrlayer 1", "particles 0")
+            let (what, n) = rest.split_once(' ').unwrap_or((rest, "0"));
+            let n: usize = n.parse().unwrap_or(0);
+            use slint::Model;
+            let rows = st.get_layers();
+            if let Some(i) = (0..rows.row_count()).filter(|&i| rows.row_data(i).is_some_and(|l| l.kind == what || l.look == what)).nth(n) {
+                if st.get_layer() != i as i32 {
+                    st.invoke_select_layer(i as i32);
+                }
+            }
+        }
+        "col" => {
+            let (key, title) = rest.split_once(' ').unwrap_or((rest, "Colour"));
+            st.invoke_pick_color(key.into(), title.into(), slint::Color::from_rgb_u8(255, 255, 255));
+        }
+        "hex" => app.global::<crate::ColorPicker>().invoke_hex_edited(format!("ff{rest}").into()),
+        "coldone" => app.global::<crate::ColorPicker>().invoke_done(true),
+        "answer" => app.global::<crate::Dialog>().invoke_answer(rest.parse().unwrap_or(0)),
         _ => dev_studio_steps(app, cmd),
     }
 }

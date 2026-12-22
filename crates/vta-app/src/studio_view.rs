@@ -187,7 +187,7 @@ const EMITTER_DEFS: &[Def] = &[
     num("size.1", "Size to", MAIN, 1.0, 256.0, 1.0, "px").tip("Each one gets a size between these."),
     num("speed.0", "Speed from", MOTION, 0.0, 500.0, 1.0, "px/s"),
     num("speed.1", "Speed to", MOTION, 0.0, 500.0, 1.0, "px/s"),
-    num("angle.0", "Direction from", MOTION, -360.0, 360.0, 1.0, "°").tip("0 is right, 90 down, 180 left, 270 up."),
+    num("angle.0", "Direction from", MOTION, -360.0, 360.0, 1.0, "°").tip("0 is right, 90 up, 180 left, 270 down."),
     num("angle.1", "Direction to", MOTION, -360.0, 360.0, 1.0, "°"),
     num("gravity.0", "Pull sideways (gravity)", MOTION, -300.0, 300.0, 1.0, "px/s²"),
     num("gravity.1", "Pull down (gravity)", MOTION, -300.0, 300.0, 1.0, "px/s²"),
