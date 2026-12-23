@@ -763,6 +763,15 @@ fn grey_diff(a: &[u8], b: &[u8]) -> f32 {
     s as f32 / (a.len() / 3).max(1) as f32
 }
 
+/// A grey frame with its brightness and contrast evened out (middle 128, spread 48), so a frame
+/// lit up by a flash still matches itself unlit, and another picture doesn't.
+fn evened(g: &[u8]) -> Vec<u8> {
+    let n = g.len().max(1) as f32;
+    let mean = g.iter().map(|&v| v as f32).sum::<f32>() / n;
+    let sd = (g.iter().map(|&v| (v as f32 - mean).powi(2)).sum::<f32>() / n).sqrt().max(4.0);
+    g.iter().map(|&v| (128.0 + (v as f32 - mean) * 48.0 / sd).clamp(0.0, 255.0) as u8).collect()
+}
+
 /// Takes the part of the clip from `start` to `end` apart (see `Rebuilt`), reading it at up to
 /// 12 frames a second.
 pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync), cancel: &(dyn Fn() -> bool + Sync)) -> Result<Rebuilt, String> {
@@ -806,18 +815,28 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         }
         (mv, left)
     };
+    // (each scene's last frame that was the scene itself, not a flash over it: what a frame cut
+    // back to it is matched against)
+    let mut real: Vec<usize> = vec![0];
+    let mut flash = vec![false; big.len()];
     for k in 1..big.len() {
         since_cut += 1;
-        let (mv, left) = shift(&grey[k - 1], &grey[k]);
-        let unlike = left > 28.0 && hist_diff(&grey[k - 1], &grey[k]) > 0.45;
+        // (after a flash, what's next is matched against the scene as it was before it)
+        let from = if flash[k - 1] { real[cur] } else { k - 1 };
+        let (mv, left) = shift(&grey[from], &grey[k]);
+        let unlike = left > 28.0 && hist_diff(&grey[from], &grey[k]) > 0.45;
         if !unlike {
             if left <= 28.0 {
                 step[k] = mv;
+                real[cur] = k;
+            } else {
+                // (lighter or darker all over but the same picture: a flash coming or going)
+                flash[k] = true;
             }
             scenes[cur].push(k);
         } else if let Some((s, m)) = (0..scenes.len())
             .filter(|&s| s != cur)
-            .map(|s| (s, shift(&grey[*scenes[s].last().unwrap()], &grey[k])))
+            .map(|s| (s, shift(&grey[real[s]], &grey[k])))
             .filter(|(_, (_, l))| *l <= 28.0)
             .min_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
             .map(|(s, (m, _))| (s, m))
@@ -825,17 +844,27 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
             // (back to a scene shown before)
             step[k] = m;
             scenes[s].push(k);
+            real[s] = k;
             cur = s;
             since_cut = 0;
         } else {
-            // (a flash, gone a frame later, isn't a new scene)
-            let back = (k + 1..(k + 3).min(big.len())).map(|j| grey_diff(&grey[k - 1], &grey[j])).fold(f32::MAX, f32::min);
-            if back > 28.0 && since_cut >= 2 {
+            // (a flash - the same picture lighter, darker or another colour for a frame or two -
+            // isn't a new scene; another picture is, however short, and a frame part way through
+            // a fade from one scene to the next goes with the one before)
+            let same = shift(&evened(&grey[from]), &evened(&grey[k])).1 <= 20.0;
+            let back = (k + 1..(k + 3).min(big.len())).map(|j| grey_diff(&grey[from], &grey[j])).fold(f32::MAX, f32::min);
+            let between = k + 1 < big.len() && {
+                let mid: Vec<u8> = grey[from].iter().zip(&grey[k + 1]).map(|(a, b)| ((*a as u16 + *b as u16) / 2) as u8).collect();
+                grey_diff(&mid, &grey[k]) * 2.0 < grey_diff(&grey[from], &grey[k + 1])
+            };
+            if (same && back <= 28.0) || (between && since_cut < 2) {
+                flash[k] = true;
+                scenes[cur].push(k);
+            } else {
                 scenes.push(vec![k]);
+                real.push(k);
                 cur = scenes.len() - 1;
                 since_cut = 0;
-            } else {
-                scenes[cur].push(k);
             }
         }
         if cancel() {
