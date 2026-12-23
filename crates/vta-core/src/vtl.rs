@@ -98,16 +98,27 @@ impl Layered {
     pub fn from_rebuilt(r: &Rebuilt) -> Layered {
         let mut layers = Vec::new();
         for s in &r.shots {
-            // the background, every step of the scene (the camera's path), hidden after it
-            let mut keys: Vec<Key> = s
-                .path
-                .iter()
-                .enumerate()
-                .map(|(k, p)| Key { step: s.from + k as u32, picture: s.plate as u16, x: p.0, y: p.1, w: p.2, h: p.3, hidden: false })
-                .collect();
-            // (a step that only carries the line on is left out)
-            keys = thin(keys);
-            keys.push(hide(s.to, s.plate));
+            // each run of the scene's steps (more than one when the clip cuts back to it)
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            for i in 0..s.steps.len() {
+                match runs.last_mut() {
+                    Some(r) if s.steps[i] == s.steps[r.1 - 1] + 1 => r.1 = i + 1,
+                    _ => runs.push((i, i + 1)),
+                }
+            }
+            // the background, every step of each run (the camera's path), hidden after it
+            let mut keys = Vec::new();
+            for &(a, b) in &runs {
+                let run: Vec<Key> = (a..b)
+                    .map(|i| {
+                        let p = s.path[i];
+                        Key { step: s.steps[i], picture: s.plate as u16, x: p.0, y: p.1, w: p.2, h: p.3, hidden: false }
+                    })
+                    .collect();
+                // (a step that only carries the line on is left out)
+                keys.extend(thin(run));
+                keys.push(hide(s.steps[b - 1] + 1, s.plate));
+            }
             layers.push(Layer { keys });
             for part in &s.parts {
                 let mut keys = Vec::new();
@@ -115,6 +126,14 @@ impl Layered {
                     // (gone for a step or more: hidden until it's back)
                     if i > 0 && k.step > part.keys[i - 1].step + 1 {
                         keys.push(hide(part.keys[i - 1].step + 1, part.keys[i - 1].picture));
+                    } else if i > 0 {
+                        // (further than its own size since the step before: it shows there
+                        // straight away, never sliding across the screen between the two places)
+                        let p = part.keys[i - 1];
+                        let size = p.w.max(p.h).max(k.w).max(k.h);
+                        if (k.x - p.x).hypot(k.y - p.y) > 0.75 * size {
+                            keys.push(Key { step: k.step, picture: p.picture as u16, x: p.x, y: p.y, w: p.w, h: p.h, hidden: false });
+                        }
                     }
                     keys.push(Key { step: k.step, picture: k.picture as u16, x: k.x, y: k.y, w: k.w, h: k.h, hidden: false });
                 }
@@ -123,10 +142,14 @@ impl Layered {
                 }
                 layers.push(Layer { keys });
             }
-            if let Some((pic, x, y)) = s.fixed {
+            for &(pic, x, y) in &s.fixed {
                 let (w, h) = r.pictures[pic].dimensions();
-                let at = Key { step: s.from, picture: pic as u16, x: x as f32 + w as f32 * 0.5, y: y as f32 + h as f32 * 0.5, w: w as f32, h: h as f32, hidden: false };
-                layers.push(Layer { keys: vec![at, hide(s.to, pic)] });
+                let mut keys = Vec::new();
+                for &(a, b) in &runs {
+                    keys.push(Key { step: s.steps[a], picture: pic as u16, x: x as f32 + w as f32 * 0.5, y: y as f32 + h as f32 * 0.5, w: w as f32, h: h as f32, hidden: false });
+                    keys.push(hide(s.steps[b - 1] + 1, pic));
+                }
+                layers.push(Layer { keys });
             }
         }
         Layered { w: 960, h: 544, fps: r.fps, count: r.count, loop_start: 0, pictures: r.pictures.clone(), layers, timing: None }
