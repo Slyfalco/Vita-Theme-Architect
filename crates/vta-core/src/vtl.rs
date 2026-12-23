@@ -310,6 +310,105 @@ fn fit_scale(size: &[(u32, u32)], want: &[f64], most: &[f64], blocks: &[bool], b
     lo
 }
 
+/// Fixes made by hand when the result is looked over. Each changes what one step (or a stretch)
+/// shows; the steps around it keep what they had.
+impl Layered {
+    /// The front-most layer that shows something at (x, y) at `step` (not just its clear
+    /// surround: rain laid over a whole scene doesn't hide the figures under it).
+    pub fn layer_at(&self, step: u32, x: f32, y: f32) -> Option<usize> {
+        self.layers.iter().enumerate().rev().find(|(_, l)| {
+            l.at(step as f32).is_some_and(|(pic, cx, cy, w, h)| {
+                let (u, v) = ((x - (cx - w * 0.5)) / w, (y - (cy - h * 0.5)) / h);
+                let Some(p) = self.pictures.get(pic as usize) else { return false };
+                (0.0..1.0).contains(&u) && (0.0..1.0).contains(&v) && {
+                    // (a few px round the point: a thin part is easy to miss by one)
+                    let (px, py) = ((u * p.width() as f32) as i32, (v * p.height() as f32) as i32);
+                    (-2..=2).any(|dy| (-2..=2).any(|dx| {
+                        let (qx, qy) = (px + dx, py + dy);
+                        qx >= 0 && qy >= 0 && (qx as u32) < p.width() && (qy as u32) < p.height() && p.get_pixel(qx as u32, qy as u32)[3] > 64
+                    }))
+                }
+            })
+        }).map(|(i, _)| i)
+    }
+
+    /// The pictures layer `layer` shows, in the order it first shows them.
+    pub fn looks_of(&self, layer: usize) -> Vec<u16> {
+        let mut out: Vec<u16> = Vec::new();
+        for k in self.layers.get(layer).map_or(&[][..], |l| &l.keys[..]) {
+            if !k.hidden && !out.contains(&k.picture) {
+                out.push(k.picture);
+            }
+        }
+        out
+    }
+
+    /// Layer `layer` shows nothing from `from` to `to` (steps), then as before.
+    pub fn hide_steps(&mut self, layer: usize, from: u32, to: u32) {
+        let count = self.count;
+        let Some(l) = self.layers.get_mut(layer) else { return };
+        if to + 1 < count {
+            own_key(l, to + 1);
+        }
+        // (the step before keeps gliding to where it was: a hidden key isn't one to glide to)
+        if from > 0 {
+            own_key(l, from - 1);
+        }
+        let i = own_key(l, from);
+        l.keys[i].hidden = true;
+        let mut n = 0;
+        l.keys.retain(|k| {
+            n += 1;
+            n - 1 <= i || k.step > to
+        });
+    }
+
+    /// Layer `layer` shows picture `picture` at `step` only (at the size that picture is shown
+    /// elsewhere, on the same centre).
+    pub fn set_look(&mut self, layer: usize, step: u32, picture: u16) {
+        let count = self.count;
+        let Some(l) = self.layers.get_mut(layer) else { return };
+        if l.at(step as f32).is_none() {
+            return;
+        }
+        let size = l.keys.iter().find(|k| !k.hidden && k.picture == picture).map(|k| (k.w, k.h));
+        if step + 1 < count {
+            own_key(l, step + 1);
+        }
+        let i = own_key(l, step);
+        let k = &mut l.keys[i];
+        k.picture = picture;
+        if let Some((w, h)) = size {
+            (k.w, k.h) = (w, h);
+        }
+    }
+
+    /// Layer `layer` moved by (dx, dy) at `step`; the steps either side glide to and from it.
+    pub fn nudge(&mut self, layer: usize, step: u32, dx: f32, dy: f32) {
+        let Some(l) = self.layers.get_mut(layer) else { return };
+        if l.at(step as f32).is_none() {
+            return;
+        }
+        let i = own_key(l, step);
+        l.keys[i].x += dx;
+        l.keys[i].y += dy;
+    }
+}
+
+/// A key of the layer's own at `step`, as it shows there now (the index of the one that counts).
+fn own_key(l: &mut Layer, step: u32) -> usize {
+    if let Some(i) = l.keys.iter().rposition(|k| k.step == step) {
+        return i;
+    }
+    let i = l.keys.iter().rposition(|k| k.step < step).map_or(0, |i| i + 1);
+    let k = match l.at(step as f32) {
+        Some((picture, x, y, w, h)) => Key { step, picture, x, y, w, h, hidden: false },
+        None => hide(step, l.keys.get(i.wrapping_sub(1)).map_or(0, |k| k.picture as usize)),
+    };
+    l.keys.insert(i, k);
+    i
+}
+
 /// A picture of `size` at scale `k`: in blocks, its sides powers of two.
 fn fitted_size((w, h): (u32, u32), k: f64, blocks: bool) -> (u32, u32) {
     if blocks {
@@ -658,4 +757,46 @@ pub fn set_timing(path: &Path, timing: Option<&SongTiming>) -> Result<(), String
     let tmp = path.with_extension("vtl.part");
     std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn moving() -> Layered {
+        // one part gliding from x 100 to 200 over steps 0..10, two looks (0 then 1 from step 5)
+        let k = |step, picture, x| Key { step, picture, x, y: 50.0, w: 20.0, h: 20.0, hidden: false };
+        let pics = vec![RgbaImage::from_pixel(20, 20, image::Rgba([255, 0, 0, 255])), RgbaImage::from_pixel(20, 20, image::Rgba([0, 255, 0, 255]))];
+        let layers = vec![Layer { keys: vec![k(0, 0, 100.0), k(5, 1, 150.0), k(10, 1, 200.0), hide(11, 1)] }];
+        Layered { w: 960, h: 544, fps: 12.0, count: 12, loop_start: 0, pictures: pics, layers, timing: None }
+    }
+
+    fn all(v: &Layered) -> Vec<Option<(u16, f32, f32, f32, f32)>> {
+        (0..v.count).map(|s| v.layers[0].at(s as f32)).collect()
+    }
+
+    #[test]
+    fn hand_fixes_touch_only_their_steps() {
+        let before = all(&moving());
+        let mut v = moving();
+        v.hide_steps(0, 3, 6);
+        let after = all(&v);
+        for s in 0..12 {
+            if (3..=6).contains(&s) { assert!(after[s].is_none(), "step {s} shown"); } else { assert_eq!(after[s], before[s], "step {s}"); }
+        }
+        let mut v = moving();
+        v.set_look(0, 2, 1);
+        let after = all(&v);
+        for s in 0..12 {
+            if s == 2 { assert_eq!(after[s].map(|a| a.0), Some(1)); assert_eq!(after[s].map(|a| a.1), before[s].map(|b| b.1)); } else { assert_eq!(after[s], before[s], "step {s}"); }
+        }
+        let mut v = moving();
+        v.nudge(0, 5, 0.0, 30.0);
+        let after = all(&v);
+        assert_eq!(after[5].map(|a| a.2), Some(80.0));
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[10], before[10]);
+        assert_eq!(v.layer_at(5, 150.0, 80.0), Some(0));
+        assert_eq!(v.layer_at(5, 150.0, 50.0), None);
+    }
 }

@@ -25,6 +25,7 @@ use vta_core::plugin_settings as ps;
 use vta_core::vita_wave::{VitaWave, WaveValues};
 
 mod anim;
+mod review;
 mod timeline;
 mod video;
 
@@ -36,6 +37,16 @@ fn dev_picked() -> Option<Vec<std::path::PathBuf>> {
     }
     let v = std::env::var("VTA_DEV_PICK").ok().filter(|v| !v.is_empty())?;
     Some(v.split('|').map(std::path::PathBuf::from).collect())
+}
+
+/// Debug builds: the review of layers taken apart, opened on "<clip>|<from s>|<.vtl>".
+#[cfg(debug_assertions)]
+pub fn dev_review(app: &AppWindow, rest: &str) {
+    let p: Vec<&str> = rest.split('|').collect();
+    if p.len() == 3 {
+        video::dev_taken(p[0].into(), p[1].parse().unwrap_or(0.0), p[2].into());
+        app.global::<Studio>().invoke_review_start();
+    }
 }
 
 struct State {

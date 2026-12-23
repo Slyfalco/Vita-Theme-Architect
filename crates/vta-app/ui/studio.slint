@@ -306,6 +306,35 @@ export global Studio {
     callback video-add();
     callback video-stop();
     callback video-close();
+    // (rebuild) looked over before the layers are added: the clip and the layers side by side,
+    // step by step, with fixes by hand
+    in-out property <bool> review-open;
+    in property <bool> review-loading;
+    in property <float> review-progress;
+    in property <int> review-count;
+    in-out property <int> review-step;
+    in property <image> review-orig;
+    in property <image> review-made;
+    // the part picked (-1 none) and its place, as fractions of the frame
+    in property <int> review-sel: -1;
+    in property <float> review-bx;
+    in property <float> review-by;
+    in property <float> review-bw;
+    in property <float> review-bh;
+    in property <[image]> review-looks;
+    in property <int> review-look: -1;
+    in property <bool> review-undo-ok;
+    in property <int> review-fixes;
+    // where a stretch to hide starts (-1: none marked)
+    in-out property <int> review-mark: -1;
+    callback review-start();
+    callback review-show(int);
+    callback review-pick(float, float);
+    callback review-hide(bool);
+    callback review-set-look(int);
+    callback review-nudge(float, float);
+    callback review-undo();
+    callback review-close(bool);
     in property <string> area-hint: "Drag the round handle to move where they start, the square one to resize it.";
     in property <string> picture-label: "Change picture";
     in-out property <bool> playing: true;
@@ -2317,7 +2346,7 @@ component VideoWindow inherits Rectangle {
                         spacing: 3px;
                         horizontal-stretch: 1;
                         Text {
-                            text: root.rebuild ? "Rebuild a video from layers" : Studio.video-retime ? "The video's timing" : "Add a video";
+                            text: root.rebuild ? "Rebuild a video from layers (experimental)" : Studio.video-retime ? "The video's timing" : "Add a video";
                             color: Palette.text-hi;
                             font-size: Type.headline-md;
                             font-weight: 600;
@@ -2631,9 +2660,294 @@ component VideoWindow inherits Rectangle {
                     clicked => { Studio.video-go(); }
                 }
                 if !Studio.video-busy && root.rebuild && Studio.video-ready: Btn {
+                    text: "Look it over";
+                    kind: ButtonKind.secondary;
+                    clicked => { Studio.review-start(); }
+                }
+                if !Studio.video-busy && root.rebuild && Studio.video-ready: Btn {
                     text: "Add the layers";
                     kind: ButtonKind.primary;
                     clicked => { Studio.video-add(); }
+                }
+            }
+        }
+    }
+}
+
+// One side of the review: a frame with the picked part's place drawn over it.
+component ReviewFrame inherits VerticalLayout {
+    in property <image> source;
+    in property <string> label;
+    in property <length> pic-h;
+    callback picked(float, float);
+    spacing: 6px;
+    Text {
+        text: root.label;
+        color: Palette.text-mid;
+        font-size: Type.label-md;
+    }
+    Rectangle {
+        width: root.pic-h * 960 / 544;
+        height: root.pic-h;
+        background: #000000;
+        border-radius: 6px;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.source;
+            image-fit: fill;
+        }
+        if Studio.review-sel >= 0: Rectangle {
+            x: parent.width * Studio.review-bx;
+            y: parent.height * Studio.review-by;
+            width: parent.width * Studio.review-bw;
+            height: parent.height * Studio.review-bh;
+            border-width: 2px;
+            border-color: Palette.primary;
+            background: transparent;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(self.pressed-x / self.width, self.pressed-y / self.height); }
+        }
+    }
+}
+
+// A small heading over one column of the tools.
+component ReviewHeading inherits Text {
+    color: Palette.text-lo;
+    font-size: Type.label-md;
+    font-weight: 600;
+}
+
+component ReviewWindow inherits Rectangle {
+    background: #000000c0;
+    TouchArea { }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow { Studio.review-show(Studio.review-step - 1); return accept; }
+            if e.text == Key.RightArrow { Studio.review-show(Studio.review-step + 1); return accept; }
+            reject
+        }
+    }
+    init => { keys.focus(); }
+    property <length> box-w: min(1180px, root.width - 48px);
+    // (the two pictures as big as the window leaves room for)
+    property <length> pic-h: max(120px, min((root.box-w - 40px - 12px) / 2 * 544 / 960, root.height - 48px - 400px));
+    Rectangle {
+        width: root.box-w;
+        height: min(box.preferred-height, root.height - 48px);
+        border-radius: Palette.radius-card;
+        background: Palette.surface1;
+        border-width: 1px;
+        border-color: #ffffff14;
+        drop-shadow-blur: 48px;
+        drop-shadow-color: #000000b0;
+        clip: true;
+        box := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Look it over";
+                    color: Palette.text-hi;
+                    font-size: Type.headline-md;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: exp.preferred-width + 14px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: Palette.primary.transparentize(75%);
+                    exp := Text {
+                        text: "EXPERIMENTAL";
+                        color: Palette.accent;
+                        font-size: Type.label-md;
+                        font-weight: 600;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Text {
+                text: Studio.review-loading
+                    ? "Getting the clip's frames to show beside the layers..."
+                    : "Step through it (arrow keys work too) and click a part in either picture to pick it. Each fix only changes the steps it's made at.";
+                color: Palette.text-mid;
+                font-size: Type.body-sm;
+                wrap: word-wrap;
+            }
+            if Studio.review-loading: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Palette.surface3;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Studio.review-progress;
+                    border-radius: 3px;
+                    background: Palette.primary;
+                }
+            }
+            if !Studio.review-loading: HorizontalLayout {
+                spacing: 12px;
+                alignment: center;
+                ReviewFrame {
+                    label: "The clip";
+                    pic-h: root.pic-h;
+                    source: Studio.review-orig;
+                    picked(x, y) => { Studio.review-pick(x, y); keys.focus(); }
+                }
+                ReviewFrame {
+                    label: "The layers, as the Vita shows them";
+                    pic-h: root.pic-h;
+                    source: Studio.review-made;
+                    picked(x, y) => { Studio.review-pick(x, y); keys.focus(); }
+                }
+            }
+            if !Studio.review-loading: HorizontalLayout {
+                spacing: 8px;
+                IconBtn {
+                    icon: Icons.arrow-back;
+                    tooltip: "Step back";
+                    clicked => { Studio.review-show(Studio.review-step - 1); keys.focus(); }
+                }
+                Slider {
+                    minimum: 0;
+                    maximum: max(1, Studio.review-count - 1);
+                    value: Studio.review-step;
+                    changed(v) => { Studio.review-show(round(v)); }
+                    released => { keys.focus(); }
+                }
+                IconBtn {
+                    icon: Icons.arrow-forward;
+                    tooltip: "Step on";
+                    clicked => { Studio.review-show(Studio.review-step + 1); keys.focus(); }
+                }
+                Text {
+                    text: "Step " + (Studio.review-step + 1) + " of " + Studio.review-count;
+                    color: Palette.text-mid;
+                    font-size: Type.label-md;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    min-width: 100px;
+                }
+            }
+            // the picked part's tools
+            if !Studio.review-loading: Rectangle {
+                border-radius: 10px;
+                background: Palette.surface2;
+                border-width: 1px;
+                border-color: #ffffff0c;
+                height: tools.preferred-height;
+                tools := HorizontalLayout {
+                    padding: 14px;
+                    spacing: 24px;
+                    if Studio.review-sel < 0: Text {
+                        text: "No part picked yet: click one in either picture to give it another look, move it or hide it.";
+                        color: Palette.text-lo;
+                        font-size: Type.body-sm;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if Studio.review-sel >= 0: VerticalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        ReviewHeading { text: "ITS LOOKS - click one to show it at this step"; }
+                        Flickable {
+                            height: 64px;
+                            content-width: looks.preferred-width;
+                            looks := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for img[i] in Studio.review-looks: Rectangle {
+                                    width: 64px;
+                                    height: 64px;
+                                    border-radius: 6px;
+                                    background: Palette.surface3;
+                                    border-width: 2px;
+                                    border-color: i == Studio.review-look ? Palette.primary : look-touch.has-hover ? #ffffff40 : transparent;
+                                    Image {
+                                        x: 4px;
+                                        y: 4px;
+                                        width: parent.width - 8px;
+                                        height: parent.height - 8px;
+                                        source: img;
+                                        image-fit: contain;
+                                    }
+                                    look-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { Studio.review-set-look(i); keys.focus(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if Studio.review-sel >= 0: VerticalLayout {
+                        spacing: 4px;
+                        ReviewHeading { text: "MOVE IT"; }
+                        HorizontalLayout {
+                            alignment: center;
+                            IconBtn { icon: Icons.arrow-upward; tooltip: "Up"; clicked => { Studio.review-nudge(0, -4); keys.focus(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 2px;
+                            IconBtn { icon: Icons.arrow-back; tooltip: "Left"; clicked => { Studio.review-nudge(-4, 0); keys.focus(); } }
+                            IconBtn { icon: Icons.arrow-downward; tooltip: "Down"; clicked => { Studio.review-nudge(0, 4); keys.focus(); } }
+                            IconBtn { icon: Icons.arrow-forward; tooltip: "Right"; clicked => { Studio.review-nudge(4, 0); keys.focus(); } }
+                        }
+                    }
+                    if Studio.review-sel >= 0: VerticalLayout {
+                        spacing: 8px;
+                        ReviewHeading { text: "HIDE IT"; }
+                        Btn {
+                            text: "At this step";
+                            compact: true;
+                            icon: Icons.visibility-off;
+                            has-icon: true;
+                            clicked => { Studio.review-hide(true); keys.focus(); }
+                        }
+                        if Studio.review-mark < 0: Btn {
+                            text: "From here...";
+                            compact: true;
+                            clicked => { Studio.review-mark = Studio.review-step; keys.focus(); }
+                        }
+                        if Studio.review-mark >= 0: Btn {
+                            text: "...to here (from step " + (Studio.review-mark + 1) + ")";
+                            compact: true;
+                            kind: ButtonKind.primary;
+                            clicked => { Studio.review-hide(false); keys.focus(); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                Text {
+                    text: Studio.review-fixes == 0 ? "" : Studio.review-fixes + (Studio.review-fixes == 1 ? " fix" : " fixes");
+                    color: Palette.text-mid;
+                    font-size: Type.label-md;
+                    vertical-alignment: center;
+                }
+                Btn {
+                    text: "Undo";
+                    icon: Icons.undo;
+                    has-icon: true;
+                    enabled: Studio.review-undo-ok;
+                    clicked => { Studio.review-undo(); keys.focus(); }
+                }
+                Btn {
+                    text: "Cancel";
+                    clicked => { Studio.review-close(false); }
+                }
+                Btn {
+                    text: "Keep the fixes";
+                    kind: ButtonKind.primary;
+                    enabled: !Studio.review-loading;
+                    clicked => { Studio.review-close(true); }
                 }
             }
         }
@@ -3160,6 +3474,12 @@ export component StudioPage inherits Rectangle {
         width: root.width;
         height: root.height;
     }    if Studio.video-window > 0: VideoWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+    if Studio.review-open: ReviewWindow {
         x: 0;
         y: 0;
         width: root.width;

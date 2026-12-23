@@ -18,6 +18,8 @@ struct Job {
     cancel: Arc<AtomicBool>,
     /// (rebuild) what the clip came apart into
     rebuilt: Option<PathBuf>,
+    /// (rebuild) where in the clip its step 0 is (s)
+    from: f32,
     /// Its first frame (320 x 184), for the picture in the window.
     first: Option<image::RgbaImage>,
     /// Editing an existing video's timing (the clip is the video: its frames stay).
@@ -222,7 +224,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     s.set_video_progress(0.0);
     s.set_video_status("".into());
     s.set_video_ready(false);
-    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), first, retime: false, replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None }));
+    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), first, retime: false, replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None, from: 0.0 }));
     changed(app);
     true
 }
@@ -667,6 +669,7 @@ fn go(app: &AppWindow) {
                         JOB.with(|j| {
                             if let Some(j) = j.borrow_mut().as_mut() {
                                 j.rebuilt = Some(out);
+                                j.from = from;
                             }
                         });
                         s.set_video_ready(true);
@@ -926,7 +929,7 @@ fn add_video(app: &AppWindow, made: &Path, stem: &str, fit: bool, keyed: bool, m
 }
 
 /// The layered video put on the page, as one effect (like a video).
-fn add_layers(app: &AppWindow) {
+pub(super) fn add_layers(app: &AppWindow) {
     let Some(made) = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.rebuilt.clone())) else { return };
     let s = app.global::<Studio>();
     let stem = JOB.with(|j| j.borrow().as_ref().map(|j| clip_stem(&j.path))).unwrap_or_else(|| "video".into());
@@ -973,6 +976,7 @@ pub(super) fn wire(app: &AppWindow) {
             add_layers(&app);
         }
     });
+    super::review::wire(app);
     s.on_video_stop(|| {
         JOB.with(|j| {
             if let Some(j) = j.borrow().as_ref() {
@@ -988,4 +992,15 @@ pub(super) fn wire(app: &AppWindow) {
             JOB.with(|j| *j.borrow_mut() = None);
         }
     });
+}
+
+/// Debug builds: a clip taken apart into `vtl` (from `from` s), as if just made.
+#[cfg(debug_assertions)]
+pub(super) fn dev_taken(clip: PathBuf, from: f32, vtl: PathBuf) {
+    JOB.with(|j| *j.borrow_mut() = Some(Job { path: clip, first: None, retime: false, replace: None, cancel: Arc::new(AtomicBool::new(false)), rebuilt: Some(vtl), from }));
+}
+
+/// (rebuild) the clip, where the layers start in it, and the layers' file.
+pub(super) fn taken() -> Option<(PathBuf, f32, PathBuf)> {
+    JOB.with(|j| j.borrow().as_ref().and_then(|j| Some((j.path.clone(), j.from, j.rebuilt.clone()?))))
 }

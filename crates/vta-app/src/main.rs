@@ -833,7 +833,9 @@ fn main() -> Result<(), slint::PlatformError> {
 /// "pick <kind>" (the Add window on that kind), "hover <option>", "endadd", "mute", "name <preset
 /// name>", "tick <part>", "target <page>", "closepreset", "sysicon <tag> <picture>", "row <kind
 /// or look> <n>", "col <key> <title>" (the colour picker), "hex <rrggbb>", "coldone", "answer
-/// <button>" (a dialog), "particlepic <picture>", or Studio steps.
+/// <button>" (a dialog), "particlepic <picture>", "review <clip>|<from s>|<.vtl>" (the review of
+/// layers taken apart, then "rshow <step>", "rpick <x>,<y>", "rlook <n>", "rhide", "rnudge <dx>,<dy>",
+/// "rundo", "rkeep"), or Studio steps.
 #[cfg(debug_assertions)]
 fn dev_demo_line(app: &AppWindow, cmd: &str) {
     let st = app.global::<Studio>();
@@ -954,6 +956,22 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
         "coldone" => app.global::<crate::ColorPicker>().invoke_done(true),
         "answer" => app.global::<crate::Dialog>().invoke_answer(rest.parse().unwrap_or(0)),
         "particlepic" => studio_view::change_picture_from(app, rest),
+        "review" => studio_view::dev_review(app, rest),
+        "rshow" => st.invoke_review_show(rest.parse().unwrap_or(0)),
+        "rpick" => {
+            if let Some((x, y)) = rest.split_once(',') {
+                st.invoke_review_pick(x.parse().unwrap_or(0.5), y.parse().unwrap_or(0.5));
+            }
+        }
+        "rlook" => st.invoke_review_set_look(rest.parse().unwrap_or(0)),
+        "rhide" => st.invoke_review_hide(true),
+        "rnudge" => {
+            if let Some((x, y)) = rest.split_once(',') {
+                st.invoke_review_nudge(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+            }
+        }
+        "rundo" => st.invoke_review_undo(),
+        "rkeep" => st.invoke_review_close(true),
         _ => dev_studio_steps(app, cmd),
     }
 }

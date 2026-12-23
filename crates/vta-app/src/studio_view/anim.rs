@@ -92,7 +92,7 @@ const TIME_DEFS: &[Def] = &[
     button("t.loopstart", "Start where the music loops", TIME),
     button("t.fit", "Fit it to the music's loop", TIME),
     button("t.retime", "Edit its timing on the music", TIME),
-    button("t.layers", "Take it apart into layers", TIME),
+    button("t.layers", "Take it apart into layers (experimental)", TIME),
 ];
 
 const BAR_DEFS: &[Def] = &[
@@ -966,7 +966,7 @@ pub(super) fn add_options(kind: &str) -> Vec<StudioExample> {
             o("frames", "Frame animation", "Pictures shown one after another, like a flip book (up to 24).", Look::Frames),
             o("backdrop", "Full-screen picture", "A picture behind the page picture, in the wave's place.", Look::Backdrop),
             o("video", "Video", "A video clip, turned into one the Vita can play behind the page.", Look::Video),
-            o("rebuild", "Rebuild a video from layers", "Pulls a still background, moving parts and their paths out of a video, so it plays sharp and light.", Look::Layers),
+            o("rebuild", "Rebuild a video from layers (experimental)", "Pulls a still background, moving parts and their paths out of a video, so it plays sharp and light. Experimental: busy clips may come out with mistakes; look it over and fix them before adding.", Look::Layers),
             ]);
             out
         }
