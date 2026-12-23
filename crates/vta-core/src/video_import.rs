@@ -1575,8 +1575,13 @@ fn take_apart_shot(
         }
         // (thin lines aren't things: rain, sparks, a seam where the background is a px out)
         let mask = open_mask(&mask, pw, ph, 2);
+        // (a thing is whole: where it happens to look like the background behind it - dark
+        // clothes on dark ground - it's still there, not see-through and not split in pieces that
+        // each go their own way)
+        let whole = solid_mask(&mask, pw, ph, 4);
+        let inner = shrink_mask(&whole, pw, ph, 2);
         let mut here: Vec<Seen> = Vec::new();
-        for blob in blobs(&mask, pw, ph, 240) {
+        for blob in blobs(&whole, pw, ph, 240) {
             // (nor is anything nearly as big as the screen)
             if blob.4 > pw * ph / 4 {
                 continue;
@@ -1594,7 +1599,7 @@ fn take_apart_shot(
                     let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
                     let light = luma(&p.0).max(luma(&q.0));
                     let d = d * 160 / (light + 60);
-                    let a = ((d - 30) * 255 / 60).clamp(0, 255) as u8;
+                    let a = if inner[((by0 + y) * pw + bx0 + x) as usize] { 255 } else { ((d - 30) * 255 / 60).clamp(0, 255) as u8 };
                     look.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], a]));
                 }
             }
@@ -2185,6 +2190,77 @@ fn crop_to_content(img: RgbaImage) -> Option<(RgbaImage, u32, u32)> {
         }
     }
     (x1 >= x0 && y1 >= y0).then(|| (image::imageops::crop_imm(&img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image(), x0, y0))
+}
+
+/// How many of the `2 r + 1` px round each one along a line are set (rows when `step` is 1,
+/// columns when it's the width): a sliding count, so any r costs the same.
+fn box_counts(src: &[u32], w: u32, h: u32, r: i32, rows: bool) -> Vec<u32> {
+    let (w, h) = (w as i32, h as i32);
+    let (len, lines) = if rows { (w, h) } else { (h, w) };
+    let at = |line: i32, i: i32| -> usize { if rows { (line * w + i) as usize } else { (i * w + line) as usize } };
+    let mut out = vec![0u32; src.len()];
+    for line in 0..lines {
+        let mut sum = 0u32;
+        for i in 0..=r.min(len - 1) {
+            sum += src[at(line, i)];
+        }
+        for i in 0..len {
+            out[at(line, i)] = sum;
+            let add = i + r + 1;
+            if add < len {
+                sum += src[at(line, add)];
+            }
+            let sub = i - r;
+            if sub >= 0 {
+                sum -= src[at(line, sub)];
+            }
+        }
+    }
+    out
+}
+
+/// `mask` grown by r px (a square round each set px).
+fn grow_mask(mask: &[bool], w: u32, h: u32, r: i32) -> Vec<bool> {
+    let a: Vec<u32> = mask.iter().map(|&b| b as u32).collect();
+    let rows = box_counts(&a, w, h, r, true);
+    let both = box_counts(&rows, w, h, r, false);
+    both.iter().map(|&c| c > 0).collect()
+}
+
+/// `mask` shrunk by r px (set only where the whole square round it is; the edge of the picture
+/// counts as set).
+fn shrink_mask(mask: &[bool], w: u32, h: u32, r: i32) -> Vec<bool> {
+    let not: Vec<bool> = mask.iter().map(|&b| !b).collect();
+    grow_mask(&not, w, h, r).iter().map(|&b| !b).collect()
+}
+
+/// Each thing in `mask` whole: gaps up to 2 r px across closed, and what it encloses filled.
+fn solid_mask(mask: &[bool], w: u32, h: u32, r: i32) -> Vec<bool> {
+    let closed = shrink_mask(&grow_mask(mask, w, h, r), w, h, r);
+    // (what can't be reached from the picture's edge without crossing it is inside it)
+    let (wi, hi) = (w as i32, h as i32);
+    let mut out_side = vec![false; closed.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for i in 0..closed.len() {
+        let (x, y) = (i as i32 % wi, i as i32 / wi);
+        if (x == 0 || y == 0 || x == wi - 1 || y == hi - 1) && !closed[i] {
+            out_side[i] = true;
+            stack.push(i);
+        }
+    }
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i as i32 % wi, i as i32 / wi);
+        for (u, v) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+            if u >= 0 && v >= 0 && u < wi && v < hi {
+                let j = (v * wi + u) as usize;
+                if !closed[j] && !out_side[j] {
+                    out_side[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+    }
+    out_side.iter().map(|&o| !o).collect()
 }
 
 /// Joined areas of `mask` at least `min` px big: (x0, y0, x1, y1, area).
