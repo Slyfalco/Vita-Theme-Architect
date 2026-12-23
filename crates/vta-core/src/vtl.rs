@@ -16,7 +16,9 @@
 //!     keys x {u32 step, u16 picture, i16 centre x, i16 centre y, u16 w, u16 h, u16 flags}, each
 //!       layer's in turn: from a key's step the layer shows that picture there (flags & 1: it's
 //!       hidden instead), moving in a straight line to the next key's place if that one shows
-//!   then the picture data: each zlib of 256 x RGBA + w*h indices (colour 0 clear)
+//!   then the picture data: each zlib of 256 x RGBA + w*h indices (colour 0 clear); or, when
+//!   w has its top bit set (`BLOCKS`), of the picture in 4 x 4 blocks of 8 bytes, row by row
+//!   (the Vita's own UBC1/DXT1: half a byte a px, no palette; opaque, sides a power of two)
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -206,7 +208,7 @@ impl Layered {
 
     /// What its pictures take on the Vita (a byte a pixel and a palette each).
     pub fn picture_bytes(&self) -> u64 {
-        self.pictures.iter().map(|p| stored_w(p.width()) as u64 * p.height() as u64 + 1024 + PICTURE_OBJECT).sum()
+        self.pictures.iter().map(|p| { let (w, h) = stored_size(p); picture_cost(w, h) }).sum()
     }
 
     /// Its pictures made to fit the Vita: no side over `MAX_SIDE`, and all of them together
@@ -257,36 +259,63 @@ impl Layered {
         let small: Vec<bool> = size.iter().map(|&(w, h)| w * h <= SMALL_PICTURE).collect();
         let top = (0..n).filter(|&i| !whole[i] && !small[i]).map(|i| want[i]).fold(1.0, f64::max);
         let want: Vec<f64> = (0..n).map(|i| if whole[i] { 1e9 } else if small[i] { want[i].max(top) } else { want[i] }).collect();
-        let cost = |c: f64| -> u64 {
-            size.iter()
-                .enumerate()
-                .map(|(i, &(w, h))| {
-                    let k = (c * want[i]).min(most[i]);
-                    let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
-                    stored_w(nw) as u64 * nh as u64 + 1024 + PICTURE_OBJECT
-                })
-                .sum()
-        };
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        while cost(hi) <= bytes && hi < 1e6 && size.iter().enumerate().any(|(i, _)| hi * want[i] < most[i]) {
-            hi *= 2.0;
+        // (a big opaque one - a background - is kept in blocks, twice the px in the same memory,
+        // when the memory is what holds it back: one that fits as sharp as it can be anyway is
+        // kept a byte a px, which loses less)
+        let mut blocks = vec![false; n];
+        let lo = fit_scale(&size, &want, &most, &blocks, bytes);
+        for (i, p) in self.pictures.iter().enumerate() {
+            blocks[i] = p.width() * p.height() >= BLOCKS_FROM && lo * want[i] < most[i] * 0.95 && opaque(p);
         }
-        for _ in 0..40 {
-            let mid = (lo + hi) * 0.5;
-            if cost(mid) <= bytes {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
+        let lo = if blocks.iter().any(|&b| b) { fit_scale(&size, &want, &most, &blocks, bytes) } else { lo };
         for (i, p) in self.pictures.iter_mut().enumerate() {
-            let (w, h) = size[i];
-            let k = (lo * want[i]).min(most[i]);
-            let (nw, nh) = (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1));
-            if (nw, nh) != (w, h) {
+            let (nw, nh) = fitted_size(size[i], (lo * want[i]).min(most[i]), blocks[i]);
+            if (nw, nh) != size[i] {
                 *p = image::imageops::resize(p, nw, nh, image::imageops::FilterType::Triangle);
             }
+            // (as the Vita will show it: blocks lose a little)
+            if in_blocks(p) {
+                *p = unblock(&to_blocks(p), nw, nh);
+            }
         }
+    }
+
+}
+
+/// The common scale (see `Layered::fit_pictures_within`) that puts the pictures within `bytes`,
+/// those marked in `blocks` kept in blocks.
+fn fit_scale(size: &[(u32, u32)], want: &[f64], most: &[f64], blocks: &[bool], bytes: u64) -> f64 {
+    let n = size.len();
+    let fitted = |i: usize, c: f64| -> (u32, u32) { fitted_size(size[i], (c * want[i]).min(most[i]), blocks[i]) };
+    let cost = |c: f64| -> u64 {
+        (0..n)
+            .map(|i| {
+                let (nw, nh) = fitted(i, c);
+                if blocks[i] { picture_cost(nw | BLOCKS, nh) } else { picture_cost(stored_w(nw), nh) }
+            })
+            .sum()
+    };
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    while cost(hi) <= bytes && hi < 1e6 && size.iter().enumerate().any(|(i, _)| hi * want[i] < most[i]) {
+        hi *= 2.0;
+    }
+    for _ in 0..40 {
+        let mid = (lo + hi) * 0.5;
+        if cost(mid) <= bytes {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// A picture of `size` at scale `k`: in blocks, its sides powers of two.
+fn fitted_size((w, h): (u32, u32), k: f64, blocks: bool) -> (u32, u32) {
+    if blocks {
+        (block_side(w as f64 * k, w), block_side(h as f64 * k, h))
+    } else {
+        (((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1))
     }
 }
 
@@ -319,6 +348,62 @@ fn thin(keys: Vec<Key>) -> Vec<Key> {
 /// A picture's width as stored: a multiple of 16 (it's resized to it; drawn at its own size).
 fn stored_w(w: u32) -> u32 {
     w.div_ceil(16).max(1) * 16
+}
+
+/// The picture table's mark (on the width) for a picture kept in blocks.
+pub const BLOCKS: u32 = 0x8000;
+/// The smallest picture (px) the fitting keeps in blocks.
+const BLOCKS_FROM: u32 = 128 * 128;
+
+fn opaque(p: &RgbaImage) -> bool {
+    p.pixels().all(|px| px[3] == 255)
+}
+
+/// Whether `p` is stored in blocks: opaque, its sides powers of two from 16 to `MAX_SIDE`.
+fn in_blocks(p: &RgbaImage) -> bool {
+    let side = |v: u32| v.is_power_of_two() && (16..=MAX_SIDE).contains(&v);
+    side(p.width()) && side(p.height()) && opaque(p)
+}
+
+/// A side for a picture kept in blocks, about `want` px: the nearest power of two (16 to
+/// `MAX_SIDE`), never much over the `own` side it has.
+fn block_side(want: f64, own: u32) -> u32 {
+    let mut s = 16u32;
+    while s < MAX_SIDE && (s * 2) as f64 <= want * 1.41 && s * 2 <= own.next_power_of_two() {
+        s *= 2;
+    }
+    s
+}
+
+/// How `p` is stored: its size in the picture table (the width marked when in blocks).
+fn stored_size(p: &RgbaImage) -> (u32, u32) {
+    if in_blocks(p) { (p.width() | BLOCKS, p.height()) } else { (stored_w(p.width()), p.height()) }
+}
+
+/// What a picture of the table's size (`w` marked or not) takes on the Vita.
+pub fn picture_cost(w: u32, h: u32) -> u64 {
+    if w & BLOCKS != 0 {
+        (w & !BLOCKS) as u64 * h as u64 / 2 + PICTURE_OBJECT
+    } else {
+        w as u64 * h as u64 + 1024 + PICTURE_OBJECT
+    }
+}
+
+/// `p` (sides multiples of 4) in 4 x 4 blocks, row by row.
+fn to_blocks(p: &RgbaImage) -> Vec<u8> {
+    let f = texpresso::Format::Bc1;
+    let (w, h) = (p.width() as usize, p.height() as usize);
+    let mut out = vec![0u8; f.compressed_size(w, h)];
+    f.compress(p.as_raw(), w, h, texpresso::Params::default(), &mut out);
+    out
+}
+
+fn unblock(b: &[u8], w: u32, h: u32) -> RgbaImage {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    texpresso::Format::Bc1.decompress(b, w as usize, h as usize, &mut px);
+    let mut img = RgbaImage::from_raw(w, h, px).unwrap_or_else(|| RgbaImage::new(w, h));
+    img.pixels_mut().for_each(|p| p[3] = 255);
+    img
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
@@ -359,10 +444,14 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
     let mut data = Vec::new();
     for p in &v.pictures {
         let (w, h) = p.dimensions();
-        let sw = stored_w(w);
-        let img = if sw != w { image::imageops::resize(p, sw, h, image::imageops::FilterType::Triangle) } else { p.clone() };
-        let mut raw = Vec::with_capacity(1024 + (sw * h) as usize);
-        indexed(&img, &mut raw);
+        let (sw, _) = stored_size(p);
+        let mut raw = Vec::new();
+        if sw & BLOCKS != 0 {
+            raw = to_blocks(p);
+        } else {
+            let img = if sw != w { image::imageops::resize(p, sw, h, image::imageops::FilterType::Triangle) } else { p.clone() };
+            indexed(&img, &mut raw);
+        }
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
         z.write_all(&raw).map_err(|e| e.to_string())?;
         let packed = z.finish().map_err(|e| e.to_string())?;
@@ -480,6 +569,14 @@ pub fn read(path: &Path) -> Option<Layered> {
         let packed = b.get(data + off..data + off + n)?;
         let mut raw = Vec::new();
         flate2::read::ZlibDecoder::new(packed).read_to_end(&mut raw).ok()?;
+        if pw & BLOCKS != 0 {
+            let pw = pw & !BLOCKS;
+            if raw.len() != (pw * ph / 2) as usize {
+                return None;
+            }
+            pictures.push(unblock(&raw, pw, ph));
+            continue;
+        }
         if raw.len() != 1024 + (pw * ph) as usize {
             return None;
         }
@@ -512,7 +609,8 @@ pub fn read(path: &Path) -> Option<Layered> {
     Some(Layered { w, h, fps, count, loop_start, pictures, layers, timing })
 }
 
-/// The size of each picture in a `.vtl` (headers only: nothing unpacked).
+/// The size of each picture in a `.vtl` as its table has it (the width marked `BLOCKS` for one
+/// kept in blocks; `picture_cost` reads it), headers only: nothing unpacked.
 pub fn picture_sizes(path: &Path) -> Option<Vec<(u32, u32)>> {
     use std::io::{Seek, SeekFrom};
     let mut f = std::fs::File::open(path).ok()?;

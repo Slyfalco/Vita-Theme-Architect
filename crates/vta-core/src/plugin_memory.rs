@@ -210,8 +210,8 @@ pub fn effect_cost(node: &XmlNode, file: &dyn Fn(&str) -> Option<PathBuf>) -> Co
             let (np, nl, nk) = (num(24, 2), num(26, 2), num(28, 4));
             let meta = round4k(np * 24 + nl * 10 + nk * 16 + 64);
             // (and, while they unpack, the plugin's working memory)
-            c.own = round4k(sizes.iter().map(|&(w, h)| w as u64 * h as u64 + 1024 + crate::vtl::PICTURE_OBJECT).sum::<u64>() + OWN_SLACK) + meta + crate::vtl::UNPACK_BYTES;
-            c.block = sizes.iter().map(|&(w, h)| w as u64 * h as u64 + 1024 + crate::vtl::PICTURE_OBJECT).max();
+            c.own = round4k(sizes.iter().map(|&(w, h)| crate::vtl::picture_cost(w, h)).sum::<u64>() + OWN_SLACK) + meta + crate::vtl::UNPACK_BYTES;
+            c.block = sizes.iter().map(|&(w, h)| crate::vtl::picture_cost(w, h)).max();
         }
         "png" if stream => {
             let Some((w, h, ..)) = png_header(&bytes) else {
