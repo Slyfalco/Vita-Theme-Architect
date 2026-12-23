@@ -1798,6 +1798,87 @@ fn take_apart_shot(
         None
     };
     let on_fixed = |x: u32, y: u32| around.as_ref().is_some_and(|f| f.get_pixel(x, y)[3] > 0);
+    // (where something is in a good share of the frames - someone talking to the camera, the
+    // camera still - the background's middle value there is them, smeared, and what moves shows
+    // only as bits where they differ from it, each from another moment: that whole place is a
+    // moving part in every frame, so they're whole)
+    const CELL: u32 = 4;
+    let (gw, gh) = (pw / CELL, ph / CELL);
+    let busy: Option<Vec<bool>> = {
+        let mut hits = vec![0u32; (gw * gh) as usize];
+        let mut sums = vec![0u32; (gw * gh) as usize];
+        let mut frames = 0u32;
+        let (bright, usual) = brightness(big.iter());
+        for (fi, f) in big.iter().enumerate().filter(|(fi, _)| (bright[*fi] - usual).abs() <= 12) {
+            frames += 1;
+            for gy in 0..gh {
+                for gx in 0..gw {
+                    let (x, y) = (gx * CELL + CELL / 2, gy * CELL + CELL / 2);
+                    if on_fixed(x, y) {
+                        continue;
+                    }
+                    let c = cam[fi];
+                    let px = ((c.s * (x as f32 + 0.5) + c.tx - x0) / ps) as i32;
+                    let py = ((c.s * (y as f32 + 0.5) + c.ty - y0) / ps) as i32;
+                    let (p, q) = (f.get_pixel(x, y), plate.get_pixel(px.clamp(0, cw as i32 - 1) as u32, py.clamp(0, ch as i32 - 1) as u32));
+                    let d = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum::<i32>();
+                    hits[(gy * gw + gx) as usize] += (d > 60) as u32;
+                    sums[(gy * gw + gx) as usize] += d as u32;
+                }
+            }
+        }
+        // (often off it by a lot, or always off it a fair way: the middle value of something
+        // moving all the time is a smear it's rarely far from)
+        let m: Vec<bool> = hits.iter().zip(&sums).map(|(&h, &d)| frames >= 4 && (h * 100 >= frames * 35 || d >= frames * 70)).collect();
+        let m = grow_mask(&solid_mask(&open_mask(&m, gw, gh, 1), gw, gh, 3), gw, gh, 1);
+        let set = m.iter().filter(|&&b| b).count();
+        (set * 100 >= m.len() && set * 5 <= m.len() * 4).then_some(m)
+    };
+    // (a quarter of the screen or more: something fills it - a face up close - and it's there
+    // whole in every frame, however little of it a frame has far off the smear)
+    let fills = busy.as_ref().is_some_and(|b| b.iter().filter(|&&b| b).count() * 4 >= b.len());
+    // (there the background is one frame - the one most like the middle value - not each px's
+    // middle value, which is pieces of many moments of it with seams between them)
+    if let Some(b) = busy.as_ref().filter(|_| fills) {
+        let cell = |x: u32, y: u32| b[((y / CELL).min(gh - 1) * gw + (x / CELL).min(gw - 1)) as usize];
+        let at = |fi: usize, x: u32, y: u32| {
+            let c = cam[fi];
+            let px = ((c.s * (x as f32 + 0.5) + c.tx - x0) / ps) as i32;
+            let py = ((c.s * (y as f32 + 0.5) + c.ty - y0) / ps) as i32;
+            *plate.get_pixel(px.clamp(0, cw as i32 - 1) as u32, py.clamp(0, ch as i32 - 1) as u32)
+        };
+        let (bright, usual) = brightness(big.iter());
+        let best = (0..n)
+            .filter(|&fi| (bright[fi] - usual).abs() <= 12)
+            .min_by_key(|&fi| {
+                let mut d = 0u64;
+                for y in (0..ph).step_by(4) {
+                    for x in (0..pw).step_by(4) {
+                        if cell(x, y) && !on_fixed(x, y) {
+                            let (p, q) = (big[fi].get_pixel(x, y), at(fi, x, y));
+                            d += (0..3).map(|c| (p[c] as i32 - q[c] as i32).unsigned_abs() as u64).sum::<u64>();
+                        }
+                    }
+                }
+                d
+            });
+        if let Some(k) = best {
+            let c = cam[k];
+            let mut put = Vec::new();
+            for y in 0..ch {
+                for x in 0..cw {
+                    let (wx, wy) = (x0 + (x as f32 + 0.5) * ps, y0 + (y as f32 + 0.5) * ps);
+                    let (fx, fy) = ((wx - c.tx) / c.s, (wy - c.ty) / c.s);
+                    if fx >= 0.0 && fy >= 0.0 && fx < pw as f32 && fy < ph as f32 && cell(fx as u32, fy as u32) && !on_fixed(fx as u32, fy as u32) {
+                        put.push((x, y, *big[k].get_pixel(fx as u32, fy as u32)));
+                    }
+                }
+            }
+            for (x, y, p) in put {
+                plate.put_pixel(x, y, p);
+            }
+        }
+    }
     // the moving parts: what differs from the background in each frame, each piece followed
     // only while it's there frame after frame (one piece to one piece: two figures walking side
     // by side can't swap or turn into one), its look cut out of that frame
@@ -1849,42 +1930,6 @@ fn take_apart_shot(
         let (g, o) = lit[fi];
         image::Rgba([0, 1, 2].map(|c| (q[c] as f32 * g[c] + o[c]).round().clamp(0.0, 255.0) as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap())
     };
-    // (where something is in a good share of the frames - someone talking to the camera, the
-    // camera still - the background's middle value there is them, smeared, and what moves shows
-    // only as bits where they differ from it, each from another moment: that whole place is a
-    // moving part in every frame, so they're whole)
-    const CELL: u32 = 4;
-    let (gw, gh) = (pw / CELL, ph / CELL);
-    let busy: Option<Vec<bool>> = {
-        let mut hits = vec![0u32; (gw * gh) as usize];
-        let mut sums = vec![0u32; (gw * gh) as usize];
-        let mut frames = 0u32;
-        let (bright, usual) = brightness(big.iter());
-        for (fi, f) in big.iter().enumerate().filter(|(fi, _)| (bright[*fi] - usual).abs() <= 12) {
-            frames += 1;
-            for gy in 0..gh {
-                for gx in 0..gw {
-                    let (x, y) = (gx * CELL + CELL / 2, gy * CELL + CELL / 2);
-                    if on_fixed(x, y) {
-                        continue;
-                    }
-                    let (p, q) = (f.get_pixel(x, y), behind_raw(fi, x, y));
-                    let d = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum::<i32>();
-                    hits[(gy * gw + gx) as usize] += (d > 60) as u32;
-                    sums[(gy * gw + gx) as usize] += d as u32;
-                }
-            }
-        }
-        // (often off it by a lot, or always off it a fair way: the middle value of something
-        // moving all the time is a smear it's rarely far from)
-        let m: Vec<bool> = hits.iter().zip(&sums).map(|(&h, &d)| frames >= 4 && (h * 100 >= frames * 35 || d >= frames * 70)).collect();
-        let m = grow_mask(&solid_mask(&open_mask(&m, gw, gh, 1), gw, gh, 3), gw, gh, 1);
-        let set = m.iter().filter(|&&b| b).count();
-        (set * 100 >= m.len() && set * 5 <= m.len() * 4).then_some(m)
-    };
-    // (a quarter of the screen or more: something fills it - a face up close - and it's there
-    // whole in every frame, however little of it a frame has far off the smear)
-    let fills = busy.as_ref().is_some_and(|b| b.iter().filter(|&&b| b).count() * 4 >= b.len());
     struct Seen {
         fi: usize,
         cx: f32,
@@ -1932,6 +1977,11 @@ fn take_apart_shot(
         lit_used[fi] = lit_on;
         // (a flash or a fade changes most of the picture: it isn't something moving)
         // (the parts go on through it: picked up again after, and shown where they were heading)
+        // (what fills the screen isn't counted: it changes all the time without being a flash)
+        let changed = match busy.as_ref().filter(|_| fills && !lit_on) {
+            Some(b) => (0..ph).flat_map(|y| (0..pw).map(move |x| (x, y))).filter(|&(x, y)| mask[(y * pw + x) as usize] && !b[((y / CELL).min(gh - 1) * gw + (x / CELL).min(gw - 1)) as usize]).count() as u32,
+            None => changed,
+        };
         if changed > pw * ph * 2 / 5 {
             washed[fi] = true;
             continue;
@@ -1941,7 +1991,9 @@ fn take_apart_shot(
         // (what the camera follows is a thing all of it, even where it looks like what the
         // background has there - which, behind it, is mostly itself; not in a fade or a flash,
         // where what's round it, cut out in that light, would get the light again over it)
-        if !lit_on && (follow.is_some() || busy.is_some()) {
+        // (what fills the screen, in any light: coming close it changes the whole picture's
+        // light without being a flash)
+        if (!lit_on || fills) && (follow.is_some() || busy.is_some()) {
             // (the busy place only near what this frame has there: a window dragged across it
             // isn't joined to all of it, too big then to be a part)
             let near = busy.as_ref().map(|b| {
@@ -1963,7 +2015,7 @@ fn take_apart_shot(
             });
             for y in 0..ph {
                 for x in 0..pw {
-                    let here = follow.as_ref().is_some_and(|fl| fl.at(fi, x, y)) || near.as_ref().is_some_and(|b| b[((y / CELL).min(gh - 1) * gw + (x / CELL).min(gw - 1)) as usize]);
+                    let here = follow.as_ref().is_some_and(|fl| !lit_on && fl.at(fi, x, y)) || near.as_ref().is_some_and(|b| b[((y / CELL).min(gh - 1) * gw + (x / CELL).min(gw - 1)) as usize]);
                     if here && !on_fixed(x, y) {
                         mask[(y * pw + x) as usize] = true;
                     }
@@ -1973,7 +2025,9 @@ fn take_apart_shot(
         // (a thing is whole: where it happens to look like the background behind it - dark
         // clothes on dark ground - it's still there, not see-through and not split in pieces that
         // each go their own way)
-        let whole = solid_mask(&mask, pw, ph, 4);
+        // (something filling the screen: the frame is it, all of it but what stays put on the
+        // screen - what little the background shows round it would be pieces of other moments)
+        let whole = if fills { (0..pw * ph).map(|i| !on_fixed(i % pw, i / pw)).collect() } else { solid_mask(&mask, pw, ph, 4) };
         let inner = shrink_mask(&whole, pw, ph, 2);
         let mut here: Vec<Seen> = Vec::new();
         let (label, found) = labelled(&whole, pw, ph);
@@ -1981,7 +2035,7 @@ fn take_apart_shot(
             // (nor is anything nearly as big as the screen, unless something fills it: a face up
             // close is one thing, not the bits of it under a quarter of the screen, each from
             // another moment)
-            if blob.4 < 240 || blob.4 > if fills { pw * ph * 9 / 10 } else { pw * ph / 4 } {
+            if blob.4 < 240 || blob.4 > if fills { pw * ph } else { pw * ph / 4 } {
                 continue;
             }
             // (a few px round it: what the clean-up took off its edges)
