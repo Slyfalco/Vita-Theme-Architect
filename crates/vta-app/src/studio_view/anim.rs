@@ -966,7 +966,7 @@ pub(super) fn add_options(kind: &str) -> Vec<StudioExample> {
             o("frames", "Frame animation", "Pictures shown one after another, like a flip book (up to 24).", Look::Frames),
             o("backdrop", "Full-screen picture", "A picture behind the page picture, in the wave's place.", Look::Backdrop),
             o("video", "Video", "A video clip, turned into one the Vita can play behind the page.", Look::Video),
-            o("rebuild", "Video to layers", "Experimental. Pulls a still background, moving parts and their paths out of a video.", Look::Layers),
+            o("rebuild", "Video to layers", "Experimental, best on simple clips. Pulls a still background and moving parts out of a video.", Look::Layers),
             ]);
             out
         }

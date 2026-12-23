@@ -978,8 +978,10 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     // (the parts' looks share what's left of the pictures once each scene has its background,
     // what stays put and room for the flashes' colours)
     let looks = (MAX_PICTURES - MAX_TINTS - 2 * n_shots) / n_shots;
-    let take = |f: &[usize], mode: HudMode, pictures: &mut Vec<RgbaImage>, p0: f32, p1: f32| -> Result<Taken, String> {
+    let take = |f: &[usize], mode: HudMode, pictures: &mut Vec<RgbaImage>, p0: f32, p1: f32, inner: bool| -> Result<Taken, String> {
         let sub = |x: f32| p0 + (p1 - p0) * x;
+        let quiet = |_: f32| {};
+        let shown: &(dyn Fn(f32) + Sync) = if inner { &|x| progress(sub(x)) } else { &quiet };
         let mut st: Vec<Move> = f.iter().map(|&k| step[k]).collect();
         st[0] = Move::NONE;
         let steps: Vec<u32> = f.iter().map(|&k| k as u32).collect();
@@ -987,14 +989,29 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let together = f[f.len() - 1] - f[0] + 1 == f.len();
         let gathered: Vec<RgbaImage> = if together { Vec::new() } else { f.iter().map(|&k| big[k].clone()).collect() };
         let frames = if together { &big[f[0]..=f[f.len() - 1]] } else { &gathered[..] };
-        take_apart_shot(frames, &st, &steps, looks.max(2), pictures, mode, &|x| progress(sub(x)), cancel)
+        take_apart_shot(frames, &st, &steps, looks.max(2), pictures, mode, shown, cancel)
+    };
+    // (several scenes are taken apart side by side, each into pictures of its own, then put
+    // together in order: the same result as one after another. The bar moves on as each is done)
+    use rayon::prelude::*;
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let one_done = |b0: f32, b1: f32| {
+        let d = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        progress(b0 + b1 * d as f32 / n_shots as f32);
     };
     // (the HUD: what each scene finds, then what they agree on; one scene keeps what it finds)
     let hud = if n_shots >= 2 {
         let mut found = Vec::new();
-        for (si, f) in segs.iter().enumerate() {
-            let p0 = 0.35 + 0.15 * si as f32 / n_shots as f32;
-            if let Taken::Hud(m) = take(f, HudMode::FindOnly, &mut pictures, p0, p0)? {
+        let all: Vec<Result<Taken, String>> = segs
+            .par_iter()
+            .map(|f| {
+                let t = take(f, HudMode::FindOnly, &mut Vec::new(), 0.0, 0.0, false);
+                one_done(0.35, 0.15);
+                t
+            })
+            .collect();
+        for r in all {
+            if let Taken::Hud(m) = r? {
                 found.push(m);
             }
         }
@@ -1005,14 +1022,35 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     // (where each scene shows it: a scene it's gone from or only partly in has its scenery
     // there taken apart like the rest)
     let shown = hud.as_ref().map(|h| hud_by_shot(h, &segs, &big)).unwrap_or_default();
-    for (si, f) in segs.iter().enumerate() {
-        let (b0, b1) = if n_shots >= 2 { (0.5, 0.5) } else { (0.35, 0.65) };
-        let p0 = b0 + b1 * si as f32 / n_shots as f32;
-        let p1 = b0 + b1 * (si + 1) as f32 / n_shots as f32;
-        let mode = if n_shots >= 2 { HudMode::Given(shown.get(si).and_then(|m| m.as_ref())) } else { HudMode::Find };
-        if let Taken::Shot(shot) = take(f, mode, &mut pictures, p0, p1)? {
-            shots.push(shot);
+    if n_shots >= 2 {
+        done.store(0, std::sync::atomic::Ordering::Relaxed);
+        let all: Vec<Result<(Taken, Vec<RgbaImage>), String>> = segs
+            .par_iter()
+            .enumerate()
+            .map(|(si, f)| {
+                let mut own = Vec::new();
+                let t = take(f, HudMode::Given(shown.get(si).and_then(|m| m.as_ref())), &mut own, 0.0, 0.0, false)?;
+                one_done(0.5, 0.5);
+                Ok((t, own))
+            })
+            .collect();
+        for r in all {
+            if let (Taken::Shot(mut shot), own) = r? {
+                // (its pictures after the scenes before it)
+                let off = pictures.len();
+                shot.plate += off;
+                for f in shot.fixed.iter_mut() {
+                    f.0 += off;
+                }
+                for k in shot.parts.iter_mut().chain(shot.overlay.iter_mut()).flat_map(|p| p.keys.iter_mut()) {
+                    k.picture += off;
+                }
+                pictures.extend(own);
+                shots.push(shot);
+            }
         }
+    } else if let Taken::Shot(shot) = take(&segs[0], HudMode::Find, &mut pictures, 0.35, 1.0, true)? {
+        shots.push(shot);
     }
     let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures };
     if let Some(h) = &hud {
