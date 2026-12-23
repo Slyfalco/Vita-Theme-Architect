@@ -996,24 +996,25 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
                 found.push(m);
             }
         }
-        let middles: Vec<usize> = segs.iter().map(|f| f[f.len() / 2]).collect();
-        agree_hud(&found, &middles, &big)
+        agree_hud(&found, &segs, &big)
     } else {
         None
     };
-    let mask = hud.as_ref().map(|h| hud_mask(h, big[0].width(), big[0].height()));
+    // (where each scene shows it: a scene it's gone from or only partly in has its scenery
+    // there taken apart like the rest)
+    let shown = hud.as_ref().map(|h| hud_by_shot(h, &segs, &big)).unwrap_or_default();
     for (si, f) in segs.iter().enumerate() {
         let (b0, b1) = if n_shots >= 2 { (0.5, 0.5) } else { (0.35, 0.65) };
         let p0 = b0 + b1 * si as f32 / n_shots as f32;
         let p1 = b0 + b1 * (si + 1) as f32 / n_shots as f32;
-        let mode = if n_shots >= 2 { HudMode::Given(mask.as_ref()) } else { HudMode::Find };
+        let mode = if n_shots >= 2 { HudMode::Given(shown.get(si).and_then(|m| m.as_ref())) } else { HudMode::Find };
         if let Taken::Shot(shot) = take(f, mode, &mut pictures, p0, p1)? {
             shots.push(shot);
         }
     }
     let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures };
     if let Some(h) = &hud {
-        hud_pictures(&mut r, &big, h);
+        hud_pictures(&mut r, h, &shown);
     }
     // 3. a flash or a fade (the whole picture lighter, darker or another colour for a moment):
     // the layers as they are, with a see-through colour over them matched to that step
@@ -1075,11 +1076,15 @@ struct Hud {
     on: Vec<bool>,
     /// What it encloses (a map turning in its ring): shown as one frame had it.
     held: Vec<bool>,
+    /// What its outline closes round (of `held`): it changes, so whether it's there in a scene
+    /// is whether its outline is.
+    inner: Vec<bool>,
     /// Its pieces (x0, y0, x1, y1, area), each a picture of its own.
     pieces: Vec<(u32, u32, u32, u32, u32)>,
 }
 
-fn agree_hud(found: &[Option<RgbaImage>], middles: &[usize], big: &[RgbaImage]) -> Option<Hud> {
+fn agree_hud(found: &[Option<RgbaImage>], segs: &[Vec<usize>], big: &[RgbaImage]) -> Option<Hud> {
+    let middles: Vec<usize> = segs.iter().map(|f| f[f.len() / 2]).collect();
     let (w, h) = big[0].dimensions();
     let n = (w * h) as usize;
     let mut votes = vec![0u16; n];
@@ -1132,6 +1137,59 @@ fn agree_hud(found: &[Option<RgbaImage>], middles: &[usize], big: &[RgbaImage]) 
         hud[i] = true;
         held[i] = true;
     }
+    // (a solid shape found fixed to the screen in a third of the scenes or more, that most
+    // frames of most scenes show alike, not too big, is the HUD whole: a map whose roads turn
+    // in it agrees between them only in bits too small to keep (one frame of each scene has
+    // roads somewhere else). It's shown as one frame had it, there in a scene when the rest of
+    // the HUD is. A figure that stood at the same place in a few scenes isn't in most of them)
+    // (the usual colour of each px over the clip, and in how many scenes most frames show it)
+    let (bright, usual) = brightness(big.iter());
+    let picks: Vec<Vec<usize>> = segs
+        .iter()
+        .map(|f| {
+            let ok: Vec<usize> = f.iter().copied().filter(|&k| (bright[k] - usual).abs() <= 12).collect();
+            let ok = if ok.is_empty() { f.clone() } else { ok };
+            ok.iter().copied().step_by((ok.len() / 6).max(1)).collect()
+        })
+        .collect();
+    let all: Vec<usize> = picks.iter().flatten().copied().collect();
+    let mut vals: Vec<u8> = Vec::with_capacity(all.len());
+    let voted: Vec<bool> = (0..n)
+        .map(|i| {
+            if votes[i] * 3 < found_in {
+                return false;
+            }
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let mid = [0, 1, 2].map(|c| {
+                vals.clear();
+                vals.extend(all.iter().map(|&k| big[k].get_pixel(x, y)[c]));
+                let m = vals.len() / 2;
+                *vals.select_nth_unstable(m).1 as i32
+            });
+            let near = |k: usize| {
+                let p = big[k].get_pixel(x, y);
+                (0..3).map(|c| (p[c] as i32 - mid[c]).abs()).sum::<i32>() <= 60
+            };
+            let scenes = picks.iter().filter(|p| p.iter().filter(|&&k| near(k)).count() * 2 >= p.len()).count();
+            scenes >= 3 && scenes * 3 >= picks.len() * 2
+        })
+        .collect();
+    // (in bits where its insides cover a px in most frames of some scenes: gaps closed)
+    let voted = solid_mask(&open_mask(&voted, w, h, 1), w, h, 8);
+    let (label, shapes) = labelled(&voted, w, h);
+    for (bi, b) in shapes.iter().enumerate().filter(|(_, b)| b.4 >= 1500) {
+        let this: Vec<bool> = label.iter().map(|&l| l == bi as u32 + 1).collect();
+        let (set, fill) = hull_of(&this, w, b);
+        if set * 100 < fill.len() * 80 || fill.len() > n / 12 {
+            continue;
+        }
+        // (the shape itself: what its hull adds round it is the scene)
+        for i in (0..n).filter(|&i| this[i]) {
+            hud[i] = true;
+            held[i] = true;
+        }
+    }
+    let inner = held.clone();
     if !hud.iter().any(|&b| b) {
         return None;
     }
@@ -1162,68 +1220,156 @@ fn agree_hud(found: &[Option<RgbaImage>], middles: &[usize], big: &[RgbaImage]) 
             }
         }
     }
-    Some(Hud { on: hud, held, pieces })
+    Some(Hud { on: hud, held, inner, pieces })
 }
 
-/// The HUD as a mask over the screen (alpha 255 where it is).
-fn hud_mask(hud: &Hud, w: u32, h: u32) -> RgbaImage {
-    hud_mask_of(&hud.on, w, h)
-}
-
-fn hud_mask_of(on: &[bool], w: u32, h: u32) -> RgbaImage {
-    let mut mask = RgbaImage::new(w, h);
-    for (i, _) in on.iter().enumerate().filter(|(_, &b)| b) {
-        mask.put_pixel(i as u32 % w, i as u32 / w, image::Rgba([255, 255, 255, 255]));
-    }
-    mask
-}
-
-/// Each scene's pictures of the HUD's pieces, as its own frames mostly have them (what the HUD
-/// encloses as one frame had it), a piece that looks the same as in an earlier scene showing
-/// that scene's picture; moving parts that are mostly the HUD's place dropped.
-fn hud_pictures(r: &mut Rebuilt, big: &[RgbaImage], hud: &Hud) {
+/// The HUD as each scene shows it (`segs`: each scene's frames), a picture over the screen
+/// (clear where it isn't): a HUD can be gone for a moment (a flash, a cut scene) or tinted by
+/// the light round it (it's see-through), so where it is in a scene is where that scene looks
+/// like the HUD of the longest one with its colours shifted - what the scene has there taken
+/// as it has it; what the HUD encloses is the longest scene's frame shifted the same way (one
+/// picture of the map, not a blur of it turning, and no other one showing through)
+fn hud_by_shot(hud: &Hud, segs: &[Vec<usize>], big: &[RgbaImage]) -> Vec<Option<RgbaImage>> {
     let (w, h) = big[0].dimensions();
-    let (pieces, held) = (&hud.pieces, &hud.held);
-    let hud = &hud.on;
+    let px: Vec<usize> = (0..hud.on.len()).filter(|&i| hud.on[i]).collect();
+    // (each scene's usual look of each of those px, flashes left out)
+    let usual_of = |f: &[usize]| -> Vec<[f32; 3]> {
+        let frames: Vec<&RgbaImage> = f.iter().map(|&k| &big[k]).collect();
+        let (bright, usual) = brightness(frames.iter().copied());
+        let steady: Vec<&RgbaImage> = frames.iter().zip(&bright).filter(|(_, b)| (**b - usual).abs() <= 12).map(|(f, _)| *f).collect();
+        let use_frames = if steady.is_empty() { &frames } else { &steady };
+        let mut vals: Vec<u8> = Vec::with_capacity(use_frames.len());
+        px.iter()
+            .map(|&i| {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                [0, 1, 2].map(|c| {
+                    vals.clear();
+                    vals.extend(use_frames.iter().map(|f| f.get_pixel(x, y)[c]));
+                    let k = vals.len() / 2;
+                    *vals.select_nth_unstable(k).1 as f32
+                })
+            })
+            .collect()
+    };
+    let Some(longest) = (0..segs.len()).max_by_key(|&s| segs[s].len()) else { return Vec::new() };
+    let one = segs[longest][segs[longest].len() / 2];
+    let mut base = usual_of(&segs[longest]);
+    for (j, &i) in px.iter().enumerate() {
+        if hud.held[i] {
+            let p = big[one].get_pixel(i as u32 % w, i as u32 / w);
+            base[j] = [p[0] as f32, p[1] as f32, p[2] as f32];
+        }
+    }
+    // (which piece each px is in: each piece has its own light)
+    let mut piece_of = vec![usize::MAX; hud.on.len()];
+    for (pi, b) in hud.pieces.iter().enumerate() {
+        for y in b.1..=b.3 {
+            for x in b.0..=b.2 {
+                let i = (y * w + x) as usize;
+                if piece_of[i] == usize::MAX {
+                    piece_of[i] = pi;
+                }
+            }
+        }
+    }
+    let mut of_piece: Vec<Vec<usize>> = vec![Vec::new(); hud.pieces.len()];
+    for (j, &i) in px.iter().enumerate() {
+        if piece_of[i] != usize::MAX {
+            of_piece[piece_of[i]].push(j);
+        }
+    }
+    segs.iter()
+        .map(|f| {
+            let seen = usual_of(f);
+            let mut there = vec![false; hud.on.len()];
+            let mut fits = vec![[(1f32, 0f32); 3]; hud.pieces.len()];
+            for (pi, js) in of_piece.iter().enumerate() {
+                // (the shift: each colour as gain x the longest scene's + offset, fitted to the
+                // px that fit it best, twice, so what isn't the HUD there doesn't pull it; not to
+                // what it encloses, which changes anyway; too few to go by: none)
+                let mut use_px: Vec<usize> = js.iter().copied().filter(|&j| !hud.inner[px[j]]).collect();
+                if use_px.len() < 30 {
+                    continue;
+                }
+                let fit_from = use_px.len();
+                let mut fit = [(1f32, 0f32); 3];
+                for round in 0..2 {
+                    for c in 0..3 {
+                        let k = use_px.len() as f32;
+                        let (mb, ms) = (use_px.iter().map(|&j| base[j][c]).sum::<f32>() / k, use_px.iter().map(|&j| seen[j][c]).sum::<f32>() / k);
+                        let (mut num, mut den) = (0f32, 0f32);
+                        for &j in &use_px {
+                            num += (base[j][c] - mb) * (seen[j][c] - ms);
+                            den += (base[j][c] - mb) * (base[j][c] - mb);
+                        }
+                        let g = (num / den.max(1.0)).clamp(0.3, 3.0);
+                        fit[c] = (g, ms - g * mb);
+                    }
+                    if round == 0 {
+                        let off = |j: usize| (0..3).map(|c| (fit[c].0 * base[j][c] + fit[c].1 - seen[j][c]).abs()).sum::<f32>();
+                        use_px.sort_by(|&a, &b| off(a).total_cmp(&off(b)));
+                        use_px.truncate(fit_from * 7 / 10);
+                    }
+                }
+                // (a shift too small to see is none: the scene shows the same picture as others)
+                if fit.iter().all(|&(g, o)| (g - 1.0).abs() < 0.08 && (o + (g - 1.0) * 128.0).abs() < 8.0) {
+                    fit = [(1.0, 0.0); 3];
+                }
+                fits[pi] = fit;
+            }
+            let shifted = |j: usize| {
+                let fit = fits.get(piece_of[px[j]]).copied().unwrap_or([(1.0, 0.0); 3]);
+                [0, 1, 2].map(|c| (fit[c].0 * base[j][c] + fit[c].1).clamp(0.0, 255.0))
+            };
+            for (j, &i) in px.iter().enumerate() {
+                let s = shifted(j);
+                there[i] = !hud.inner[i] && (0..3).map(|c| (s[c] - seen[j][c]).abs()).sum::<f32>() <= 48.0;
+            }
+            let mut there = open_mask(&there, w, h, 1);
+            // (a piece mostly not there isn't there: what's left of it is the scene looking like
+            // it by chance; what it encloses is there when it is)
+            for js in &of_piece {
+                let all = js.iter().filter(|&&j| !hud.inner[px[j]]).count();
+                let on = js.iter().filter(|&&j| there[px[j]]).count();
+                for &j in js {
+                    let i = px[j];
+                    there[i] = on * 10 >= all * 4 && (there[i] || hud.inner[i]);
+                }
+            }
+            if !there.iter().any(|&b| b) {
+                return None;
+            }
+            let mut img = RgbaImage::new(w, h);
+            for (j, &i) in px.iter().enumerate() {
+                if there[i] {
+                    let v = if hud.held[i] { shifted(j) } else { seen[j] };
+                    img.put_pixel(i as u32 % w, i as u32 / w, image::Rgba([v[0].round() as u8, v[1].round() as u8, v[2].round() as u8, 255]));
+                }
+            }
+            Some(img)
+        })
+        .collect()
+}
+
+/// Each scene's pictures of the HUD's pieces (`shown`: as `hud_by_shot` has it for each scene),
+/// a piece that looks the same as in an earlier scene showing that scene's picture; moving
+/// parts that are mostly the HUD's place dropped.
+fn hud_pictures(r: &mut Rebuilt, hud: &Hud, shown: &[Option<RgbaImage>]) {
+    let pieces = &hud.pieces;
     // (the pictures the scenes were made with give way to these)
     for s in r.shots.iter_mut() {
         s.fixed.clear();
     }
     drop_unused(r);
-    let one = r.shots.iter().max_by_key(|s| s.steps.len()).map(|s| s.steps[s.steps.len() / 2] as usize).unwrap_or(0);
-    let around = grow(&hud_mask_of(hud, w, h), 8);
     // (a piece that looks the same as in an earlier scene shows that scene's picture)
     let mut made: Vec<Vec<(usize, i32, i32)>> = vec![Vec::new(); pieces.len()];
-    let mut vals: Vec<u8> = Vec::new();
     for si in 0..r.shots.len() {
-        let frames: Vec<&RgbaImage> = r.shots[si].steps.iter().map(|&k| &big[k as usize]).collect();
-        let (bright, usual) = brightness(frames.iter().copied());
-        let steady: Vec<&RgbaImage> = frames.iter().zip(&bright).filter(|(_, b)| (**b - usual).abs() <= 12).map(|(f, _)| *f).collect();
-        let use_frames = if steady.is_empty() { &frames } else { &steady };
+        let Some(Some(on)) = shown.get(si) else { continue };
+        let (w, h) = on.dimensions();
+        let around = grow(on, 8);
         let mut fixed = Vec::new();
         for (pi, b) in pieces.iter().enumerate() {
-            let (pw, ph) = (b.2 - b.0 + 1, b.3 - b.1 + 1);
-            let mut img = RgbaImage::new(pw, ph);
-            for y in b.1..=b.3 {
-                for x in b.0..=b.2 {
-                    if !hud[(y * w + x) as usize] {
-                        continue;
-                    }
-                    let mut m = [0u8, 0, 0, 255];
-                    if held[(y * w + x) as usize] {
-                        let p = big[one].get_pixel(x, y);
-                        m = [p[0], p[1], p[2], 255];
-                    } else {
-                        for c in 0..3 {
-                            vals.clear();
-                            vals.extend(use_frames.iter().map(|f| f.get_pixel(x, y)[c]));
-                            let k = vals.len() / 2;
-                            m[c] = *vals.select_nth_unstable(k).1;
-                        }
-                    }
-                    img.put_pixel(x - b.0, y - b.1, image::Rgba(m));
-                }
-            }
+            let img = image::imageops::crop_imm(on, b.0, b.1, b.2 - b.0 + 1, b.3 - b.1 + 1).to_image();
             let Some((img, cx, cy)) = crop_to_content(img) else { continue };
             let (x, y) = ((b.0 + cx) as i32, (b.1 + cy) as i32);
             let like = |q: &RgbaImage| -> f32 {
@@ -1641,6 +1787,16 @@ fn take_apart_shot(
         // (where only the HUD was ever seen: filled in from round it, not left black)
         fill_holes(&mut plate, 24);
     }
+    // what the camera follows (a figure kept near the same place on the screen while the world
+    // goes by) covers the same place in the scene for much of the scene, so the background's
+    // middle value there is the figure, smeared, and the figure itself would only come out
+    // where it differs from that - see-through, in pieces: where it is, it's a moving part whole
+    let follow = if panning && n >= 4 {
+        let (bright, usual) = brightness(big.iter());
+        followed(&greys, &cam, &bright, usual, pw, ph)
+    } else {
+        None
+    };
     let on_fixed = |x: u32, y: u32| around.as_ref().is_some_and(|f| f.get_pixel(x, y)[3] > 0);
     // the moving parts: what differs from the background in each frame, each piece followed
     // only while it's there frame after frame (one piece to one piece: two figures walking side
@@ -1745,7 +1901,19 @@ fn take_apart_shot(
             continue;
         }
         // (thin lines aren't things: rain, sparks, a seam where the background is a px out)
-        let mask = open_mask(&mask, pw, ph, 2);
+        let mut mask = open_mask(&mask, pw, ph, 2);
+        // (what the camera follows is a thing all of it, even where it looks like what the
+        // background has there - which, behind it, is mostly itself; not in a fade or a flash,
+        // where what's round it, cut out in that light, would get the light again over it)
+        if let Some(fl) = follow.as_ref().filter(|_| !lit_on) {
+            for y in 0..ph {
+                for x in 0..pw {
+                    if fl.at(fi, x, y) && !on_fixed(x, y) {
+                        mask[(y * pw + x) as usize] = true;
+                    }
+                }
+            }
+        }
         // (a thing is whole: where it happens to look like the background behind it - dark
         // clothes on dark ground - it's still there, not see-through and not split in pieces that
         // each go their own way)
@@ -2298,6 +2466,134 @@ fn refine_cams(big: &[RgbaImage], greys: &[Vec<u8>], cam: &mut [Cam], plate: &Rg
         c.tx += best.0;
         c.ty += best.1;
     }
+}
+
+/// Where in each frame something the camera follows is (see `followed`).
+struct Followed {
+    gw: u32,
+    masks: Vec<Vec<bool>>,
+}
+
+/// The side of the squares `followed` judges (px).
+const FOLLOW_CELL: u32 = 4;
+
+impl Followed {
+    fn at(&self, k: usize, x: u32, y: u32) -> bool {
+        self.masks[k].get(((y / FOLLOW_CELL) * self.gw + x / FOLLOW_CELL) as usize).copied().unwrap_or(false)
+    }
+}
+
+/// What the camera follows, frame by frame (full-size greys, each frame's camera and
+/// brightness; w x h px): it stays where it was on the screen while the scenery moves by, so
+/// a square of a frame that a nearby frame the camera has moved well from shows alike at the
+/// same place on the screen, and not where the camera took the scene, is on it. Plain squares
+/// (alike both ways) and moving things (alike neither way) aren't. None if nothing is.
+fn followed(greys: &[Vec<u8>], cam: &[Cam], bright: &[i32], usual: i32, w: u32, h: u32) -> Option<Followed> {
+    let n = greys.len();
+    let (gw, gh) = (w / FOLLOW_CELL, h / FOLLOW_CELL);
+    let (wi, hi, c) = (w as i32, h as i32, FOLLOW_CELL as i32);
+    let steady = |k: usize| (bright[k] - usual).abs() <= 12;
+    // (how unalike a square of one frame and one of another are, per px; None off the screen)
+    let unlike = |a: &[u8], ax: i32, ay: i32, b: &[u8], bx: i32, by: i32| -> Option<u32> {
+        if bx < 0 || by < 0 || bx + c > wi || by + c > hi {
+            return None;
+        }
+        let mut sum = 0u32;
+        for y in 0..c {
+            for x in 0..c {
+                sum += (a[((ay + y) * wi + ax + x) as usize] as i32 - b[((by + y) * wi + bx + x) as usize] as i32).unsigned_abs();
+            }
+        }
+        Some(sum / (c * c) as u32)
+    };
+    // (each a few px either way: the camera's path and what it follows are both a little off)
+    let best = |a: &[u8], ax: i32, ay: i32, b: &[u8], bx: i32, by: i32| -> Option<u32> {
+        (-1..=1).flat_map(|oy| (-1..=1).map(move |ox| (ox * 3, oy * 3))).filter_map(|(ox, oy)| unlike(a, ax, ay, b, bx + ox, by + oy)).min()
+    };
+    let mid = |k: usize, j: usize| {
+        let (a, b) = (cam[k], cam[j]);
+        let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+        let (sx, sy) = ((a.s * cx + a.tx - b.tx) / b.s, (a.s * cy + a.ty - b.ty) / b.s);
+        (sx - cx).abs().max((sy - cy).abs())
+    };
+    let mut any = false;
+    let mut judged = vec![false; n];
+    let mut masks: Vec<Vec<bool>> = (0..n)
+        .map(|k| {
+            let mut m = vec![false; (gw * gh) as usize];
+            // (the nearest steady frame the camera has moved well from)
+            let partner = (1..=12).flat_map(|d| [k.checked_sub(d), Some(k + d)]).flatten().find(|&j| j < n && steady(j) && mid(k, j) >= 12.0);
+            let Some(j) = partner.filter(|_| steady(k)) else { return m };
+            judged[k] = true;
+            let (a, b) = (cam[k], cam[j]);
+            for gy in 0..gh {
+                for gx in 0..gw {
+                    let (x0, y0) = ((gx * FOLLOW_CELL) as i32, (gy * FOLLOW_CELL) as i32);
+                    let (cx, cy) = (x0 as f32 + c as f32 * 0.5, y0 as f32 + c as f32 * 0.5);
+                    let (sx, sy) = ((a.s * cx + a.tx - b.tx) / b.s, (a.s * cy + a.ty - b.ty) / b.s);
+                    let (dx, dy) = ((sx - cx).round() as i32, (sy - cy).round() as i32);
+                    if dx.abs().max(dy.abs()) < 10 {
+                        continue;
+                    }
+                    let (Some(on_screen), Some(in_scene)) = (best(&greys[k], x0, y0, &greys[j], x0, y0), best(&greys[k], x0, y0, &greys[j], x0 + dx, y0 + dy)) else { continue };
+                    m[(gy * gw + gx) as usize] = in_scene >= 12 && on_screen * 3 + 3 < in_scene;
+                }
+            }
+            // (only its detailed bits can be told - hair, hands, edges - and a plain body can't:
+            // bits near each other, enough of them, are one thing, all of what they're round;
+            // a lone bit is the scenery looking like it by chance)
+            let mut whole = vec![false; m.len()];
+            for b in blobs(&grow_mask(&m, gw, gh, 3), gw, gh, 1) {
+                let (set, fill) = hull_of(&m, gw, &b);
+                if set >= 6 {
+                    for i in fill {
+                        whole[i] = true;
+                    }
+                }
+            }
+            // (a little round it, its soft edge)
+            let m = grow_mask(&whole, gw, gh, 1);
+            // (most of the screen isn't one: the camera's path was off there, or the scenery
+            // too plain to tell)
+            if m.iter().filter(|&&b| b).count() * 4 > m.len() {
+                judged[k] = false;
+                return vec![false; m.len()];
+            }
+            any |= m.iter().any(|&b| b);
+            m
+        })
+        .collect();
+    // (followed through the scene: in the same part of the screen in a good share of the frames
+    // judged - something crossing the screen while the camera goes the same way for a moment
+    // is a thing moving, found as such)
+    let count = judged.iter().filter(|&&j| j).count();
+    if count == 0 {
+        return None;
+    }
+    let mut heat = vec![0usize; (gw * gh) as usize];
+    for k in (0..n).filter(|&k| judged[k]) {
+        for (h, &b) in heat.iter_mut().zip(&masks[k]) {
+            *h += b as usize;
+        }
+    }
+    let kept = grow_mask(&heat.iter().map(|&h| h * 5 >= count * 2).collect::<Vec<bool>>(), gw, gh, 2);
+    any = false;
+    for m in masks.iter_mut() {
+        for (b, &k) in m.iter_mut().zip(&kept) {
+            *b &= k;
+        }
+        any |= m.iter().any(|&b| b);
+    }
+    // (a frame that couldn't be judged - the camera hardly moved, a flash - has it where the
+    // nearest judged frame does: it stays near the same place on the screen)
+    for k in 0..n {
+        if !judged[k] {
+            if let Some(j) = (1..n).flat_map(|d| [k.checked_sub(d), Some(k + d)]).flatten().find(|&j| j < n && judged[j]) {
+                masks[k] = masks[j].clone();
+            }
+        }
+    }
+    any.then_some(Followed { gw, masks })
 }
 
 /// Clear px next to solid ones take the average of those, `passes` times over (a hole that
