@@ -883,13 +883,11 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     let mut pictures: Vec<RgbaImage> = Vec::new();
     let mut shots = Vec::new();
     let n_shots = segs.len();
-    for (si, f) in segs.iter().enumerate() {
-        let p0 = 0.35 + 0.65 * si as f32 / n_shots as f32;
-        let p1 = 0.35 + 0.65 * (si + 1) as f32 / n_shots as f32;
-        let sub = |f: f32| p0 + (p1 - p0) * f;
-        // (the parts' looks share what's left of the pictures once each scene has its background,
-        // what stays put and room for the flashes' colours)
-        let looks = (MAX_PICTURES - MAX_TINTS - 2 * n_shots) / n_shots;
+    // (the parts' looks share what's left of the pictures once each scene has its background,
+    // what stays put and room for the flashes' colours)
+    let looks = (MAX_PICTURES - MAX_TINTS - 2 * n_shots) / n_shots;
+    let take = |f: &[usize], mode: HudMode, pictures: &mut Vec<RgbaImage>, p0: f32, p1: f32| -> Result<Taken, String> {
+        let sub = |x: f32| p0 + (p1 - p0) * x;
         let mut st: Vec<Move> = f.iter().map(|&k| step[k]).collect();
         st[0] = Move::NONE;
         let steps: Vec<u32> = f.iter().map(|&k| k as u32).collect();
@@ -897,11 +895,36 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let together = f[f.len() - 1] - f[0] + 1 == f.len();
         let gathered: Vec<RgbaImage> = if together { Vec::new() } else { f.iter().map(|&k| big[k].clone()).collect() };
         let frames = if together { &big[f[0]..=f[f.len() - 1]] } else { &gathered[..] };
-        let shot = take_apart_shot(frames, &st, &steps, looks.max(2), &mut pictures, &|x| progress(sub(x)), cancel)?;
-        shots.push(shot);
+        take_apart_shot(frames, &st, &steps, looks.max(2), pictures, mode, &|x| progress(sub(x)), cancel)
+    };
+    // (the HUD: what each scene finds, then what they agree on; one scene keeps what it finds)
+    let hud = if n_shots >= 2 {
+        let mut found = Vec::new();
+        for (si, f) in segs.iter().enumerate() {
+            let p0 = 0.35 + 0.15 * si as f32 / n_shots as f32;
+            if let Taken::Hud(m) = take(f, HudMode::FindOnly, &mut pictures, p0, p0)? {
+                found.push(m);
+            }
+        }
+        let middles: Vec<usize> = segs.iter().map(|f| f[f.len() / 2]).collect();
+        agree_hud(&found, &middles, &big)
+    } else {
+        None
+    };
+    let mask = hud.as_ref().map(|h| hud_mask(h, big[0].width(), big[0].height()));
+    for (si, f) in segs.iter().enumerate() {
+        let (b0, b1) = if n_shots >= 2 { (0.5, 0.5) } else { (0.35, 0.65) };
+        let p0 = b0 + b1 * si as f32 / n_shots as f32;
+        let p1 = b0 + b1 * (si + 1) as f32 / n_shots as f32;
+        let mode = if n_shots >= 2 { HudMode::Given(mask.as_ref()) } else { HudMode::Find };
+        if let Taken::Shot(shot) = take(f, mode, &mut pictures, p0, p1)? {
+            shots.push(shot);
+        }
     }
     let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures };
-    share_hud(&mut r, &big);
+    if let Some(h) = &hud {
+        hud_pictures(&mut r, &big, h);
+    }
     // 3. a flash or a fade (the whole picture lighter, darker or another colour for a moment):
     // the layers as they are, with a see-through colour over them matched to that step
     let v = crate::vtl::Layered::from_rebuilt(&r);
@@ -955,37 +978,36 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     Ok(r)
 }
 
-/// A HUD is on the screen through the whole clip, but it's only found in scenes the camera moves
-/// through: what any scene found (and what it encloses) is taken as the HUD in every scene,
-/// each showing it as its own frames mostly have it, and nothing there is taken for a moving
-/// part (a map turning inside its ring broke into blotches in scenes where the camera held still).
-fn share_hud(r: &mut Rebuilt, big: &[RgbaImage]) {
+/// The clip's HUD: what's on the screen in the same place through the whole clip. Within one
+/// scene something the camera follows stays put on the screen too, so it's only what the scenes
+/// that found something agree on (and what that encloses); `None`: no HUD.
+struct Hud {
+    on: Vec<bool>,
+    /// What it encloses (a map turning in its ring): shown as one frame had it.
+    held: Vec<bool>,
+    /// Its pieces (x0, y0, x1, y1, area), each a picture of its own.
+    pieces: Vec<(u32, u32, u32, u32, u32)>,
+}
+
+fn agree_hud(found: &[Option<RgbaImage>], middles: &[usize], big: &[RgbaImage]) -> Option<Hud> {
     let (w, h) = big[0].dimensions();
     let n = (w * h) as usize;
-    // (where the scenes that found one agree: what only one scene took for it is left to that one)
     let mut votes = vec![0u16; n];
-    let mut found = 0u16;
-    for s in &r.shots {
-        if s.fixed.is_empty() {
-            continue;
-        }
-        found += 1;
-        for &(pic, x0, y0) in &s.fixed {
-            for (x, y, p) in r.pictures[pic].enumerate_pixels() {
-                let (sx, sy) = (x as i32 + x0, y as i32 + y0);
-                if p[3] > 0 && sx >= 0 && sy >= 0 && (sx as u32) < w && (sy as u32) < h {
-                    votes[(sy as u32 * w + sx as u32) as usize] += 1;
-                }
+    let mut found_in = 0u16;
+    for f in found.iter().flatten() {
+        found_in += 1;
+        for (x, y, p) in f.enumerate_pixels() {
+            if p[3] > 0 {
+                votes[(y * w + x) as usize] += 1;
             }
         }
     }
-    if found < 2 {
-        return;
+    if found_in < 2 {
+        return None;
     }
-    let mut agreed: Vec<bool> = votes.iter().map(|&v| v >= 2 && v * 2 >= found).collect();
+    let mut agreed: Vec<bool> = votes.iter().map(|&v| v >= 2 && v * 2 >= found_in).collect();
     // (and a HUD looks the same in nearly every scene: a figure that stood at the same place in
     // two scenes isn't one - it was pasted into scenes it was never in)
-    let middles: Vec<usize> = r.shots.iter().map(|s| s.steps[s.steps.len() / 2] as usize).collect();
     for i in 0..n {
         if !agreed[i] {
             continue;
@@ -1021,9 +1043,8 @@ fn share_hud(r: &mut Rebuilt, big: &[RgbaImage]) {
         held[i] = true;
     }
     if !hud.iter().any(|&b| b) {
-        return;
+        return None;
     }
-    let one = r.shots.iter().max_by_key(|s| s.steps.len()).map(|s| s.steps[s.steps.len() / 2] as usize).unwrap_or(0);
     let to_mask = |hud: &[bool]| {
         let mut mask = RgbaImage::new(w, h);
         for (i, _) in hud.iter().enumerate().filter(|(_, &b)| b) {
@@ -1061,7 +1082,36 @@ fn share_hud(r: &mut Rebuilt, big: &[RgbaImage]) {
             }
         }
     }
-    let around = grow(&to_mask(&hud), 8);
+    Some(Hud { on: hud, held, pieces })
+}
+
+/// The HUD as a mask over the screen (alpha 255 where it is).
+fn hud_mask(hud: &Hud, w: u32, h: u32) -> RgbaImage {
+    hud_mask_of(&hud.on, w, h)
+}
+
+fn hud_mask_of(on: &[bool], w: u32, h: u32) -> RgbaImage {
+    let mut mask = RgbaImage::new(w, h);
+    for (i, _) in on.iter().enumerate().filter(|(_, &b)| b) {
+        mask.put_pixel(i as u32 % w, i as u32 / w, image::Rgba([255, 255, 255, 255]));
+    }
+    mask
+}
+
+/// Each scene's pictures of the HUD's pieces, as its own frames mostly have them (what the HUD
+/// encloses as one frame had it), a piece that looks the same as in an earlier scene showing
+/// that scene's picture; moving parts that are mostly the HUD's place dropped.
+fn hud_pictures(r: &mut Rebuilt, big: &[RgbaImage], hud: &Hud) {
+    let (w, h) = big[0].dimensions();
+    let (pieces, held) = (&hud.pieces, &hud.held);
+    let hud = &hud.on;
+    // (the pictures the scenes were made with give way to these)
+    for s in r.shots.iter_mut() {
+        s.fixed.clear();
+    }
+    drop_unused(r);
+    let one = r.shots.iter().max_by_key(|s| s.steps.len()).map(|s| s.steps[s.steps.len() / 2] as usize).unwrap_or(0);
+    let around = grow(&hud_mask_of(hud, w, h), 8);
     // (a piece that looks the same as in an earlier scene shows that scene's picture)
     let mut made: Vec<Vec<(usize, i32, i32)>> = vec![Vec::new(); pieces.len()];
     let mut vals: Vec<u8> = Vec::new();
@@ -1344,15 +1394,31 @@ fn plate_misfit(grey: &[Vec<u8>], step: &[Move]) -> f32 {
 }
 
 /// One scene: its background, the camera's path, what stays put and the parts that move.
+/// How a scene's HUD is had: found in it (one scene in the clip), only found (and nothing else
+/// done: the clip's HUD is what the scenes agree on), or the clip's.
+#[derive(Clone, Copy)]
+enum HudMode<'a> {
+    Find,
+    FindOnly,
+    Given(Option<&'a RgbaImage>),
+}
+
+enum Taken {
+    Shot(Shot),
+    Hud(Option<RgbaImage>),
+}
+
+#[allow(clippy::too_many_arguments)]
 fn take_apart_shot(
     big: &[RgbaImage],
     step: &[Move],
     steps: &[u32],
     look_budget: usize,
     pictures: &mut Vec<RgbaImage>,
+    hud: HudMode,
     progress: &dyn Fn(f32),
     cancel: &(dyn Fn() -> bool + Sync),
-) -> Result<Shot, String> {
+) -> Result<Taken, String> {
     let (pw, ph) = (REBUILD_W, REBUILD_H);
     let n = big.len();
     // (worked out over its own frames, 0..n, and given the clip's steps at the end)
@@ -1433,7 +1499,9 @@ fn take_apart_shot(
     }
     // what stays put on the screen while the scene moves (a HUD, a logo): a picture of its own in
     // front, kept out of the background (made again without it) and the moving parts
-    let fixed = if panning && n >= 4 {
+    let fixed = if let HudMode::Given(m) = hud {
+        m.cloned()
+    } else if panning && n >= 4 {
         // (what a frame the camera has moved well away from shows at the same place in the
         // scene: scenery shows the same there, something fixed to the screen doesn't; the
         // furthest of a few such frames that still shows that place)
@@ -1463,6 +1531,9 @@ fn take_apart_shot(
     } else {
         None
     };
+    if let HudMode::FindOnly = hud {
+        return Ok(Taken::Hud(fixed));
+    }
     // (kept out with a few px around it: its soft edges and shadows would leave smears)
     let around = fixed.as_ref().map(|f| grow(f, 8));
     if let Some(f) = &around {
@@ -1838,7 +1909,7 @@ fn take_apart_shot(
             k.step = steps[(k.step as usize).min(n - 1)];
         }
     }
-    Ok(Shot { steps: steps.to_vec(), plate, path, fixed, parts })
+    Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts }))
 }
 
 /// The most pictures a layered video has: each is a picture object of the home screen's own
