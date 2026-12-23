@@ -717,18 +717,44 @@ fn best_shift(a: &[u8], b: &[u8], r: i32) -> (i32, i32, f32) {
             }
             let fd = trimmed_mean(&hd, nd);
             let all = s as f32 / n.max(1) as f32;
+            let fit = trimmed_mean(&hist, n) + 0.02 * (dx.abs() + dy.abs()) as f32;
             if (dx, dy) == (0, 0) {
                 still = (fd, all);
             }
-            let fit = trimmed_mean(&hist, n) + 0.02 * (dx.abs() + dy.abs()) as f32;
             if fit < best.2 {
                 best = (dx, dy, fit, fd, all);
             }
         }
     }
-    // (the edges fit standing still as well as the shift: it didn't move)
+    // (the edges fit standing still as well as the shift: it didn't move - judged area by area
+    // over the screen, not edge by edge, and by clearly most of it, so what the camera follows -
+    // a figure, the HUD - can't outvote the rest of the scene going by)
     if use_detail && (best.0, best.1) != (0, 0) && still.0 <= best.3 {
-        return (0, 0, still.1);
+        let area = |x: i32, y: i32| ((x * 4 / w).min(3) + (y * 3 / h).min(2) * 4) as usize;
+        let mut hs = vec![[0u32; 256]; 12];
+        let mut hb = vec![[0u32; 256]; 12];
+        let mut ns = [0u32; 12];
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            if detail[i] {
+                let (pa, k) = (a[(y * w + x) as usize] as i32, area(x, y));
+                hs[k][(pa - b[(y * w + x) as usize] as i32).unsigned_abs() as usize] += 1;
+                hb[k][(pa - b[((y + best.1) * w + x + best.0) as usize] as i32).unsigned_abs() as usize] += 1;
+                ns[k] += 1;
+            }
+        }
+        let (mut st, mut mv) = (0, 0);
+        for k in 0..12 {
+            if ns[k] >= 12 {
+                if trimmed_mean(&hs[k], ns[k]) <= trimmed_mean(&hb[k], ns[k]) {
+                    st += 1;
+                } else {
+                    mv += 1;
+                }
+            }
+        }
+        if st >= 2 * mv {
+            return (0, 0, still.1);
+        }
     }
     (best.0, best.1, best.4)
 }
@@ -766,9 +792,14 @@ fn grey_diff(a: &[u8], b: &[u8]) -> f32 {
 /// A grey frame with its brightness and contrast evened out (middle 128, spread 48), so a frame
 /// lit up by a flash still matches itself unlit, and another picture doesn't.
 fn evened(g: &[u8]) -> Vec<u8> {
+    evened_by(g, 4.0)
+}
+
+/// `evened`, its spread never taken as under `least` (so a flat picture's noise isn't blown up).
+fn evened_by(g: &[u8], least: f32) -> Vec<u8> {
     let n = g.len().max(1) as f32;
     let mean = g.iter().map(|&v| v as f32).sum::<f32>() / n;
-    let sd = (g.iter().map(|&v| (v as f32 - mean).powi(2)).sum::<f32>() / n).sqrt().max(4.0);
+    let sd = (g.iter().map(|&v| (v as f32 - mean).powi(2)).sum::<f32>() / n).sqrt().max(least);
     g.iter().map(|&v| (128.0 + (v as f32 - mean) * 48.0 / sd).clamp(0.0, 255.0) as u8).collect()
 }
 
@@ -882,7 +913,45 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let (g, st) = gather(f);
         plate_misfit(&g, &st)
     };
+    let even_misfit = |f: &[usize]| {
+        let (g, st) = gather(f);
+        plate_misfit(&g.iter().map(|g| evened_by(g, 16.0)).collect::<Vec<_>>(), &st)
+    };
+    // (split where the two parts fit their own backgrounds best)
+    let best_split = |f: &[usize], fit: &dyn Fn(&[usize]) -> f32| -> usize {
+        let len = f.len();
+        (MIN_SPLIT..=len - MIN_SPLIT)
+            .step_by((len / 12).max(1))
+            .min_by(|&x, &y| {
+                let e = |m: usize| fit(&f[..m]) * m as f32 + fit(&f[m..]) * (len - m) as f32;
+                e(x).total_cmp(&e(y))
+            })
+            .unwrap_or(len / 2)
+    };
     let mut segs: Vec<Vec<usize>> = scenes;
+    // a scene that turns into another slowly (a fade, a window opening over another) has no cut
+    // to find, and when both are mostly plain - a white page and another - one background seems
+    // to fit both well enough, a faint mix of the two: split where each part fits its own far
+    // better than the whole fits one (contrast evened out, so faint detail counts; noise all over
+    // - rain - fits no better in parts, so it isn't split for that; a plain picture's contrast
+    // raised at most 3 times, so one small thing moving over it doesn't count as all of it). Only
+    // where the camera stays put: one going a long way fits a little better in parts anyway (its
+    // steps a little off), and a scene that doesn't fit a moving camera is split below.
+    let travel = |f: &[usize]| f[1..].iter().map(|&k| step[k].dx.abs() + step[k].dy.abs() + (step[k].z - 1.0).abs() * AW as f32).sum::<f32>();
+    let mut i = 0;
+    while i < segs.len() && segs.len() < MAX_SHOTS {
+        let f = segs[i].clone();
+        if f.len() >= 2 * MIN_SPLIT && travel(&f) <= 8.0 {
+            let whole = even_misfit(&f);
+            let at = best_split(&f, &even_misfit);
+            let parts = even_misfit(&f[..at]).max(even_misfit(&f[at..]));
+            if whole > 4.0 && whole > SPLIT_GAIN * parts {
+                segs.splice(i..=i, [f[..at].to_vec(), f[at..].to_vec()]);
+                continue;
+            }
+        }
+        i += 1;
+    }
     while segs.len() < MAX_SHOTS {
         let worst = segs
             .iter()
@@ -893,15 +962,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
             .max_by(|a, b| a.1.total_cmp(&b.1));
         let Some((i, _)) = worst else { break };
         let f = segs[i].clone();
-        let len = f.len();
-        // (split where the two halves fit their own backgrounds best)
-        let at = (MIN_SPLIT..=len - MIN_SPLIT)
-            .step_by((len / 12).max(1))
-            .min_by(|&x, &y| {
-                let e = |m: usize| misfit(&f[..m]) * m as f32 + misfit(&f[m..]) * (len - m) as f32;
-                e(x).total_cmp(&e(y))
-            })
-            .unwrap_or(len / 2);
+        let at = best_split(&f, &misfit);
         segs.splice(i..=i, [f[..at].to_vec(), f[at..].to_vec()]);
         if cancel() {
             return Err("Stopped.".into());
@@ -1088,21 +1149,11 @@ fn agree_hud(found: &[Option<RgbaImage>], middles: &[usize], big: &[RgbaImage]) 
     // (a solid piece - a map in a ring with gaps - is the whole of its outline: what changes in
     // it otherwise shows the scene through it; sparse ones, lettering, keep their gaps)
     for b in &pieces {
-        let pts: Vec<(i32, i32)> = (b.1..=b.3)
-            .flat_map(|y| (b.0..=b.2).map(move |x| (x, y)))
-            .filter(|&(x, y)| hud[(y * w + x) as usize])
-            .map(|(x, y)| (x as i32, y as i32))
-            .collect();
-        if pts.len() < 1500 {
+        let (set, fill) = hull_of(&hud, w, b);
+        if set < 1500 {
             continue;
         }
-        let hull = convex_hull(&pts);
-        let inside = |x: i32, y: i32| {
-            hull.iter().zip(hull.iter().cycle().skip(1)).all(|(a, c)| (c.0 - a.0) as i64 * (y - a.1) as i64 - (c.1 - a.1) as i64 * (x - a.0) as i64 >= 0)
-        };
-        let fill: Vec<usize> =
-            (b.1..=b.3).flat_map(|y| (b.0..=b.2).map(move |x| (x, y))).filter(|&(x, y)| inside(x as i32, y as i32)).map(|(x, y)| (y * w + x) as usize).collect();
-        if pts.len() * 100 >= fill.len() * 45 {
+        if set * 100 >= fill.len() * 45 {
             for i in fill {
                 if !hud[i] {
                     hud[i] = true;
@@ -1217,6 +1268,20 @@ fn hud_pictures(r: &mut Rebuilt, big: &[RgbaImage], hud: &Hud) {
     drop_unused(r);
 }
 
+/// How many px of `mask` (`w` wide) are set in the box `b` (x0, y0, x1, y1, ..), and every px
+/// in the box inside the smallest shape with no dents round them.
+fn hull_of(mask: &[bool], w: u32, b: &(u32, u32, u32, u32, u32)) -> (usize, Vec<usize>) {
+    let pts: Vec<(i32, i32)> =
+        (b.1..=b.3).flat_map(|y| (b.0..=b.2).map(move |x| (x, y))).filter(|&(x, y)| mask[(y * w + x) as usize]).map(|(x, y)| (x as i32, y as i32)).collect();
+    if pts.len() < 3 {
+        return (pts.len(), pts.iter().map(|&(x, y)| (y as u32 * w + x as u32) as usize).collect());
+    }
+    let hull = convex_hull(&pts);
+    let inside = |x: i32, y: i32| hull.iter().zip(hull.iter().cycle().skip(1)).all(|(a, c)| (c.0 - a.0) as i64 * (y - a.1) as i64 - (c.1 - a.1) as i64 * (x - a.0) as i64 >= 0);
+    let fill = (b.1..=b.3).flat_map(|y| (b.0..=b.2).map(move |x| (x, y))).filter(|&(x, y)| inside(x as i32, y as i32)).map(|(x, y)| (y * w + x) as usize).collect();
+    (pts.len(), fill)
+}
+
 /// The smallest shape with no dents round `pts`: its corners in turn.
 fn convex_hull(pts: &[(i32, i32)]) -> Vec<(i32, i32)> {
     let mut p = pts.to_vec();
@@ -1292,6 +1357,11 @@ const MIN_SPLIT: usize = 4;
 /// How badly (typical frame, grey levels) one background may fit its frames before the scene is
 /// split.
 const MISFIT: f32 = 9.0;
+/// How many times better two parts of a scene must each fit their own backgrounds than the whole
+/// fits one (contrast evened out) for it to be split there anyway: one scene turning slowly into
+/// another (when the whole fits more than 4 levels off: one that fits well already is left be). A
+/// scene with things moving all over fits about as well in parts (1 to 1.4 times).
+const SPLIT_GAIN: f32 = 1.6;
 
 /// How the camera moved from one frame to the next (small grey frames' px): what was at `p` is
 /// at `z * (p - middle) + middle + (dx, dy)`.
@@ -1478,7 +1548,8 @@ fn take_apart_shot(
     let y1 = cam.iter().map(|c| c.ty + c.s * fh).fold(f32::MIN, f32::max);
     let ps = (((x1 - x0) * (y1 - y0)) / 3.0e6).sqrt().max(1.0);
     let (cw, ch) = ((((x1 - x0) / ps).ceil() as u32).max(1), (((y1 - y0) / ps).ceil() as u32).max(1));
-    let make_plate = |cam: &[Cam], skip: Option<&RgbaImage>, p0: f32, p1: f32| -> Result<RgbaImage, String> {
+    // (`skip`: what's left out of it, frame and screen px)
+    let make_plate = |cam: &[Cam], skip: &dyn Fn(usize, u32, u32) -> bool, p0: f32, p1: f32| -> Result<RgbaImage, String> {
         let mut plate = RgbaImage::new(cw, ch);
         let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for y in 0..ch {
@@ -1488,9 +1559,9 @@ fn take_apart_shot(
                 for v in &mut vals {
                     v.clear();
                 }
-                for (f, c) in big.iter().zip(cam) {
+                for (k, (f, c)) in big.iter().zip(cam).enumerate() {
                     let (fx, fy) = ((wx - c.tx) / c.s, (wy - c.ty) / c.s);
-                    if fx >= 0.0 && fy >= 0.0 && fx < fw && fy < fh && !skip.is_some_and(|s| s.get_pixel(fx as u32, fy as u32)[3] > 0) {
+                    if fx >= 0.0 && fy >= 0.0 && fx < fw && fy < fh && !skip(k, fx as u32, fy as u32) {
                         let p = f.get_pixel(fx as u32, fy as u32);
                         for c in 0..3 {
                             vals[c].push(p[c]);
@@ -1516,14 +1587,14 @@ fn take_apart_shot(
         }
         Ok(plate)
     };
-    let mut plate = make_plate(&cam, None, 0.0, 0.2)?;
+    let mut plate = make_plate(&cam, &|_, _, _| false, 0.0, 0.2)?;
     // (the camera was found on small greys, to about 4 px here: each frame is now set against
     // the background to the px, and the background made again from frames that line up, so
     // what's in it is sharp instead of a faint smear of copies a few px apart)
     if panning {
         for _ in 0..2 {
             refine_cams(big, &greys, &mut cam, &plate, x0, y0, ps);
-            plate = make_plate(&cam, None, 0.2, 0.3)?;
+            plate = make_plate(&cam, &|_, _, _| false, 0.2, 0.3)?;
         }
     }
     // what stays put on the screen while the scene moves (a HUD, a logo): a picture of its own in
@@ -1566,7 +1637,7 @@ fn take_apart_shot(
     // (kept out with a few px around it: its soft edges and shadows would leave smears)
     let around = fixed.as_ref().map(|f| grow(f, 8));
     if let Some(f) = &around {
-        plate = make_plate(&cam, Some(f), 0.3, 0.5)?;
+        plate = make_plate(&cam, &|_, x, y| f.get_pixel(x, y)[3] > 0, 0.3, 0.5)?;
         // (where only the HUD was ever seen: filled in from round it, not left black)
         fill_holes(&mut plate, 24);
     }
@@ -1681,25 +1752,53 @@ fn take_apart_shot(
         let whole = solid_mask(&mask, pw, ph, 4);
         let inner = shrink_mask(&whole, pw, ph, 2);
         let mut here: Vec<Seen> = Vec::new();
-        for blob in blobs(&whole, pw, ph, 240) {
+        let (label, found) = labelled(&whole, pw, ph);
+        for (bi, blob) in found.into_iter().enumerate() {
             // (nor is anything nearly as big as the screen)
-            if blob.4 > pw * ph / 4 {
+            if blob.4 < 240 || blob.4 > pw * ph / 4 {
                 continue;
             }
             // (a few px round it: what the clean-up took off its edges)
-            let (bx0, by0) = (blob.0.saturating_sub(3), blob.1.saturating_sub(3));
-            let (bx1, by1) = ((blob.2 + 3).min(pw - 1), (blob.3 + 3).min(ph - 1));
+            const EDGE: u32 = 3;
+            let (bx0, by0) = (blob.0.saturating_sub(EDGE), blob.1.saturating_sub(EDGE));
+            let (bx1, by1) = ((blob.2 + EDGE).min(pw - 1), (blob.3 + EDGE).min(ph - 1));
             let (w, h) = (bx1 - bx0 + 1, by1 - by0 + 1);
+            // (only it and its edge: another thing, or the background a px out, inside its box
+            // isn't part of it - cut off at the box, it showed as a hard-edged patch)
+            let own: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| label[((by0 + y) * pw + bx0 + x) as usize] == bi as u32 + 1).collect();
+            // (how far out each px of the edge is: 1..=EDGE)
+            let mut ring = vec![0u8; (w * h) as usize];
+            let mut grown = own.clone();
+            for r in 1..=EDGE as u8 {
+                grown = grow_mask(&grown, w, h, 1);
+                for (i, &g) in grown.iter().enumerate() {
+                    if g && !own[i] && ring[i] == 0 {
+                        ring[i] = r;
+                    }
+                }
+            }
+            let near = grown;
             let mut look = RgbaImage::new(w, h);
             for y in 0..h {
                 for x in 0..w {
+                    let i = (y * w + x) as usize;
+                    if !near[i] {
+                        continue;
+                    }
                     let p = f.get_pixel(bx0 + x, by0 + y);
                     let q = if lit_on { behind(fi, bx0 + x, by0 + y) } else { behind_raw(fi, bx0 + x, by0 + y) };
-                    // (against how bright it is there: in a dark scene a figure differs by little)
+                    // (round its edge, as much of it as it differs from the background by: what it
+                    // shows there is then never more than a few levels off either way, so its
+                    // outline doesn't show - from solid inside to faint at once, a glow's edge did;
+                    // and fading out to nothing over the few px round it, so a glow still well off
+                    // the background where it's cut off isn't cut off in a line)
                     let d: i32 = (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum();
-                    let light = luma(&p.0).max(luma(&q.0));
-                    let d = d * 160 / (light + 60);
-                    let a = if inner[((by0 + y) * pw + bx0 + x) as usize] { 255 } else { ((d - 30) * 255 / 60).clamp(0, 255) as u8 };
+                    let fade = (EDGE as i32 + 1 - ring[i] as i32) * 255 / (EDGE as i32 + 1);
+                    let a = if own[i] && inner[((by0 + y) * pw + bx0 + x) as usize] {
+                        255
+                    } else {
+                        (d * 255 / 60).clamp(0, 255).min(if own[i] { 255 } else { fade }) as u8
+                    };
                     look.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], a]));
                 }
             }
@@ -1764,7 +1863,8 @@ fn take_apart_shot(
         (c.s * s.cx + c.tx, c.s * s.cy + c.ty)
     };
     // (the background a few px out: it already shows this, the piece is only where it's a px
-    // or two off; most of the frames like that: scenery, not something moving)
+    // or two off - or more, where near and far things moved apart as the camera moved; most of
+    // the frames like that: scenery, not something moving)
     let in_background = |s: &Seen| -> bool {
         let (w, h) = s.look.dimensions();
         let (bx0, by0) = ((s.cx - w as f32 * 0.5).round() as i32, (s.cy - h as f32 * 0.5).round() as i32);
@@ -1773,8 +1873,8 @@ fn take_apart_shot(
             return false;
         }
         let mut best = f32::MAX;
-        for dy in -4..=4i32 {
-            for dx in -4..=4i32 {
+        for dy in -8..=8i32 {
+            for dx in -8..=8i32 {
                 let mut d = 0u64;
                 for &(x, y) in &solid {
                     let (sx, sy) = (bx0 + x as i32 + dx, by0 + y as i32 + dy);
@@ -2365,14 +2465,21 @@ fn solid_mask(mask: &[bool], w: u32, h: u32, r: i32) -> Vec<bool> {
 
 /// Joined areas of `mask` at least `min` px big: (x0, y0, x1, y1, area).
 fn blobs(mask: &[bool], w: u32, h: u32, min: u32) -> Vec<(u32, u32, u32, u32, u32)> {
-    let mut seen = vec![false; mask.len()];
+    labelled(mask, w, h).1.into_iter().filter(|b| b.4 >= min).collect()
+}
+
+/// Joined areas of `mask`: which each px is in (0: none, else its place in the list + 1) and
+/// each one's (x0, y0, x1, y1, area).
+fn labelled(mask: &[bool], w: u32, h: u32) -> (Vec<u32>, Vec<(u32, u32, u32, u32, u32)>) {
+    let mut label = vec![0u32; mask.len()];
     let mut out = Vec::new();
     let mut stack = Vec::new();
     for start in 0..mask.len() {
-        if !mask[start] || seen[start] {
+        if !mask[start] || label[start] != 0 {
             continue;
         }
-        seen[start] = true;
+        let id = out.len() as u32 + 1;
+        label[start] = id;
         stack.push(start);
         let (mut x0, mut y0, mut x1, mut y1, mut area) = (w, h, 0, 0, 0u32);
         while let Some(i) = stack.pop() {
@@ -2380,8 +2487,8 @@ fn blobs(mask: &[bool], w: u32, h: u32, min: u32) -> Vec<(u32, u32, u32, u32, u3
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
             area += 1;
             let mut push = |j: usize| {
-                if mask[j] && !seen[j] {
-                    seen[j] = true;
+                if mask[j] && label[j] == 0 {
+                    label[j] = id;
                     stack.push(j);
                 }
             };
@@ -2398,11 +2505,9 @@ fn blobs(mask: &[bool], w: u32, h: u32, min: u32) -> Vec<(u32, u32, u32, u32, u3
                 push(i + w as usize);
             }
         }
-        if area >= min {
-            out.push((x0, y0, x1, y1, area));
-        }
+        out.push((x0, y0, x1, y1, area));
     }
-    out
+    (label, out)
 }
 
 /// A picture's `n` main colours (most used first).
