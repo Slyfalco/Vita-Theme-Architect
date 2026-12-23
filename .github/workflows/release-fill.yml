@@ -1,0 +1,272 @@
+# TEMPORARY: fills in a release's missing macOS zips + dmgs and the Windows installers
+# without re-running the whole matrix (delete after use).
+name: Release fill (mac + installers)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to upload to"
+        required: true
+      debug:
+        description: "Non-release build, visible output, no upload"
+        type: boolean
+        default: false
+      only_arch:
+        description: "Mac arch to build"
+        type: choice
+        options: [both, x64, arm64]
+        default: both
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-fill-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Build the matrix from only_arch, so a single-arch fill/fix run never even creates
+  # the other arch's jobs (they can't then compete for scarce macOS runners). A
+  # job-level `if` can't see `matrix`, hence this dynamic matrix.
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - id: gen
+        shell: bash
+        env:
+          ONLY: ${{ github.event.inputs.only_arch }}
+        run: |
+          ONLY="${ONLY:-both}"
+          python3 - "$ONLY" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          only = sys.argv[1]
+          full = [
+            {"tag": "macos-x64",   "arch": "x64",   "target": "x86_64-apple-darwin", "edition": "ai"},
+            {"tag": "macos-x64",   "arch": "x64",   "target": "x86_64-apple-darwin", "edition": "standard"},
+            {"tag": "macos-arm64", "arch": "arm64", "target": "",                    "edition": "ai"},
+            {"tag": "macos-arm64", "arch": "arm64", "target": "",                    "edition": "standard"},
+          ]
+          inc = [m for m in full if only in ("both", m["arch"])]
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+
+  build:
+    name: ${{ matrix.tag }} ${{ matrix.edition }}
+    needs: setup
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # Only ~1 macOS runner is reliably available to this account at a time; two
+      # concurrent jobs make the loser sit queued and hit the ~15-min queued-job
+      # timeout (cancelled, no runner, no log). Run them strictly one at a time.
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Set up the Rust toolchain
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          if [ -n "${{ matrix.target }}" ]; then rustup target add ${{ matrix.target }}; fi
+          rustc --version
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0 (4.1.x uses a retired cache service and is refused)
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ matrix.tag }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-${{ matrix.tag }}-
+
+      - name: Stage the off-git release protection crate (from secret)
+        if: ${{ !inputs.debug }}
+        shell: bash
+        env:
+          REL: ${{ secrets.VTA_RELEASE_B64 }}
+        run: |
+          if [ -z "${REL:-}" ]; then echo "::error::Secret VTA_RELEASE_B64 is not set."; exit 1; fi
+          # gzip+base64 of a tar of `native-release/` and `.dev/theme_api_url`.
+          echo "$REL" | base64 -d | tar -xz
+          test -f native-release/build_online_module.py || { echo "::error::release bundle missing the hook"; exit 1; }
+          echo "VTA_RELEASE_SCRIPT=native-release/build_online_module.py" >> "$GITHUB_ENV"
+
+      - name: Build + package (${{ matrix.edition }})
+        shell: bash
+        env:
+          VTA_TAG_OVERRIDE: ${{ matrix.tag }}
+          VTA_BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          if [ "${{ inputs.debug }}" = "true" ]; then
+            cargo run -p xtask --release -- package --edition ${{ matrix.edition }}   # non-release: visible output
+          else
+            # PUBLIC-REPO SAFETY: the release step runs the protection hook (its build.rs
+            # reads the API key). Keep the whole build's output out of the public log.
+            set +e
+            cargo run -p xtask --release -- package --edition ${{ matrix.edition }} > build_output.log 2>&1
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::release build failed (exit $rc). Output withheld (may contain secrets)."
+              rm -f build_output.log
+              exit "$rc"
+            fi
+            rm -f build_output.log
+            echo "release build succeeded (output withheld for public-log safety)."
+          fi
+
+      - name: Clean up the staged release crate
+        if: always()
+        shell: bash
+        run: rm -rf native-release .dev
+
+      - name: Verify package is labelled for this arch
+        shell: bash
+        run: |
+          PKG=$(ls dist/v3/vitaThemeArchitect-${{ matrix.tag }}-${{ matrix.edition }}.zip 2>/dev/null | head -1)
+          if [ -z "$PKG" ]; then
+            echo "::error::expected dist/v3/vitaThemeArchitect-${{ matrix.tag }}-${{ matrix.edition }}.zip not found."
+            ls -la dist/v3 || true
+            exit 1
+          fi
+          echo "OK: $PKG"
+
+      - name: Smoke launch (non-gating)
+        continue-on-error: true
+        run: |
+          APP=$(find dist/v3 -maxdepth 3 -name "*.app" -type d | head -1)
+          [ -z "$APP" ] && { echo "no .app found"; exit 0; }
+          EXENAME=$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist" 2>/dev/null)
+          EXE="$APP/Contents/MacOS/$EXENAME"
+          [ -x "$EXE" ] && [ -f "$EXE" ] || { echo "bundle executable not found ($EXE)"; exit 0; }
+          echo "launching: $EXENAME (25s)"
+          "$EXE" >smoke.log 2>&1 &
+          PID=$!; sleep 25
+          if kill -0 "$PID" 2>/dev/null; then echo "smoke OK: still running after 25s"; kill "$PID" 2>/dev/null || true
+          else wait "$PID"; RC=$?; echo "app exited early rc=$RC (output withheld)"; fi
+          rm -f smoke.log
+
+      - name: Build drag-to-Applications .dmg
+        shell: bash
+        run: |
+          APP=$(find dist/v3 -maxdepth 3 -name "*.app" -type d | head -1)
+          [ -n "$APP" ] || { echo "::error::no .app to package into a .dmg"; exit 1; }
+          staging=$(mktemp -d)
+          cp -R "$APP" "$staging/"
+          ln -s /Applications "$staging/Applications"
+          hdiutil create -volname "VitaTheme Architect" -srcfolder "$staging" -ov -format UDZO \
+            "dist/v3/vitaThemeArchitect-${{ matrix.tag }}-${{ matrix.edition }}.dmg"
+          echo "built dist/v3/vitaThemeArchitect-${{ matrix.tag }}-${{ matrix.edition }}.dmg"
+
+      - name: Upload zip + dmg to the release
+        if: ${{ !inputs.debug }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          TAG="${TAG:-v3.0}"
+          gh release upload "$TAG" \
+            "dist/v3/vitaThemeArchitect-${{ matrix.tag }}-${{ matrix.edition }}.zip" \
+            "dist/v3/vitaThemeArchitect-${{ matrix.tag }}-${{ matrix.edition }}.dmg" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+  installers:
+    name: installers ${{ matrix.tag }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, tag: windows-x64 }
+          - { os: windows-11-arm, tag: windows-arm64 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b  # v5.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Unpack installer tooling (off-git, from secret)
+        shell: bash
+        env:
+          INST: ${{ secrets.VTA_INSTALLER_B64 }}
+        run: |
+          if [ -z "${INST:-}" ]; then
+            echo "::error::Secret VTA_INSTALLER_B64 is not set; cannot build installers."
+            exit 1
+          fi
+          echo "$INST" | base64 -d > installer.tgz
+          tar -xzf installer.tgz
+          rm -f installer.tgz
+          ls installer
+
+      - name: Regenerate wizard images
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow
+          python installer/assets/make_wizard_images.py
+
+      - name: Install Inno Setup
+        shell: bash
+        run: choco install innosetup -y --no-progress
+
+      - name: Download edition payloads from the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          TAG="${TAG:-v3.0}"
+          mkdir -p _payload_dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "vitaThemeArchitect-${{ matrix.tag }}-ai.zip" \
+            --pattern "vitaThemeArchitect-${{ matrix.tag }}-standard.zip" \
+            --dir _payload_dl --clobber
+
+      - name: Stage both-edition payloads
+        shell: bash
+        run: |
+          for ed in ai standard; do
+            zip="_payload_dl/vitaThemeArchitect-${{ matrix.tag }}-$ed.zip"
+            [ -f "$zip" ] || { echo "::error::missing payload $zip (its build job must have skipped)"; exit 1; }
+            mkdir -p "installer/payload/$ed" "_unz_$ed"
+            python -m zipfile -e "$zip" "_unz_$ed"
+            cp -r _unz_$ed/vitaThemeArchitect-*/* "installer/payload/$ed/"
+          done
+          ls installer/payload
+
+      - name: Build installers (reuse staged payloads)
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File installer/build-installers.ps1 -SkipBuild
+
+      - name: Upload installers to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          TAG="${TAG:-v3.0}"
+          found=0
+          # (dist/v3 is where the installer scripts write; dist/ for tooling
+          # staged from an older copy of the installer secret)
+          for name in "vitaThemeArchitect-${{ matrix.tag }}-setup.exe" \
+                      "vitaThemeArchitect-${{ matrix.tag }}-online-setup.exe"; do
+            for f in "dist/v3/$name" "dist/$name"; do
+              if [ -f "$f" ]; then echo "upload $f"; gh release upload "$TAG" "$f" --clobber --repo "$GITHUB_REPOSITORY"; found=1; break; fi
+            done
+          done
+          [ "$found" = "1" ] || { echo "::error::no installer .exe produced"; ls -la dist dist/v3 || true; exit 1; }

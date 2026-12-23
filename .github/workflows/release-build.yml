@@ -294,7 +294,7 @@ jobs:
             zip="_payload_dl/vitaThemeArchitect-${{ matrix.tag }}-$ed.zip"
             [ -f "$zip" ] || { echo "::error::missing payload $zip (its build job must have skipped)"; exit 1; }
             mkdir -p "installer/payload/$ed" "_unz_$ed"
-            unzip -q "$zip" -d "_unz_$ed"
+            python -m zipfile -e "$zip" "_unz_$ed"
             cp -r _unz_$ed/vitaThemeArchitect-*/* "installer/payload/$ed/"
           done
           ls installer/payload
