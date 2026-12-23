@@ -987,7 +987,8 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let together = f[f.len() - 1] - f[0] + 1 == f.len();
         let gathered: Vec<RgbaImage> = if together { Vec::new() } else { f.iter().map(|&k| big[k].clone()).collect() };
         let frames = if together { &big[f[0]..=f[f.len() - 1]] } else { &gathered[..] };
-        take_apart_shot(frames, &st, &steps, looks.max(2), pictures, mode, &|x| progress(sub(x)), cancel)
+        let look_px = LOOK_PX * f.len() as u64 / big.len().max(1) as u64;
+        take_apart_shot(frames, &st, &steps, looks.max(2), look_px, pictures, mode, &|x| progress(sub(x)), cancel)
     };
     // (the HUD: what each scene finds, then what they agree on; one scene keeps what it finds)
     let hud = if n_shots >= 2 {
@@ -1661,6 +1662,7 @@ fn take_apart_shot(
     step: &[Move],
     steps: &[u32],
     look_budget: usize,
+    look_px: u64,
     pictures: &mut Vec<RgbaImage>,
     hud: HudMode,
     progress: &dyn Fn(f32),
@@ -1697,40 +1699,57 @@ fn take_apart_shot(
     let ps = (((x1 - x0) * (y1 - y0)) / 3.0e6).sqrt().max(1.0);
     let (cw, ch) = ((((x1 - x0) / ps).ceil() as u32).max(1), (((y1 - y0) / ps).ceil() as u32).max(1));
     // (`skip`: what's left out of it, frame and screen px)
-    let make_plate = |cam: &[Cam], skip: &dyn Fn(usize, u32, u32) -> bool, p0: f32, p1: f32| -> Result<RgbaImage, String> {
+    // (rows side by side on all the cores: each px is its own middle value, so the same picture)
+    let make_plate = |cam: &[Cam], skip: &(dyn Fn(usize, u32, u32) -> bool + Sync), p0: f32, p1: f32| -> Result<RgbaImage, String> {
+        use rayon::prelude::*;
         let mut plate = RgbaImage::new(cw, ch);
-        let mut vals: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-        for y in 0..ch {
-            let wy = y0 + (y as f32 + 0.5) * ps;
-            for x in 0..cw {
-                let wx = x0 + (x as f32 + 0.5) * ps;
-                for v in &mut vals {
-                    v.clear();
-                }
-                for (k, (f, c)) in big.iter().zip(cam).enumerate() {
-                    let (fx, fy) = ((wx - c.tx) / c.s, (wy - c.ty) / c.s);
-                    if fx >= 0.0 && fy >= 0.0 && fx < fw && fy < fh && !skip(k, fx as u32, fy as u32) {
-                        let p = f.get_pixel(fx as u32, fy as u32);
-                        for c in 0..3 {
-                            vals[c].push(p[c]);
-                        }
+        const BAND: u32 = 32;
+        for y0b in (0..ch).step_by(BAND as usize) {
+            let rows: Vec<Vec<Option<[u8; 4]>>> = (y0b..(y0b + BAND).min(ch))
+                .into_par_iter()
+                .map_init(
+                    || [Vec::new(), Vec::new(), Vec::new()],
+                    |vals: &mut [Vec<u8>; 3], y| {
+                        let wy = y0 + (y as f32 + 0.5) * ps;
+                        (0..cw)
+                            .map(|x| {
+                                let wx = x0 + (x as f32 + 0.5) * ps;
+                                for v in vals.iter_mut() {
+                                    v.clear();
+                                }
+                                for (k, (f, c)) in big.iter().zip(cam).enumerate() {
+                                    let (fx, fy) = ((wx - c.tx) / c.s, (wy - c.ty) / c.s);
+                                    if fx >= 0.0 && fy >= 0.0 && fx < fw && fy < fh && !skip(k, fx as u32, fy as u32) {
+                                        let p = f.get_pixel(fx as u32, fy as u32);
+                                        for c in 0..3 {
+                                            vals[c].push(p[c]);
+                                        }
+                                    }
+                                }
+                                if vals[0].is_empty() {
+                                    return None;
+                                }
+                                let mut px = [0u8, 0, 0, 255];
+                                for c in 0..3 {
+                                    let m = vals[c].len() / 2;
+                                    px[c] = *vals[c].select_nth_unstable(m).1;
+                                }
+                                Some(px)
+                            })
+                            .collect()
+                    },
+                )
+                .collect();
+            for (dy, row) in rows.into_iter().enumerate() {
+                for (x, px) in row.into_iter().enumerate() {
+                    if let Some(px) = px {
+                        plate.put_pixel(x as u32, y0b + dy as u32, image::Rgba(px));
                     }
                 }
-                if vals[0].is_empty() {
-                    continue;
-                }
-                let mut px = [0u8, 0, 0, 255];
-                for c in 0..3 {
-                    let m = vals[c].len() / 2;
-                    px[c] = *vals[c].select_nth_unstable(m).1;
-                }
-                plate.put_pixel(x, y, image::Rgba(px));
             }
-            if y % 32 == 0 {
-                progress(p0 + (p1 - p0) * y as f32 / ch as f32);
-                if cancel() {
-                    return Err("Stopped.".into());
-                }
+            progress(p0 + (p1 - p0) * y0b as f32 / ch as f32);
+            if cancel() {
+                return Err("Stopped.".into());
             }
         }
         Ok(plate)
@@ -1880,6 +1899,42 @@ fn take_apart_shot(
                 plate.put_pixel(x, y, p);
             }
         }
+    }
+    // (what moves while staying about one place - two figures struggling - is the middle value
+    // there, so it was baked into the background and only the bits of it that differ from that
+    // were cut out, floating pieces: the background made again from where each frame doesn't
+    // differ from it, grown round what does; where something always was, filled from round it)
+    if !fills {
+        let at = |fi: usize, x: u32, y: u32| {
+            let c = cam[fi];
+            let px = ((c.s * (x as f32 + 0.5) + c.tx - x0) / ps) as i32;
+            let py = ((c.s * (y as f32 + 0.5) + c.ty - y0) / ps) as i32;
+            *plate.get_pixel(px.clamp(0, cw as i32 - 1) as u32, py.clamp(0, ch as i32 - 1) as u32)
+        };
+        let moving: Vec<Vec<bool>> = (0..n)
+            .map(|fi| {
+                let mut m = vec![false; (gw * gh) as usize];
+                for y in (0..ph).step_by(2) {
+                    for x in (0..pw).step_by(2) {
+                        let (p, q) = (big[fi].get_pixel(x, y), at(fi, x, y));
+                        if !on_fixed(x, y) && (0..3).map(|c| (p[c] as i32 - q[c] as i32).abs()).sum::<i32>() > 60 {
+                            m[((y / CELL).min(gh - 1) * gw + (x / CELL).min(gw - 1)) as usize] = true;
+                        }
+                    }
+                }
+                let m = grow_mask(&solid_mask(&open_mask(&m, gw, gh, 1), gw, gh, 3), gw, gh, 3);
+                // (a flash or a fade: all of it changed, none of it the background)
+                if m.iter().filter(|&&b| b).count() * 5 > m.len() * 2 {
+                    vec![true; m.len()]
+                } else {
+                    m
+                }
+            })
+            .collect();
+        let skip = |k: usize, x: u32, y: u32| moving[k][((y / CELL).min(gh - 1) * gw + (x / CELL).min(gw - 1)) as usize] || around.as_ref().is_some_and(|f| f.get_pixel(x, y)[3] > 0);
+        let mut clean = make_plate(&cam, &skip, 0.5, 0.52)?;
+        fill_holes(&mut clean, 400);
+        plate = clean;
     }
     // the moving parts: what differs from the background in each frame, each piece followed
     // only while it's there frame after frame (one piece to one piece: two figures walking side
@@ -2119,7 +2174,13 @@ fn take_apart_shot(
                 run_of[hi] = Some(open[oi]);
             }
         }
+        // (one not found this frame goes on a while: lost for a moment - against a flash's light,
+        // or something like it passing over - it's picked up again where it was heading and shown
+        // through, not gone for those frames and back as another)
+        const LOST_MOST: usize = 6;
+        let lost: Vec<usize> = open.iter().zip(&taken).filter(|&(&r, &t)| !t && fi - runs[r].seen.last().unwrap().fi < LOST_MOST).map(|(&r, _)| r).collect();
         open.clear();
+        open.extend(lost);
         for (s, r) in here.into_iter().zip(run_of) {
             let r = match r {
                 Some(r) => r,
@@ -2352,13 +2413,37 @@ fn take_apart_shot(
     }
     let mut rank: Vec<usize> = (0..leaders.len()).collect();
     rank.sort_by_key(|&li| std::cmp::Reverse(uses[li]));
-    let kept: std::collections::HashSet<usize> = rank.iter().take(look_budget).copied().collect();
+    // (and no more than their share of the memory takes sharp: many looks each shown a step,
+    // squeezed to fit, are each a blur - fewer, held a step longer, show the thing)
+    let mut px = 0u64;
+    let kept_order: Vec<usize> = rank
+        .iter()
+        .take(look_budget)
+        .copied()
+        .take_while(|&li| {
+            let l = look(&leaders[li]);
+            let first = px == 0;
+            px += (l.width() * l.height()) as u64;
+            // (not where something fills the screen: each look is the screen, and fewer of them
+            // is a face that lags behind what it does)
+            first || fills || px <= look_px
+        })
+        .collect();
+    let kept: std::collections::HashSet<usize> = kept_order.iter().copied().collect();
     let mut picture_of = std::collections::HashMap::new();
-    for &li in rank.iter().take(look_budget) {
+    for &li in &kept_order {
         pictures.push(look(&leaders[li]).clone());
         picture_of.insert(li, pictures.len() - 1);
     }
     progress(0.85);
+    // (what each frame shows where: a thing lost for a while is shown through only where
+    // nothing else found then covers it - two that crossed, cut as one, aren't shown twice)
+    let mut found_at: Vec<Vec<(usize, f32, f32, f32, f32)>> = vec![Vec::new(); n];
+    for (ri, r) in runs.iter().enumerate() {
+        for s in &r.seen {
+            found_at[s.fi].push((ri, s.cx, s.cy, s.bw * 0.5, s.bh * 0.5));
+        }
+    }
     let mut parts = Vec::new();
     for (ri, r) in runs.iter().enumerate() {
         let mut keys = Vec::new();
@@ -2373,6 +2458,15 @@ fn take_apart_shot(
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|x| x.1)
             };
+            // (none near it: the nearest kept look of this same thing, never another's, nor gone)
+            let li = li.or_else(|| {
+                (0..r.seen.len())
+                    .map(|k2| assign[&(ri, k2)])
+                    .filter(|o| kept.contains(o))
+                    .map(|o| (look_distance(look(&leaders[o]), &s.look).unwrap_or(f32::MAX / 2.0), o))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|x| x.1)
+            });
             let Some(li) = li else { continue };
             let picture = picture_of[&li];
             // (shown at its own size round where the part is now: never stretched to this
@@ -2384,7 +2478,11 @@ fn take_apart_shot(
                 let to = first + s.fi as u32;
                 for st in ps0 + 1..to {
                     let f = (st - ps0) as f32 / (to - ps0) as f32;
-                    keys.push(PartKey { step: st, x: px0 + (s.cx - px0) * f, y: py0 + (s.cy - py0) * f, ..prev });
+                    let (x, y) = (px0 + (s.cx - px0) * f, py0 + (s.cy - py0) * f);
+                    if found_at[(st - first) as usize].iter().any(|&(o, cx, cy, hw, hh)| o != ri && (x - cx).abs() < hw && (y - cy).abs() < hh) {
+                        continue;
+                    }
+                    keys.push(PartKey { step: st, x, y, ..prev });
                 }
             }
             keys.push(PartKey { step: first + s.fi as u32, picture, x: s.cx, y: s.cy, w: lw as f32, h: lh as f32 });
@@ -2478,6 +2576,10 @@ pub const MAX_PICTURES: usize = 128;
 /// The most two looks can differ (look_distance) and still be shown with one picture: looser,
 /// another thing's picture showed in its place (a head where the ground was).
 const LIKE_MOST: f32 = 24.0;
+
+/// The px (at their own size) the parts' looks of a whole clip may take: the memory, with the
+/// backgrounds, keeps them about half their size or better.
+const LOOK_PX: u64 = 6_000_000;
 
 /// How different two looks of a part are, pixel for pixel (average, 0..255; None: their sizes
 /// are too far apart to be the same).

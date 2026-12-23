@@ -6511,6 +6511,7 @@ dependencies = [
  "openh264",
  "pbkdf2",
  "png",
+ "rayon",
  "regex",
  "roxmltree",
  "serde",
