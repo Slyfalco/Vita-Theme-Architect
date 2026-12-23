@@ -24,7 +24,7 @@ use std::path::Path;
 use image::RgbaImage;
 
 use crate::video_import::Rebuilt;
-use crate::vtv::{Palette, SongTiming};
+use crate::vtv::{self, Palette, SongTiming};
 
 /// What all of a layered video's pictures may take on the Vita (8-bit: a byte a pixel), so the
 /// plugin's picture memory has room for it beside the page's other pictures.
@@ -166,11 +166,25 @@ impl Layered {
             let (pw, ph) = p.dimensions();
             let (x0, y0) = ((cx - w * 0.5).round() as i32, (cy - h * 0.5).round() as i32);
             let (wi, hi) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
+            // (the Vita reads a picture drawn at another size smoothly - Paf sets every surface's
+            // filter to linear - so between its 4 nearest px, edges held)
+            let near = |at: f32, n: u32| -> (u32, u32, f32) {
+                let a = at.max(0.0);
+                let i = (a as u32).min(n - 1);
+                (i, (i + 1).min(n - 1), a - i as f32)
+            };
             for y in y0.max(0)..(y0 + hi).min(dh) {
-                let sy = (((y - y0) as f32 + 0.5) * ph as f32 / hi as f32) as u32;
+                let (y1, y2, fy) = near(((y - y0) as f32 + 0.5) * ph as f32 / hi as f32 - 0.5, ph);
                 for x in x0.max(0)..(x0 + wi).min(dw) {
-                    let sx = (((x - x0) as f32 + 0.5) * pw as f32 / wi as f32) as u32;
-                    let s = p.get_pixel(sx.min(pw - 1), sy.min(ph - 1));
+                    let (x1, x2, fx) = near(((x - x0) as f32 + 0.5) * pw as f32 / wi as f32 - 0.5, pw);
+                    let (a, b, c, d) = (p.get_pixel(x1, y1), p.get_pixel(x2, y1), p.get_pixel(x1, y2), p.get_pixel(x2, y2));
+                    let mut px = image::Rgba([0u8; 4]);
+                    for k in 0..4 {
+                        let top = a[k] as f32 + (b[k] as f32 - a[k] as f32) * fx;
+                        let low = c[k] as f32 + (d[k] as f32 - c[k] as f32) * fx;
+                        px[k] = (top + (low - top) * fy + 0.5) as u8;
+                    }
+                    let s = &px;
                     if s[3] == 0 {
                         continue;
                     }
@@ -347,10 +361,8 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
         let (w, h) = p.dimensions();
         let sw = stored_w(w);
         let img = if sw != w { image::imageops::resize(p, sw, h, image::imageops::FilterType::Triangle) } else { p.clone() };
-        let mut pal = Palette::new(&[img.as_raw().as_slice()]);
         let mut raw = Vec::with_capacity(1024 + (sw * h) as usize);
-        raw.extend_from_slice(&pal_rgba(&pal));
-        raw.extend(img.pixels().map(|px| pal.index(&px.0)));
+        indexed(&img, &mut raw);
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
         z.write_all(&raw).map_err(|e| e.to_string())?;
         let packed = z.finish().map_err(|e| e.to_string())?;
@@ -379,9 +391,61 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// The palette as stored (256 x RGBA).
-fn pal_rgba(p: &Palette) -> Vec<u8> {
-    p.rgba().to_vec()
+/// Clear colours kept for the edges of what shows (see `indexed`).
+const EDGE_COLOURS: usize = 24;
+
+/// A picture as stored: its palette (256 x RGBA) then a colour per px, onto `out`. The Vita
+/// reads a picture drawn at another size between its 4 nearest px, colour and see-through-ness
+/// each on its own, so a clear px beside one that shows lends it its colour: clear black would
+/// edge everything in a dark rim. So the clear px round what shows are clear in their
+/// neighbours' colour (a few clear colours of their own), the rest clear black.
+fn indexed(img: &RgbaImage, out: &mut Vec<u8>) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let shows = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && img.get_pixel(x as u32, y as u32)[3] >= vtv::CLEAR;
+    // (each clear px beside what shows: their colour, the more they show the more it counts)
+    let mut edge: Vec<(usize, [u8; 4])> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            if shows(x, y) {
+                continue;
+            }
+            let (mut sum, mut n) = ([0u32; 3], 0u32);
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                if shows(x + dx, y + dy) {
+                    let p = img.get_pixel((x + dx) as u32, (y + dy) as u32);
+                    let a = p[3] as u32;
+                    (0..3).for_each(|c| sum[c] += p[c] as u32 * a);
+                    n += a;
+                }
+            }
+            if n > 0 {
+                edge.push(((y * w + x) as usize, [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]));
+            }
+        }
+    }
+    let raw = img.as_raw().as_slice();
+    if edge.is_empty() {
+        let mut pal = Palette::new(&[raw]);
+        out.extend_from_slice(pal.rgba());
+        out.extend(img.pixels().map(|px| pal.index(&px.0)));
+        return;
+    }
+    let shown = 255 - EDGE_COLOURS;
+    let mut pal = Palette::with(&[raw], shown);
+    let edge_px: Vec<u8> = edge.iter().flat_map(|e| e.1).collect();
+    let nq = color_quant::NeuQuant::new(10, EDGE_COLOURS, &edge_px);
+    let mut rgba = pal.rgba().to_vec();
+    for (i, c) in nq.color_map_rgba().chunks_exact(4).enumerate() {
+        let at = (1 + shown + i) * 4;
+        rgba[at..at + 3].copy_from_slice(&c[..3]);
+        rgba[at + 3] = 0;
+    }
+    out.extend_from_slice(&rgba);
+    let start = out.len();
+    out.extend(img.pixels().map(|px| pal.index(&px.0)));
+    for (i, c) in &edge {
+        out[start + i] = (1 + shown + nq.index_of(c)) as u8;
+    }
 }
 
 /// Reads a `.vtl` (its pictures unpacked to straight RGBA).

@@ -146,7 +146,7 @@ impl Reader {
 }
 
 /// Pixels less opaque than this are drawn fully clear (palette colour 0).
-const CLEAR: u8 = 8;
+pub const CLEAR: u8 = 8;
 
 /// One palette for a whole clip, from up to `samples` of its frames (straight RGBA).
 pub struct Palette {
@@ -157,6 +157,11 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(frames: &[&[u8]]) -> Palette {
+        Palette::with(frames, 255)
+    }
+
+    /// `new` with `colours` (1..=255) besides the clear one, as colours 1..=`colours`.
+    pub fn with(frames: &[&[u8]], colours: usize) -> Palette {
         // (every frame, thinned so NeuQuant sees about 1M pixels)
         let total: usize = frames.iter().map(|f| f.len() / 4).sum();
         let step = (total / 1_000_000).max(1);
@@ -172,7 +177,7 @@ impl Palette {
         if px.is_empty() {
             px.extend_from_slice(&[0, 0, 0, 255]);
         }
-        let nq = color_quant::NeuQuant::new(10, 255, &px);
+        let nq = color_quant::NeuQuant::new(10, colours.clamp(1, 255), &px);
         let mut rgba = vec![0u8; 4];
         rgba.extend(nq.color_map_rgba());
         rgba.resize(1024, 0);
