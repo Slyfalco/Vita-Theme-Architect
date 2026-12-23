@@ -995,6 +995,7 @@ fn dev_studio_steps(app: &AppWindow, steps: &str) {
                 ("music", _) => st.set_music(true),
                 ("undo", _) => st.invoke_undo(),
                 ("hover", _) => st.invoke_hover_option(v.into()),
+                ("group", _) => st.invoke_toggle_group(v.into()),
                 ("vary", _) => st.invoke_vary(),
                 ("savepreset", _) => studio_view::dev_save_preset(app, v),
                 ("colours", _) => st.invoke_set_use_page_colors(v.trim() == "1"),
