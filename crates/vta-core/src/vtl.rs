@@ -120,7 +120,7 @@ impl Layered {
                 keys.push(hide(s.steps[b - 1] + 1, s.plate));
             }
             layers.push(Layer { keys });
-            for part in &s.parts {
+            for part in s.parts.iter().chain(&s.overlay) {
                 let mut keys = Vec::new();
                 for (i, k) in part.keys.iter().enumerate() {
                     // (gone for a step or more: hidden until it's back)

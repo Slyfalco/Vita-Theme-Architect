@@ -627,6 +627,8 @@ pub struct Shot {
     /// What stays put on the screen while the scene moves (a HUD), in pieces: picture, top-left x, y.
     pub fixed: Vec<(usize, i32, i32)>,
     pub parts: Vec<Part>,
+    /// Thin things all over it (rain, snow), in front of the parts: pieces laid side by side.
+    pub overlay: Vec<Part>,
 }
 
 /// A part that moves: at each step it shows, its picture and where (centre x, y, w, h).
@@ -1465,7 +1467,7 @@ fn drop_unused(r: &mut Rebuilt) {
         for f in &s.fixed {
             used[f.0] = true;
         }
-        for p in &s.parts {
+        for p in s.parts.iter().chain(&s.overlay) {
             for k in &p.keys {
                 used[k.picture] = true;
             }
@@ -1485,7 +1487,7 @@ fn drop_unused(r: &mut Rebuilt) {
         for f in s.fixed.iter_mut() {
             f.0 = to[f.0];
         }
-        for p in s.parts.iter_mut() {
+        for p in s.parts.iter_mut().chain(s.overlay.iter_mut()) {
             for k in p.keys.iter_mut() {
                 k.picture = to[k.picture];
             }
@@ -2184,6 +2186,128 @@ fn take_apart_shot(
         }
         true
     });
+    // thin things all over the scene (rain, snow, falling sparks): too thin to be parts, and
+    // the whole screen of them too big to keep; a few pieces of them at their own size, laid
+    // over the screen side by side and changed each step, so it rains as it did
+    const TILE_W: u32 = REBUILD_W / 4;
+    const TILE_H: u32 = REBUILD_H / 4;
+    const SHEETS: usize = 3;
+    let thin_of = |fi: usize| -> Vec<i32> {
+        // (how much lighter than the background each px is, where that's a line or a speck:
+        // well over what's round it, and not by something big that changed - the edge of a
+        // figure moving)
+        let f = &big[fi];
+        let (mut r, mut a) = (vec![0i32; (pw * ph) as usize], vec![0i32; (pw * ph) as usize]);
+        for y in 0..ph {
+            for x in 0..pw {
+                if on_fixed(x, y) {
+                    continue;
+                }
+                let q = if lit_used[fi] { behind(fi, x, y) } else { behind_raw(fi, x, y) };
+                let d = luma(&f.get_pixel(x, y).0) - luma(&q.0);
+                r[(y * pw + x) as usize] = d.max(0);
+                a[(y * pw + x) as usize] = d.abs();
+            }
+        }
+        let summed = |v: &[i32]| -> Vec<i64> {
+            let mut sum = vec![0i64; ((pw + 1) * (ph + 1)) as usize];
+            for y in 0..ph {
+                let mut row = 0i64;
+                for x in 0..pw {
+                    row += v[(y * pw + x) as usize] as i64;
+                    sum[((y + 1) * (pw + 1) + x + 1) as usize] = sum[(y * (pw + 1) + x + 1) as usize] + row;
+                }
+            }
+            sum
+        };
+        let (sr, sa) = (summed(&r), summed(&a));
+        let mean = |sum: &[i64], x: u32, y: u32, rr: u32| -> f32 {
+            let (x0, y0) = (x.saturating_sub(rr), y.saturating_sub(rr));
+            let (x1, y1) = ((x + rr + 1).min(pw), (y + rr + 1).min(ph));
+            let at = |x: u32, y: u32| sum[(y * (pw + 1) + x) as usize];
+            (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)) as f32 / ((x1 - x0) * (y1 - y0)) as f32
+        };
+        (0..pw * ph)
+            .map(|i| {
+                let (x, y) = (i % pw, i / pw);
+                let v = r[i as usize];
+                if v < 16 || (v as f32) <= mean(&sr, x, y, 4) * 3.0 || mean(&sa, x, y, 12) >= 10.0 {
+                    0
+                } else {
+                    v
+                }
+            })
+            .collect()
+    };
+    let steady: Vec<usize> = (0..n).filter(|&fi| !washed[fi]).collect();
+    // (what stays: a px that's a thin light line in many of the frames is something there -
+    // lettering, a lamp - not something falling through)
+    let mut stays = vec![0u16; (pw * ph) as usize];
+    if steady.len() >= 6 {
+        for &fi in &steady {
+            for (i, v) in thin_of(fi).into_iter().enumerate() {
+                stays[i] += (v > 0) as u16;
+            }
+        }
+    }
+    let falling = |fi: usize| -> Vec<i32> {
+        let mut t = thin_of(fi);
+        for (i, v) in t.iter_mut().enumerate() {
+            if stays[i] as usize * 10 > steady.len() * 3 {
+                *v = 0;
+            }
+        }
+        t
+    };
+    // (in most frames, and all over the screen: in most of its sixteenths)
+    let mut rainy: Vec<usize> = Vec::new();
+    if steady.len() >= 6 {
+        for (k, &fi) in steady.iter().enumerate() {
+            let t = falling(fi);
+            let mut per = [0u32; 16];
+            for (i, &v) in t.iter().enumerate() {
+                if v > 0 {
+                    per[((i as u32 / pw / TILE_H).min(3) * 4 + (i as u32 % pw / TILE_W).min(3)) as usize] += 1;
+                }
+            }
+            if per.iter().filter(|&&c| c * 500 >= TILE_W * TILE_H).count() >= 10 && streaks(&t, pw, ph) {
+                rainy.push(fi);
+            }
+            if rainy.len() * 10 + (steady.len() - k - 1) * 10 < steady.len() * 6 {
+                break;
+            }
+        }
+    }
+    let mut sheets: Vec<RgbaImage> = Vec::new();
+    if rainy.len() * 10 >= steady.len() * 6 {
+        for s in 0..SHEETS {
+            let fi = rainy[s * rainy.len() / SHEETS];
+            let t = falling(fi);
+            // (the sixteenth with the middle amount: a fair piece, not the busiest)
+            let mut per: Vec<(u32, u32)> = (0..16u32)
+                .map(|g| {
+                    let (gx, gy) = (g % 4, g / 4);
+                    let c = (0..TILE_H).flat_map(|y| (0..TILE_W).map(move |x| (x, y))).filter(|&(x, y)| t[((gy * TILE_H + y) * pw + gx * TILE_W + x) as usize] > 0).count() as u32;
+                    (c, g)
+                })
+                .collect();
+            per.sort();
+            let (gx, gy) = (per[8].1 % 4, per[8].1 / 4);
+            let mut img = RgbaImage::new(TILE_W, TILE_H);
+            for y in 0..TILE_H {
+                for x in 0..TILE_W {
+                    let (sx, sy) = (gx * TILE_W + x, gy * TILE_H + y);
+                    let v = t[(sy * pw + sx) as usize];
+                    if v > 0 {
+                        let p = big[fi].get_pixel(sx, sy);
+                        img.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], ((v - 8) * 255 / 40).clamp(0, 255) as u8]));
+                    }
+                }
+            }
+            sheets.push(img);
+        }
+    }
+    let look_budget = if sheets.is_empty() { look_budget } else { look_budget.saturating_sub(SHEETS).max(2) };
     // the looks: alike ones (any part, any frame) share one picture; when there'd be more than
     // the scene has room for, "alike" is taken more loosely until they fit, so a look is always
     // shown with one near it (never another way round or another pose picked by size alone)
@@ -2312,13 +2436,39 @@ fn take_apart_shot(
         })
         .into_iter()
         .collect();
+    // (each sixteenth of the screen shows one of them each step, a different one from the
+    // sixteenths beside it)
+    let first_sheet = pictures.len();
+    let n_sheets = sheets.len();
+    pictures.extend(sheets);
+    let mut overlay = Vec::new();
+    if n_sheets > 0 {
+        let (bright, usual) = brightness(big.iter());
+        for g in 0..16u32 {
+            let (gx, gy) = (g % 4, g / 4);
+            // (not through a bright flash: there it was hardly to be seen, and drawn dark over
+            // the flash's light it would show; through a fade it was)
+            let keys = (0..n)
+                .filter(|&fi| bright[fi] - usual < 30)
+                .map(|fi| PartKey {
+                    step: first + fi as u32,
+                    picture: first_sheet + (fi + gx as usize + 2 * gy as usize) % n_sheets,
+                    x: (gx * TILE_W + TILE_W / 2) as f32,
+                    y: (gy * TILE_H + TILE_H / 2) as f32,
+                    w: TILE_W as f32,
+                    h: TILE_H as f32,
+                })
+                .collect();
+            overlay.push(Part { keys });
+        }
+    }
     progress(1.0);
-    for p in parts.iter_mut() {
+    for p in parts.iter_mut().chain(overlay.iter_mut()) {
         for k in p.keys.iter_mut() {
             k.step = steps[(k.step as usize).min(n - 1)];
         }
     }
-    Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts }))
+    Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts, overlay }))
 }
 
 /// The most pictures a layered video has: each is a picture object of the home screen's own
@@ -2878,6 +3028,61 @@ fn blobs(mask: &[bool], w: u32, h: u32, min: u32) -> Vec<(u32, u32, u32, u32, u3
 
 /// Joined areas of `mask`: which each px is in (0: none, else its place in the list + 1) and
 /// each one's (x0, y0, x1, y1, area).
+/// Whether the lit px of `t` (w x h) are streaks all going one way - rain - and not specks or
+/// bits of edges: many long thin pieces, most of them at about the same angle.
+fn streaks(t: &[i32], w: u32, h: u32) -> bool {
+    let mut seen = vec![false; t.len()];
+    let mut stack = Vec::new();
+    let mut angles = Vec::new();
+    for start in 0..t.len() {
+        if t[start] <= 0 || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        let (mut n, mut sx, mut sy, mut sxx, mut syy, mut sxy) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
+        while let Some(i) = stack.pop() {
+            let (x, y) = ((i as u32 % w) as i32, (i as u32 / w) as i32);
+            let (fx, fy) = (x as f64, y as f64);
+            n += 1.0;
+            (sx, sy, sxx, syy, sxy) = (sx + fx, sy + fy, sxx + fx * fx, syy + fy * fy, sxy + fx * fy);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (u, v) = (x + dx, y + dy);
+                    if u >= 0 && v >= 0 && u < w as i32 && v < h as i32 {
+                        let j = (v as u32 * w + u as u32) as usize;
+                        if t[j] > 0 && !seen[j] {
+                            seen[j] = true;
+                            stack.push(j);
+                        }
+                    }
+                }
+            }
+        }
+        if n < 6.0 {
+            continue;
+        }
+        // (its long way and short way: a streak is at least 3 times as long as it's wide)
+        let (vx, vy, cxy) = (sxx / n - (sx / n).powi(2), syy / n - (sy / n).powi(2), sxy / n - sx * sy / (n * n));
+        let tr = vx + vy;
+        let det = vx * vy - cxy * cxy;
+        let disc = (tr * tr / 4.0 - det).max(0.0).sqrt();
+        let (l1, l2) = (tr / 2.0 + disc, (tr / 2.0 - disc).max(1e-6));
+        if l1 / l2 >= 9.0 {
+            angles.push((0.5 * (2.0 * cxy).atan2(vx - vy)).to_degrees().rem_euclid(180.0));
+        }
+    }
+    if angles.len() < 30 {
+        return false;
+    }
+    // (most within 15 degrees of the commonest way)
+    let best = (0..180)
+        .map(|a| angles.iter().filter(|&&b| { let d = (b - a as f64).rem_euclid(180.0); d.min(180.0 - d) <= 15.0 }).count())
+        .max()
+        .unwrap_or(0);
+    best * 10 >= angles.len() * 6
+}
+
 fn labelled(mask: &[bool], w: u32, h: u32) -> (Vec<u32>, Vec<(u32, u32, u32, u32, u32)>) {
     let mut label = vec![0u32; mask.len()];
     let mut out = Vec::new();
