@@ -54,6 +54,15 @@ fn start(app: &AppWindow) {
     s.set_review_open(true);
     let (count, fps) = (v.count as usize, v.fps);
     let mine = out.clone();
+    // (the steps the take-apart read: shown straight away, the clip isn't read again)
+    let seen = video::seen();
+    if seen.len() == count {
+        let frames = seen.into_iter().map(Some).collect();
+        REVIEW.with(|r| *r.borrow_mut() = Some(Review { v, out, frames, undo: Vec::new(), sel: None, looks: Vec::new() }));
+        s.set_review_loading(false);
+        show(app, 0);
+        return;
+    }
     REVIEW.with(|r| *r.borrow_mut() = Some(Review { v, out, frames: Vec::new(), undo: Vec::new(), sel: None, looks: Vec::new() }));
     let weak = app.as_weak();
     std::thread::spawn(move || {

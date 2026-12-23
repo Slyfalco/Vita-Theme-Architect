@@ -613,7 +613,14 @@ pub struct Rebuilt {
     pub shots: Vec<Shot>,
     /// Every picture used (backgrounds, still parts, moving parts' looks), straight RGBA.
     pub pictures: Vec<RgbaImage>,
+    /// The clip at each step, small (`SEEN_W` x `SEEN_H`): to show beside the layers and judge
+    /// them without reading the clip again.
+    pub seen: Vec<RgbaImage>,
 }
+
+/// The size `Rebuilt::seen` keeps the clip's steps at.
+pub const SEEN_W: u32 = 480;
+pub const SEEN_H: u32 = 272;
 
 /// One scene of the clip, from step `from` to `to` (not included).
 pub struct Shot {
@@ -1052,7 +1059,11 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     } else if let Taken::Shot(shot) = take(&segs[0], HudMode::Find, &mut pictures, 0.35, 1.0, true)? {
         shots.push(shot);
     }
-    let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures };
+    let seen = {
+        use rayon::prelude::*;
+        big.par_iter().map(|f| image::imageops::resize(f, SEEN_W, SEEN_H, image::imageops::FilterType::Triangle)).collect()
+    };
+    let mut r = Rebuilt { fps, count: big.len() as u32, shots, pictures, seen };
     if let Some(h) = &hud {
         hud_pictures(&mut r, h, &shown);
     }

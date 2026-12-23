@@ -20,6 +20,8 @@ struct Job {
     rebuilt: Option<PathBuf>,
     /// (rebuild) where in the clip its step 0 is (s)
     from: f32,
+    /// (rebuild) the clip at each step, small, as the take-apart read it
+    seen: Vec<image::RgbaImage>,
     /// Its first frame (320 x 184), for the picture in the window.
     first: Option<image::RgbaImage>,
     /// Editing an existing video's timing (the clip is the video: its frames stay).
@@ -224,7 +226,7 @@ fn load(app: &AppWindow, path: &Path, replace: Option<i32>) -> bool {
     s.set_video_progress(0.0);
     s.set_video_status("".into());
     s.set_video_ready(false);
-    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), first, retime: false, replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None, from: 0.0 }));
+    JOB.with(|j| *j.borrow_mut() = Some(Job { path: path.to_path_buf(), first, retime: false, replace, cancel: Arc::new(AtomicBool::new(false)), rebuilt: None, from: 0.0, seen: Vec::new() }));
     changed(app);
     true
 }
@@ -608,7 +610,8 @@ fn go(app: &AppWindow) {
         };
         let stop = || cancel.load(Ordering::Relaxed);
         if rebuild {
-            let made = vi::rebuild(&path, from, to, &progress, &stop).and_then(|r| {
+            let made = vi::rebuild(&path, from, to, &progress, &stop).and_then(|mut r| {
+                let seen = std::mem::take(&mut r.seen);
                 let mut v = vta_core::vtl::Layered::from_rebuilt(&r);
                 v.fit_pictures_within(budget);
                 if let Some(plan) = &on_music {
@@ -620,32 +623,27 @@ fn go(app: &AppWindow) {
                 vta_core::vtl::write(&out, &v)?;
                 let parts: usize = r.shots.iter().map(|s| s.parts.len()).sum();
                 let thumb = vi::cover(&v.draw(0.0), 320, 184);
-                // how close it comes: every half second drawn from the layers against the clip
-                let mut errs: Vec<f64> = Vec::new();
-                let mut next = from;
-                let _ = vi::frames(&path, &mut |t, img| {
-                    if stop() || t > to {
-                        return false;
-                    }
-                    if t + 1e-3 >= next {
-                        let real = vi::cover(img, 960, 544);
-                        let made = v.draw(((t - from) * v.fps).min(v.count as f32 - 1.0));
-                        let d: u64 = real.pixels().zip(made.pixels()).step_by(7).map(|(p, q)| (0..3).map(|c| (p[c] as i32 - q[c] as i32).unsigned_abs() as u64).sum::<u64>()).sum();
-                        errs.push(d as f64 / ((960 * 544 / 7) * 3) as f64);
-                        next += 0.5;
-                    }
-                    true
-                });
+                // how close it comes: every half second drawn from the layers against the clip's
+                // steps as the take-apart read them (the clip isn't read again)
+                let every = ((v.fps * 0.5).round() as usize).max(1);
+                let mut errs: Vec<f64> = (0..seen.len())
+                    .step_by(every)
+                    .map(|k| {
+                        let made = image::imageops::resize(&v.draw(k as f32), vi::SEEN_W, vi::SEEN_H, image::imageops::FilterType::Triangle);
+                        let d: u64 = seen[k].pixels().zip(made.pixels()).step_by(7).map(|(p, q)| (0..3).map(|c| (p[c] as i32 - q[c] as i32).unsigned_abs() as u64).sum::<u64>()).sum();
+                        d as f64 / ((vi::SEEN_W * vi::SEEN_H / 7) * 3) as f64
+                    })
+                    .collect();
                 errs.sort_by(|a, b| a.total_cmp(b));
                 let typical = errs.get(errs.len() / 2).copied().unwrap_or(0.0);
-                Ok((out, r.shots.len(), parts, v.picture_bytes(), thumb, typical))
+                Ok((out, r.shots.len(), parts, v.picture_bytes(), thumb, typical, seen))
             });
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(app) = weak.upgrade() else { return };
                 let s = app.global::<Studio>();
                 s.set_video_busy(false);
                 match made {
-                    Ok((out, shots, parts, bytes, thumb, typical)) => {
+                    Ok((out, shots, parts, bytes, thumb, typical, seen)) => {
                         // (the clip's own frames against the layers: average difference 0..255)
                         let close = if typical < 4.0 {
                             "It looks just like the clip."
@@ -670,6 +668,7 @@ fn go(app: &AppWindow) {
                             if let Some(j) = j.borrow_mut().as_mut() {
                                 j.rebuilt = Some(out);
                                 j.from = from;
+                                j.seen = seen;
                             }
                         });
                         s.set_video_ready(true);
@@ -997,10 +996,15 @@ pub(super) fn wire(app: &AppWindow) {
 /// Debug builds: a clip taken apart into `vtl` (from `from` s), as if just made.
 #[cfg(debug_assertions)]
 pub(super) fn dev_taken(clip: PathBuf, from: f32, vtl: PathBuf) {
-    JOB.with(|j| *j.borrow_mut() = Some(Job { path: clip, first: None, retime: false, replace: None, cancel: Arc::new(AtomicBool::new(false)), rebuilt: Some(vtl), from }));
+    JOB.with(|j| *j.borrow_mut() = Some(Job { path: clip, first: None, retime: false, replace: None, cancel: Arc::new(AtomicBool::new(false)), rebuilt: Some(vtl), from, seen: Vec::new() }));
 }
 
 /// (rebuild) the clip, where the layers start in it, and the layers' file.
 pub(super) fn taken() -> Option<(PathBuf, f32, PathBuf)> {
     JOB.with(|j| j.borrow().as_ref().and_then(|j| Some((j.path.clone(), j.from, j.rebuilt.clone()?))))
+}
+
+/// (rebuild) the clip's steps as the take-apart read them (empty when it didn't keep them).
+pub(super) fn seen() -> Vec<image::RgbaImage> {
+    JOB.with(|j| j.borrow().as_ref().map(|j| j.seen.clone()).unwrap_or_default())
 }
