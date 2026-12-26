@@ -85,6 +85,7 @@ export struct StudioField {
 // A time on the video timeline's ruler: `x` px across.
 export struct StudioTlLabel {
     x: float,
+    y: float,
     text: string,
 }
 
@@ -250,6 +251,8 @@ export global Studio {
     in property <float> tl-scroll;
     in property <float> tl-span: 1;
     in property <bool> tl-has-sel;
+    // a clip is copied (Paste can put it in)
+    in property <bool> tl-has-copy;
     in property <string> tl-sel-about;
     in property <float> tl-src-len;
     in property <float> tl-song-len;
@@ -259,11 +262,12 @@ export global Studio {
     in-out property <float> tl-src-to;
     in-out property <bool> tl-snap-on: true;
     callback tl-size(float);
-    callback tl-down(float, float);
-    callback tl-move(float, float);
+    // (x, y, and the track area's width now: its size isn't always told on time)
+    callback tl-down(float, float, float);
+    callback tl-move(float, float, float);
     callback tl-up();
     // (x, how far, true: scroll along instead of zooming)
-    callback tl-wheel(float, float, bool);
+    callback tl-wheel(float, float, bool, float);
     callback tl-zoom(float);
     callback tl-scroll-to(float);
     callback tl-fit();
@@ -272,6 +276,11 @@ export global Studio {
     callback tl-add();
     callback tl-cut();
     callback tl-delete();
+    callback tl-split-repeats();
+    callback tl-copy();
+    callback tl-paste();
+    // a key on the timeline (text, Ctrl held): true when it did something
+    callback tl-key(string, bool) -> bool;
     callback tl-sel-edit();
     // a colour made see-through: 0 none, 1 the colour round the edges, 2 green, 3 blue, 4 black,
     // 5 any colour (video-key-hex, or clicked on the picture); how close a colour still goes
@@ -2160,8 +2169,9 @@ component TlNumber inherits HorizontalLayout {
 }
 
 // The video window's timeline: the music (its loop marked) and the video's clips on the song's
-// time. Click the ruler or the music to move the playhead; drag a clip to move it, its edges to
-// trim it (longer than its piece: the piece goes round); the wheel zooms, Shift+wheel scrolls.
+// time. Click the ruler or the music to move the playhead; click a clip to select it, drag it to
+// move it (past the music's end sets it aside), its edges to trim it (longer than its piece: the
+// piece goes round); the wheel zooms, Shift+wheel scrolls; Ctrl+C / Ctrl+V copy and paste a clip.
 component VideoTimeline inherits VerticalLayout {
     spacing: 8px;
     HorizontalLayout {
@@ -2178,18 +2188,21 @@ component VideoTimeline inherits VerticalLayout {
             vertical-alignment: center;
             min-width: 70px;
         }
-        Btn { text: "Add clip"; icon: Icons.add; clicked => { Studio.tl-add(); } }
-        Btn { text: "Cut at playhead"; clicked => { Studio.tl-cut(); } }
-        Btn { text: "Delete clip"; enabled: Studio.tl-has-sel; clicked => { Studio.tl-delete(); } }
+        Btn { text: "Add clip"; icon: Icons.add; compact: true; clicked => { Studio.tl-add(); } }
+        Btn { text: "Split at playhead"; compact: true; clicked => { Studio.tl-cut(); } }
+        Btn { text: "Split at yellow marks"; compact: true; enabled: Studio.tl-has-sel; clicked => { Studio.tl-split-repeats(); } }
+        Btn { text: "Copy"; compact: true; enabled: Studio.tl-has-sel; clicked => { Studio.tl-copy(); } }
+        Btn { text: "Paste"; compact: true; enabled: Studio.tl-has-copy; clicked => { Studio.tl-paste(); } }
+        Btn { text: "Delete"; compact: true; enabled: Studio.tl-has-sel; clicked => { Studio.tl-delete(); } }
         Rectangle { horizontal-stretch: 1; }
         Text { text: "Snap"; color: Palette.text-mid; font-size: Type.body-sm; vertical-alignment: center; }
         Toggle {
             checked <=> Studio.tl-snap-on;
             toggled => { Studio.tl-snap(Studio.tl-snap-on); }
         }
-        Btn { text: "-"; clicked => { Studio.tl-zoom(0.7); } }
-        Btn { text: "+"; clicked => { Studio.tl-zoom(1.4); } }
-        Btn { text: Studio.tl-own ? "Whole video" : "Whole song"; clicked => { Studio.tl-fit(); } }
+        Btn { text: "-"; compact: true; clicked => { Studio.tl-zoom(0.7); } }
+        Btn { text: "+"; compact: true; clicked => { Studio.tl-zoom(1.4); } }
+        Btn { text: Studio.tl-own ? "Whole video" : "Whole song"; compact: true; clicked => { Studio.tl-fit(); } }
     }
     HorizontalLayout {
         spacing: 8px;
@@ -2215,29 +2228,41 @@ component VideoTimeline inherits VerticalLayout {
             }
             for l in Studio.tl-labels: Text {
                 x: l.x * 1px + 3px;
-                y: 0px;
+                y: l.y * 1px;
                 text: l.text;
                 color: Palette.text-lo;
                 font-size: 10px;
             }
+            // (keys on the timeline: Ctrl+C / Ctrl+V / Ctrl+X, Delete, Space)
+            keys := FocusScope {
+                width: 0px;
+                height: 0px;
+                key-pressed(e) => {
+                    if Studio.tl-key(e.text, e.modifiers.control || e.modifiers.meta) {
+                        return accept;
+                    }
+                    reject
+                }
+            }
             TouchArea {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                        Studio.tl-down(self.mouse-x / 1px, self.mouse-y / 1px);
+                        keys.focus();
+                        Studio.tl-down(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px);
                     } else if e.kind == PointerEventKind.up {
                         Studio.tl-up();
                     }
                 }
                 moved => {
                     if self.pressed {
-                        Studio.tl-move(self.mouse-x / 1px, self.mouse-y / 1px);
+                        Studio.tl-move(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px);
                     }
                 }
                 scroll-event(e) => {
                     if e.delta-x != 0 {
-                        Studio.tl-wheel(self.mouse-x / 1px, e.delta-x / 1px, true);
+                        Studio.tl-wheel(self.mouse-x / 1px, e.delta-x / 1px, true, self.width / 1px);
                     } else {
-                        Studio.tl-wheel(self.mouse-x / 1px, e.delta-y / 1px, e.modifiers.shift);
+                        Studio.tl-wheel(self.mouse-x / 1px, e.delta-y / 1px, e.modifiers.shift, self.width / 1px);
                     }
                     accept
                 }
@@ -2301,6 +2326,19 @@ component VideoSlider inherits HorizontalLayout {
         font-size: Type.label-md;
         horizontal-alignment: right;
         vertical-alignment: center;
+    }
+}
+
+// A setting's name and its choices: on one line in the wide window with the timeline (so the
+// timeline has room), the name above them otherwise.
+component VideoChoices inherits VerticalLayout {
+    in property <string> label;
+    spacing: 6px;
+    if !Studio.video-timeline: Text { text: root.label; color: Palette.text-mid; font-size: Type.body-sm; }
+    HorizontalLayout {
+        spacing: 4px;
+        if Studio.video-timeline: Text { text: root.label; width: 150px; color: Palette.text-mid; font-size: Type.body-sm; vertical-alignment: center; }
+        @children
     }
 }
 
@@ -2383,7 +2421,7 @@ component VideoWindow inherits Rectangle {
                 HorizontalLayout {
                 spacing: 22px;
                 VerticalLayout {
-                    width: 330px;
+                    width: Studio.video-timeline ? 270px : 330px;
                     spacing: 10px;
                     alignment: start;
                     Rectangle {
@@ -2487,15 +2525,11 @@ component VideoWindow inherits Rectangle {
                     spacing: 10px;
                     alignment: start;
                     horizontal-stretch: 1;
-                    if !root.rebuild && !Studio.video-retime: VerticalLayout {
-                        spacing: 6px;
-                        Text { text: "Size"; color: Palette.text-mid; font-size: Type.body-sm; }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            Segment { text: "320 x 184"; selected: Studio.video-size == 0; clicked => { Studio.video-size = 0; Studio.video-changed(); } }
-                            Segment { text: "480 x 272"; selected: Studio.video-size == 1; clicked => { Studio.video-size = 1; Studio.video-changed(); } }
-                            Segment { text: "640 x 368"; selected: Studio.video-size == 2; clicked => { Studio.video-size = 2; Studio.video-changed(); } }
-                        }
+                    if !root.rebuild && !Studio.video-retime: VideoChoices {
+                        label: "Size";
+                        Segment { text: "320 x 184"; selected: Studio.video-size == 0; clicked => { Studio.video-size = 0; Studio.video-changed(); } }
+                        Segment { text: "480 x 272"; selected: Studio.video-size == 1; clicked => { Studio.video-size = 1; Studio.video-changed(); } }
+                        Segment { text: "640 x 368"; selected: Studio.video-size == 2; clicked => { Studio.video-size = 2; Studio.video-changed(); } }
                     }
                     if !root.rebuild && !Studio.video-retime: VideoNumber {
                         label: "Frames a second";
@@ -2524,15 +2558,13 @@ component VideoWindow inherits Rectangle {
                     }
                     if !root.rebuild && !Studio.video-retime: VerticalLayout {
                         spacing: 6px;
-                        Text { text: "When you swipe"; color: Palette.text-mid; font-size: Type.body-sm; }
-                        HorizontalLayout {
-                            spacing: 4px;
+                        VideoChoices {
+                            label: "When you swipe";
                             Segment { text: "Stays still, like the wave"; selected: !Studio.video-moves; clicked => { Studio.video-moves = false; Studio.video-changed(); } }
                             Segment { text: "Moves with the page"; selected: Studio.video-moves; clicked => { Studio.video-moves = true; Studio.video-changed(); } }
                         }
-                        Text { text: "Layer"; color: Palette.text-mid; font-size: Type.body-sm; }
-                        HorizontalLayout {
-                            spacing: 4px;
+                        VideoChoices {
+                            label: "Layer";
                             Segment {
                                 text: Studio.video-moves ? "Behind the icons" : "Over the wave, behind the picture";
                                 selected: Studio.video-layer == 0;
@@ -2547,9 +2579,8 @@ component VideoWindow inherits Rectangle {
                     }
                     if !root.rebuild && !Studio.video-retime: VerticalLayout {
                         spacing: 6px;
-                        Text { text: "Reacts to the music"; color: Palette.text-mid; font-size: Type.body-sm; }
-                        HorizontalLayout {
-                            spacing: 4px;
+                        VideoChoices {
+                            label: "Reacts to the music";
                             for name[i] in ["Off", "Bass", "Beat", "Mids", "Treble", "Loudness"]: Segment {
                                 text: name;
                                 selected: Studio.video-react == i;

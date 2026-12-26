@@ -93,6 +93,8 @@ struct Tl {
     untouched: bool,
     /// How much of the clip the first clip plays.
     piece: f32,
+    /// A clip copied (Ctrl+C), to paste again.
+    copied: Option<Clip>,
 }
 
 thread_local! {
@@ -152,7 +154,7 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
     TL.with(|t| {
         *t.borrow_mut() = Some(Tl {
             clips,
-            sel: Some(0),
+            sel: None,
             pps: 1.0,
             left: 0.0,
             head: 0.0,
@@ -172,6 +174,7 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
             own_playing: false,
             untouched,
             piece,
+            copied: None,
         })
     });
     if !own {
@@ -181,6 +184,7 @@ pub(super) fn open(app: &AppWindow, path: &Path, src_len: f32, piece: f32, clips
     start_timer(app);
     app.global::<Studio>().set_tl_playing(false);
     app.global::<Studio>().set_tl_own(own);
+    app.global::<Studio>().set_tl_has_copy(false);
 }
 
 /// Where its own time goes round: where the last clip ends.
@@ -300,7 +304,7 @@ fn start_timer(app: &AppWindow) {
                 // (keep the playhead in sight)
                 let span = t.width / t.pps;
                 if t.head < t.left || t.head > t.left + span * 0.9 {
-                    t.left = (t.head - span * 0.1).clamp(0.0, (t.song_len - span).max(0.0));
+                    t.left = (t.head - span * 0.1).clamp(0.0, (extent(t) - span).max(0.0));
                 }
             }
             let n = t.frames.lock().unwrap().list.len();
@@ -332,9 +336,21 @@ pub(super) fn is_open() -> bool {
     TL.with(|t| t.borrow().is_some())
 }
 
-/// The clips, for making the video.
+/// The clips, for making the video: on the music, the ones set aside past its end are left out
+/// (and a clip running past the end stops there).
 pub(super) fn clips() -> Vec<Clip> {
-    TL.with(|t| t.borrow().as_ref().map(|t| t.clips.clone()).unwrap_or_default())
+    TL.with(|t| {
+        let t = t.borrow();
+        let Some(t) = t.as_ref() else { return Vec::new() };
+        if t.own {
+            return t.clips.clone();
+        }
+        t.clips
+            .iter()
+            .filter(|c| c.song[0] < t.song_len - 0.01)
+            .map(|c| Clip { song: [c.song[0], c.song[1].min(t.song_len)], src: c.src })
+            .collect()
+    })
 }
 
 /// What the clips make: the source's pieces to store (in order), and the song timing kept in
@@ -401,11 +417,25 @@ fn time_of(t: &Tl, x: f32) -> f32 {
     t.left + x / t.pps
 }
 
+/// The track area is `w` px wide now (0: not known): the same stretch of time stays in view
+/// (the whole song the first time). True when it changed.
+fn set_width(t: &mut Tl, w: f32, scale: f32) -> bool {
+    t.scale = scale;
+    if w < 1.0 || (t.width - w).abs() < 0.5 {
+        return false;
+    }
+    let w = w.max(100.0);
+    let first = (t.width - 600.0).abs() < 0.01;
+    t.pps = if first { (w / extent(t)).max(0.5) } else { t.pps * w / t.width };
+    t.width = w;
+    true
+}
+
 /// The whole song in view.
 pub(super) fn fit(app: &AppWindow) {
     TL.with(|t| {
         if let Some(t) = t.borrow_mut().as_mut() {
-            t.pps = (t.width / t.song_len).max(0.5);
+            t.pps = (t.width / extent(t)).max(0.5);
             t.left = 0.0;
         }
     });
@@ -415,24 +445,63 @@ pub(super) fn fit(app: &AppWindow) {
 /// Zoom by `k` around the point `x` (px) across.
 fn zoom_at(t: &mut Tl, k: f32, x: f32) {
     let at = time_of(t, x);
-    t.pps = (t.pps * k).clamp((t.width / t.song_len).max(0.5) * 0.5, 600.0);
-    t.left = (at - x / t.pps).clamp(0.0, (t.song_len - t.width / t.pps).max(0.0));
+    t.pps = (t.pps * k).clamp((t.width / extent(t)).max(0.5) * 0.5, 600.0);
+    t.left = (at - x / t.pps).clamp(0.0, (extent(t) - t.width / t.pps).max(0.0));
 }
 
-/// The times an edge snaps to near `s`: the song's start, end and loop points, the other clips'
-/// edges and the playhead.
-fn snap(t: &Tl, s: f32, skip: usize) -> f32 {
-    if !t.snap {
-        return s;
+/// How far clips can go: on the music, past its end too (clips put there are set aside, not in
+/// the video), up to about another song's length.
+fn limit(t: &Tl) -> f32 {
+    if t.own {
+        600.0
+    } else {
+        t.song_len * 2.0 + 10.0
     }
-    let mut marks = vec![0.0, t.song_len, t.head];
+}
+
+/// How much time the timeline shows: the song and, on the music, room after its end to set
+/// clips aside (and the clips already there).
+fn extent(t: &Tl) -> f32 {
+    if t.own {
+        return t.song_len;
+    }
+    let end = t.clips.iter().map(|c| c.song[1]).fold(t.song_len, f32::max);
+    (end + (t.song_len * 0.25).max(5.0)).min(limit(t))
+}
+
+/// Where clip `c`'s piece starts again (the yellow marks).
+fn repeats(c: &Clip) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut r = c.song[0] + c.piece();
+    while r < c.song[1] - 1e-3 && out.len() < 400 {
+        out.push(r);
+        r += c.piece();
+    }
+    out
+}
+
+/// The times things snap to: the song's start, end and loop points, the clips' edges and where
+/// their pieces start again (all but clip `skip`), and the playhead (`head`).
+fn marks(t: &Tl, skip: usize, head: bool) -> Vec<f32> {
+    let mut marks = vec![0.0, t.song_len];
+    if head {
+        marks.push(t.head);
+    }
     if let Some(l) = t.song {
         marks.extend([l.start as f32, l.end as f32]);
     }
     for (i, c) in t.clips.iter().enumerate() {
         if i != skip {
             marks.extend(c.song);
+            marks.extend(repeats(c));
         }
+    }
+    marks
+}
+
+fn nearest_mark(t: &Tl, s: f32, marks: impl IntoIterator<Item = f32>) -> f32 {
+    if !t.snap {
+        return s;
     }
     marks
         .into_iter()
@@ -441,12 +510,63 @@ fn snap(t: &Tl, s: f32, skip: usize) -> f32 {
         .unwrap_or(s)
 }
 
+/// An edge of clip `skip` near `s` snaps to what's near it.
+fn snap(t: &Tl, s: f32, skip: usize) -> f32 {
+    nearest_mark(t, s, marks(t, skip, true))
+}
+
+/// The playhead near `s` snaps to the clips' edges and yellow marks (to split there).
+fn snap_head(t: &Tl, s: f32) -> f32 {
+    nearest_mark(t, s, marks(t, usize::MAX, false))
+}
+
 /// Where the clips next to clip `i` leave it room (song time).
 fn room(t: &Tl, i: usize) -> (f32, f32) {
     let c = t.clips[i];
     let before = t.clips.iter().enumerate().filter(|(k, o)| *k != i && o.song[1] <= c.song[0] + 1e-4).map(|(_, o)| o.song[1]).fold(0.0, f32::max);
-    let after = t.clips.iter().enumerate().filter(|(k, o)| *k != i && o.song[0] >= c.song[1] - 1e-4).map(|(_, o)| o.song[0]).fold(if t.own { 600.0 } else { t.song_len }, f32::min);
+    let after = t.clips.iter().enumerate().filter(|(k, o)| *k != i && o.song[0] >= c.song[1] - 1e-4).map(|(_, o)| o.song[0]).fold(limit(t), f32::min);
     (before, after)
+}
+
+/// Where clip `i` (`len` long) can start without covering another clip: the free spot nearest
+/// `want` (so a dragged clip can pass the others, and go past the music's end to be set aside).
+fn free_spot(t: &Tl, i: usize, len: f32, want: f32) -> f32 {
+    let mut others: Vec<[f32; 2]> = t.clips.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, c)| c.song).collect();
+    others.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut best: Option<f32> = None;
+    let mut at = 0.0f32;
+    for gap_end in others.iter().map(|c| c[0]).chain([limit(t)]) {
+        if gap_end - at >= len - 1e-4 {
+            let s0 = want.clamp(at, gap_end - len);
+            if best.is_none_or(|b| (s0 - want).abs() < (b - want).abs()) {
+                best = Some(s0);
+            }
+        }
+        if let Some(c) = others.iter().find(|c| c[0] == gap_end) {
+            at = at.max(c[1]);
+        }
+    }
+    best.unwrap_or(t.clips[i].song[0])
+}
+
+/// Song time `s` free of clips (a clip can go there).
+fn free_at(t: &Tl, s: f32) -> bool {
+    !t.clips.iter().any(|c| s >= c.song[0] - 1e-4 && s < c.song[1] - 1e-4)
+}
+
+/// Puts a clip playing `src` for `len` seconds at the playhead if that's free, else after the
+/// last clip (past the music's end it's set aside). False: no room.
+fn place(t: &mut Tl, src: [f32; 2], len: f32) -> bool {
+    let start = if free_at(t, t.head) { t.head } else { t.clips.iter().map(|c| c.song[1]).fold(0.0, f32::max) };
+    let next = t.clips.iter().map(|c| c.song[0]).filter(|&s| s > start + 1e-4).fold(limit(t), f32::min);
+    let end = (start + len).min(next);
+    if end - start < 0.1 {
+        return false;
+    }
+    t.clips.push(Clip { song: [start, end], src });
+    t.sel = Some(t.clips.len() - 1);
+    sort(t);
+    true
 }
 
 fn sort(t: &mut Tl) {
@@ -460,38 +580,40 @@ pub(super) fn wire(app: &AppWindow) {
     let a = app.as_weak();
     s.on_tl_size(move |w| {
         let Some(app) = a.upgrade() else { return };
-        let first = TL.with(|t| {
-            let mut t = t.borrow_mut();
-            let Some(t) = t.as_mut() else { return false };
-            let first = (t.width - 600.0).abs() < 0.01;
-            t.width = w.max(100.0);
-            t.scale = app.window().scale_factor();
-            first
-        });
-        if first { fit(&app) } else { redraw(&app) }
+        let changed = TL.with(|t| t.borrow_mut().as_mut().is_some_and(|t| set_width(t, w, app.window().scale_factor())));
+        if changed {
+            redraw(&app);
+        }
     });
     let a = app.as_weak();
-    s.on_tl_down(move |x, y| {
+    s.on_tl_down(move |x, y, w| {
         let Some(app) = a.upgrade() else { return };
         TL.with(|t| {
             let mut t = t.borrow_mut();
             let Some(t) = t.as_mut() else { return };
+            set_width(t, w, app.window().scale_factor());
             let at = time_of(t, x);
             t.drag = None;
             if y >= VIDEO_Y - 2.0 {
                 // a clip (its edges trim it, the rest moves it)
-                if let Some(i) = t.clips.iter().position(|c| x >= x_of(t, c.song[0]) - NEAR && x <= x_of(t, c.song[1]) + NEAR) {
+                // (the clip under the mouse first, else one whose edge is near; a narrow clip's
+                // edges take only its outer quarters, so it can always be moved)
+                let inside = t.clips.iter().position(|c| x >= x_of(t, c.song[0]) && x <= x_of(t, c.song[1]));
+                let near = inside.or_else(|| t.clips.iter().position(|c| x >= x_of(t, c.song[0]) - NEAR && x <= x_of(t, c.song[1]) + NEAR));
+                if let Some(i) = near {
                     let c = t.clips[i];
                     let (l, r) = (x_of(t, c.song[0]), x_of(t, c.song[1]));
-                    let grab = if (x - r).abs() < NEAR { Grab::Right } else if (x - l).abs() < NEAR { Grab::Left } else { Grab::Move };
+                    let edge = if inside.is_some() { NEAR.min((r - l) / 4.0) } else { NEAR };
+                    let grab = if (x - r).abs() < edge { Grab::Right } else if (x - l).abs() < edge { Grab::Left } else { Grab::Move };
                     t.sel = Some(i);
                     t.drag = Some(Drag { grab, clip: i, x0: x, orig: c, moved: false });
                     return;
                 }
                 t.sel = None;
             }
-            // the ruler or the music: the playhead goes there
-            t.head = at.clamp(0.0, t.song_len);
+            // the ruler or the music: the playhead goes there (to a clip's edge or yellow mark
+            // when near one, to split there)
+            t.head = snap_head(t, at).clamp(0.0, t.song_len);
             t.drag = Some(Drag { grab: Grab::Head, clip: 0, x0: x, orig: Clip { song: [0.0; 2], src: [0.0; 2] }, moved: true });
             if let Some(p) = &t.player {
                 if p.is_playing() {
@@ -504,7 +626,7 @@ pub(super) fn wire(app: &AppWindow) {
         super::video::show_thumb(&app);
     });
     let a = app.as_weak();
-    s.on_tl_move(move |x, _y| {
+    s.on_tl_move(move |x, _y, _w| {
         let Some(app) = a.upgrade() else { return };
         let moved_clip = TL.with(|t| {
             let mut t = t.borrow_mut();
@@ -516,7 +638,7 @@ pub(super) fn wire(app: &AppWindow) {
             d.moved = true;
             let (grab, i, x0, o) = (d.grab, d.clip, d.x0, d.orig);
             if grab == Grab::Head {
-                t.head = time_of(t, x).clamp(0.0, t.song_len);
+                t.head = snap_head(t, time_of(t, x)).clamp(0.0, t.song_len);
                 return false;
             }
             let dt = (x - x0) / t.pps;
@@ -525,7 +647,8 @@ pub(super) fn wire(app: &AppWindow) {
             let c = &mut t.clips[i].clone();
             match grab {
                 Grab::Move => {
-                    let mut s0 = (o.song[0] + dt).clamp(lo, (hi - len).max(lo));
+                    // (to the free spot nearest where it's dragged: past other clips too)
+                    let mut s0 = (o.song[0] + dt).clamp(0.0, limit(t) - len);
                     let snapped = snap(t, s0, i);
                     let snapped_end = snap(t, s0 + len, i);
                     if snapped != s0 {
@@ -533,7 +656,7 @@ pub(super) fn wire(app: &AppWindow) {
                     } else if snapped_end != s0 + len {
                         s0 = snapped_end - len;
                     }
-                    let s0 = s0.clamp(lo, (hi - len).max(lo));
+                    let s0 = free_spot(t, i, len, s0);
                     c.song = [s0, s0 + len];
                 }
                 Grab::Left => {
@@ -545,9 +668,12 @@ pub(super) fn wire(app: &AppWindow) {
                     c.src[0] = (o.src[0] + cut).min(o.src[1] - 0.05);
                 }
                 Grab::Right => {
-                    // (longer than its piece: the piece goes round)
-                    let s1 = snap(t, (o.song[1] + dt).clamp(o.song[0] + 0.1, hi), i);
-                    c.song[1] = s1;
+                    // (longer than its piece: the piece goes round; the end snaps to where the
+                    // piece ends too, so whole repeats are easy)
+                    let s1 = (o.song[1] + dt).clamp(o.song[0] + 0.1, hi);
+                    let own: Vec<f32> = (1..400).map(|k| o.song[0] + k as f32 * o.piece()).take_while(|&r| r <= hi + 1e-3).collect();
+                    let s1 = nearest_mark(t, s1, marks(t, i, true).into_iter().chain(own));
+                    c.song[1] = s1.clamp(o.song[0] + 0.1, hi);
                 }
                 Grab::Head => {}
             }
@@ -569,15 +695,7 @@ pub(super) fn wire(app: &AppWindow) {
                 if t.drag.as_ref().is_some_and(|d| d.moved && d.grab != Grab::Head) {
                     t.untouched = false;
                 }
-                // a click on a clip (not dragged): the playhead goes there too
-                if let Some(d) = t.drag.take().filter(|d| !d.moved) {
-                    t.head = time_of(t, d.x0).clamp(0.0, t.song_len);
-                    if let Some(p) = &t.player {
-                        if p.is_playing() {
-                            p.seek(t.head / p.song_loop().end.max(0.001) as f32);
-                        }
-                    }
-                }
+                // (a click on a clip only selects it: the playhead stays where it is)
                 t.drag = None;
                 sort(t);
                 if t.own {
@@ -590,14 +708,15 @@ pub(super) fn wire(app: &AppWindow) {
         super::video::show_thumb(&app);
     });
     let a = app.as_weak();
-    s.on_tl_wheel(move |x, dy, scroll| {
+    s.on_tl_wheel(move |x, dy, scroll, w| {
         let Some(app) = a.upgrade() else { return };
         TL.with(|t| {
             let mut t = t.borrow_mut();
             let Some(t) = t.as_mut() else { return };
+            set_width(t, w, app.window().scale_factor());
             if scroll {
                 let span = t.width / t.pps;
-                t.left = (t.left - dy / t.pps).clamp(0.0, (t.song_len - span).max(0.0));
+                t.left = (t.left - dy / t.pps).clamp(0.0, (extent(t) - span).max(0.0));
             } else {
                 zoom_at(t, if dy > 0.0 { 1.25 } else { 0.8 }, x);
             }
@@ -621,7 +740,7 @@ pub(super) fn wire(app: &AppWindow) {
         TL.with(|t| {
             if let Some(t) = t.borrow_mut().as_mut() {
                 let span = t.width / t.pps;
-                t.left = f.clamp(0.0, 1.0) * (t.song_len - span).max(0.0);
+                t.left = f.clamp(0.0, 1.0) * (extent(t) - span).max(0.0);
             }
         });
         redraw(&app);
@@ -740,6 +859,41 @@ pub(super) fn wire(app: &AppWindow) {
         after_edit(&app);
     });
     let a = app.as_weak();
+    s.on_tl_split_repeats(move || {
+        if let Some(app) = a.upgrade() {
+            split_repeats(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_tl_copy(move || {
+        if let Some(app) = a.upgrade() {
+            copy(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_tl_paste(move || {
+        if let Some(app) = a.upgrade() {
+            paste(&app);
+        }
+    });
+    let a = app.as_weak();
+    s.on_tl_key(move |text, ctrl| {
+        let Some(app) = a.upgrade() else { return false };
+        let s = app.global::<Studio>();
+        match (text.as_str(), ctrl) {
+            ("c" | "C", true) => copy(&app),
+            ("v" | "V", true) => paste(&app),
+            ("x" | "X", true) => {
+                copy(&app);
+                s.invoke_tl_delete();
+            }
+            ("\u{7f}" | "\u{8}", false) => s.invoke_tl_delete(),
+            (" ", false) => s.invoke_tl_play(),
+            _ => return false,
+        }
+        true
+    });
+    let a = app.as_weak();
     s.on_tl_sel_edit(move || {
         let Some(app) = a.upgrade() else { return };
         let s = app.global::<Studio>();
@@ -756,6 +910,64 @@ pub(super) fn wire(app: &AppWindow) {
         });
         after_edit(&app);
     });
+}
+
+/// The selected clip cut at every yellow mark: one clip per time its piece plays.
+fn split_repeats(app: &AppWindow) {
+    let done = TL.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return false };
+        let Some(i) = t.sel else { return false };
+        let c = t.clips[i];
+        let cuts = repeats(&c);
+        if cuts.is_empty() {
+            return false;
+        }
+        let mut at = c.song[0];
+        let mut parts = Vec::new();
+        for r in cuts.into_iter().chain([c.song[1]]) {
+            if r - at >= 0.05 {
+                parts.push(Clip { song: [at, r], src: c.src });
+            }
+            at = r;
+        }
+        t.clips.splice(i..=i, parts);
+        t.sel = Some(i);
+        true
+    });
+    if !done {
+        crate::show_toast(app, "Select a clip whose piece plays more than once (it has yellow marks) to split it there.", false);
+    }
+    after_edit(app);
+}
+
+/// The selected clip copied, to paste again.
+fn copy(app: &AppWindow) {
+    let has = TL.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return false };
+        if let Some(c) = t.sel.and_then(|i| t.clips.get(i)).copied() {
+            t.copied = Some(c);
+        }
+        t.copied.is_some()
+    });
+    app.global::<Studio>().set_tl_has_copy(has);
+}
+
+/// The copied clip in again: at the playhead if that's free, else after the last clip.
+fn paste(app: &AppWindow) {
+    let pasted = TL.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return None };
+        let c = t.copied?;
+        Some(place(t, c.src, c.song[1] - c.song[0]))
+    });
+    match pasted {
+        None => crate::show_toast(app, "Copy a clip first (select it, then Copy or Ctrl+C).", false),
+        Some(false) => crate::show_toast(app, "There's no room there: move the playhead to a free spot on the video track.", false),
+        Some(true) => {}
+    }
+    after_edit(app);
 }
 
 fn after_edit(app: &AppWindow) {
@@ -789,16 +1001,23 @@ fn selection(app: &AppWindow) {
                 s.set_tl_src_from(c.src[0]);
                 s.set_tl_src_to(c.src[1]);
                 let plays = (c.song[1] - c.song[0]) / c.piece();
-                s.set_tl_sel_about(
-                    if plays > 1.05 {
-                        format!("Its piece ({:.2} s) plays {:.1} times.", c.piece(), plays)
-                    } else if plays < 0.95 {
-                        format!("Plays {:.2} s of its piece.", c.song[1] - c.song[0])
-                    } else {
-                        "Plays its piece once.".to_string()
-                    }
-                    .into(),
-                );
+                let about = if plays > 1.05 {
+                    format!("Its piece ({:.2} s) plays {:.1} times.", c.piece(), plays)
+                } else if plays < 0.95 {
+                    format!("Plays {:.2} s of its piece.", c.song[1] - c.song[0])
+                } else {
+                    "Plays its piece once.".to_string()
+                };
+                let about = if t.own {
+                    about
+                } else if c.song[0] >= t.song_len - 0.01 {
+                    "Set aside after the music's end: it isn't in the video.".to_string()
+                } else if c.song[1] > t.song_len + 0.01 {
+                    format!("{about} The part after the music's end isn't in the video.")
+                } else {
+                    about
+                };
+                s.set_tl_sel_about(about.into());
             }
             None => s.set_tl_has_sel(false),
         }
@@ -841,7 +1060,7 @@ pub(super) fn redraw(app: &AppWindow) {
             let x = x_of(t, v);
             if x >= 0.0 && v <= t.song_len + 1e-3 {
                 c.rect(x, 10.0, 1.0, 8.0, [90, 100, 120], 1.0);
-                labels.push(StudioTlLabel { x, text: label(v, step).into() });
+                labels.push(StudioTlLabel { x, y: 0.0, text: label(v, step).into() });
                 let half = x_of(t, v + step / 2.0);
                 c.rect(half, 14.0, 1.0, 4.0, [70, 78, 96], 1.0);
             }
@@ -889,8 +1108,8 @@ pub(super) fn redraw(app: &AppWindow) {
                 c.rect(x - 1.0, MUSIC_Y, 2.0, VIDEO_Y + VIDEO_H - MUSIC_Y, col, 0.9);
             }
         }
-        // the video track
-        c.rect(0.0, VIDEO_Y, x_of(t, t.song_len).min(t.width), VIDEO_H, [24, 28, 38], 1.0);
+        // the video track (on the music: after its end, room to set clips aside)
+        c.rect(0.0, VIDEO_Y, x_of(t, extent(t)).min(t.width), VIDEO_H, [24, 28, 38], 1.0);
         let frames = t.frames.lock().unwrap();
         let tile = VIDEO_H * FW as f32 / FH as f32;
         for (i, clip) in t.clips.iter().enumerate() {
@@ -928,6 +1147,14 @@ pub(super) fn redraw(app: &AppWindow) {
             }
         }
         drop(frames);
+        if !t.own {
+            // what's after the music's end isn't in the video: shaded
+            let (a, b) = (x_of(t, t.song_len).max(0.0), x_of(t, extent(t)).min(t.width));
+            if b > a {
+                c.rect(a, MUSIC_Y, b - a, VIDEO_Y + VIDEO_H - MUSIC_Y, [8, 10, 14], 0.6);
+                labels.push(StudioTlLabel { x: a + 4.0, y: MUSIC_Y + 4.0, text: "After the music: set aside, not in the video".into() });
+            }
+        }
         if t.own {
             // where its own time goes round
             let x = x_of(t, own_end(&t.clips));

@@ -135,6 +135,8 @@ fn open(app: &AppWindow, window: i32, replace: Option<i32>) {
     with_decoder(app, &clip, move |app| {
         if load(app, &path, replace) {
             app.global::<Studio>().set_video_window(window);
+            // (again now the window is known: the timeline shows straight away)
+            changed(app);
         }
     });
 }

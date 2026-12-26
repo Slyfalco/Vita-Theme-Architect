@@ -894,17 +894,21 @@ fn dev_demo_line(app: &AppWindow, cmd: &str) {
         "tlclick" | "tldrag" => {
             let v: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
             if v.len() >= 2 {
-                st.invoke_tl_down(v[0], v[1]);
+                st.invoke_tl_down(v[0], v[1], 0.0);
                 if v.len() >= 4 {
                     for k in 1..=8 {
                         let f = k as f32 / 8.0;
-                        st.invoke_tl_move(v[0] + (v[2] - v[0]) * f, v[1] + (v[3] - v[1]) * f);
+                        st.invoke_tl_move(v[0] + (v[2] - v[0]) * f, v[1] + (v[3] - v[1]) * f, 0.0);
                     }
                 }
                 st.invoke_tl_up();
             }
         }
         "tlcut" => st.invoke_tl_cut(),
+        "tlsplit" => st.invoke_tl_split_repeats(),
+        "tlcopy" => st.invoke_tl_copy(),
+        "tlpaste" => st.invoke_tl_paste(),
+        "tldelete" => st.invoke_tl_delete(),
         "tladd" => st.invoke_tl_add(),
         "tlplay" => st.invoke_tl_play(),
         "tlzoom" => st.invoke_tl_zoom(rest.trim().parse().unwrap_or(1.0)),
