@@ -431,6 +431,19 @@ fn set_width(t: &mut Tl, w: f32, scale: f32) -> bool {
     true
 }
 
+/// The clip a press at `x` on the video track takes, and how: its edges trim it, the rest
+/// moves it. (The clip under the mouse first, else one whose edge is near; a narrow clip's
+/// edges take only its outer quarters, so it can always be moved.)
+fn hit(t: &Tl, x: f32) -> Option<(usize, Grab)> {
+    let inside = t.clips.iter().position(|c| x >= x_of(t, c.song[0]) && x <= x_of(t, c.song[1]));
+    let i = inside.or_else(|| t.clips.iter().position(|c| x >= x_of(t, c.song[0]) - NEAR && x <= x_of(t, c.song[1]) + NEAR))?;
+    let c = t.clips[i];
+    let (l, r) = (x_of(t, c.song[0]), x_of(t, c.song[1]));
+    let edge = if inside.is_some() { NEAR.min((r - l) / 4.0) } else { NEAR };
+    let grab = if (x - r).abs() < edge { Grab::Right } else if (x - l).abs() < edge { Grab::Left } else { Grab::Move };
+    Some((i, grab))
+}
+
 /// The whole song in view.
 pub(super) fn fit(app: &AppWindow) {
     TL.with(|t| {
@@ -596,15 +609,8 @@ pub(super) fn wire(app: &AppWindow) {
             t.drag = None;
             if y >= VIDEO_Y - 2.0 {
                 // a clip (its edges trim it, the rest moves it)
-                // (the clip under the mouse first, else one whose edge is near; a narrow clip's
-                // edges take only its outer quarters, so it can always be moved)
-                let inside = t.clips.iter().position(|c| x >= x_of(t, c.song[0]) && x <= x_of(t, c.song[1]));
-                let near = inside.or_else(|| t.clips.iter().position(|c| x >= x_of(t, c.song[0]) - NEAR && x <= x_of(t, c.song[1]) + NEAR));
-                if let Some(i) = near {
+                if let Some((i, grab)) = hit(t, x) {
                     let c = t.clips[i];
-                    let (l, r) = (x_of(t, c.song[0]), x_of(t, c.song[1]));
-                    let edge = if inside.is_some() { NEAR.min((r - l) / 4.0) } else { NEAR };
-                    let grab = if (x - r).abs() < edge { Grab::Right } else if (x - l).abs() < edge { Grab::Left } else { Grab::Move };
                     t.sel = Some(i);
                     t.drag = Some(Drag { grab, clip: i, x0: x, orig: c, moved: false });
                     return;
@@ -624,6 +630,24 @@ pub(super) fn wire(app: &AppWindow) {
         selection(&app);
         redraw(&app);
         super::video::show_thumb(&app);
+    });
+    // (the mouse over the timeline, not pressed: the cursor shows what a press would do)
+    let a = app.as_weak();
+    s.on_tl_hover(move |x, y, w| {
+        let Some(app) = a.upgrade() else { return };
+        let cursor = TL.with(|t| {
+            let mut t = t.borrow_mut();
+            let Some(t) = t.as_mut() else { return 0 };
+            set_width(t, w, app.window().scale_factor());
+            match (y >= VIDEO_Y - 2.0).then(|| hit(t, x)).flatten() {
+                Some((_, Grab::Left | Grab::Right)) => 1,
+                Some(_) => 2,
+                None => 0,
+            }
+        });
+        if app.global::<crate::Studio>().get_tl_cursor() != cursor {
+            app.global::<crate::Studio>().set_tl_cursor(cursor);
+        }
     });
     let a = app.as_weak();
     s.on_tl_move(move |x, _y, _w| {

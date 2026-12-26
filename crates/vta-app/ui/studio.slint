@@ -266,6 +266,9 @@ export global Studio {
     callback tl-down(float, float, float);
     callback tl-move(float, float, float);
     callback tl-up();
+    // (the mouse over it, not pressed; the cursor it should show: 0 normal, 1 edge, 2 move)
+    callback tl-hover(float, float, float);
+    in-out property <int> tl-cursor;
     // (x, how far, true: scroll along instead of zooming)
     callback tl-wheel(float, float, bool, float);
     callback tl-zoom(float);
@@ -2245,6 +2248,17 @@ component VideoTimeline inherits VerticalLayout {
                 }
             }
             TouchArea {
+                mouse-cursor: Studio.tl-cursor == 1 ? MouseCursor.ew-resize : Studio.tl-cursor == 2 ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
+                changed mouse-x => {
+                    if !self.pressed {
+                        Studio.tl-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px);
+                    }
+                }
+                changed mouse-y => {
+                    if !self.pressed {
+                        Studio.tl-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px);
+                    }
+                }
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                         keys.focus();
