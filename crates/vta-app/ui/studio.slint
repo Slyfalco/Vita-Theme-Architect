@@ -2301,12 +2301,13 @@ component VideoTimeline inherits VerticalLayout {
 // A short slider on one line (label, slider, value), for the see-through colour's settings.
 component VideoSlider inherits HorizontalLayout {
     in property <string> label;
+    in property <length> label-width: 110px;
     in-out property <float> value;
     callback edited();
     spacing: 8px;
     Text {
         text: root.label;
-        width: 110px;
+        width: root.label-width;
         color: Palette.text-mid;
         font-size: Type.body-sm;
         vertical-alignment: center;
@@ -2441,84 +2442,29 @@ component VideoWindow inherits Rectangle {
                             clicked => { Studio.video-key-at(self.pressed-x / 1px, self.pressed-y / 1px, self.width / 1px, self.height / 1px); }
                         }
                     }
-                    Text {
-                        text: Studio.video-name;
-                        color: Palette.text-hi;
-                        font-size: Type.body-md;
-                        font-weight: 600;
-                        overflow: elide;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: Studio.video-name;
+                            color: Palette.text-hi;
+                            font-size: Type.body-md;
+                            font-weight: 600;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        IconBtn {
+                            icon: Icons.folder-open;
+                            tooltip: "Choose another clip";
+                            enabled: !Studio.video-busy;
+                            clicked => { Studio.video-pick(); }
+                        }
                     }
                     Text {
                         text: Studio.video-about;
                         color: Palette.text-mid;
                         font-size: Type.body-sm;
                         wrap: word-wrap;
-                    }
-                    if !root.rebuild && !Studio.video-retime: VerticalLayout {
-                        spacing: 6px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "See-through colour"; color: Palette.text-mid; font-size: Type.body-sm; vertical-alignment: center; horizontal-stretch: 1; }
-                            if Studio.video-key > 0: Rectangle {
-                                width: 18px;
-                                height: 18px;
-                                border-radius: 4px;
-                                border-width: 1px;
-                                border-color: Palette.outline;
-                                background: Studio.video-key-color;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 2px;
-                            Segment { scale: 0.78; text: "None"; selected: Studio.video-key == 0; clicked => { Studio.video-key = 0; Studio.video-changed(); } }
-                            Segment { scale: 0.78; text: "Edges"; selected: Studio.video-key == 1; clicked => { Studio.video-key = 1; Studio.video-changed(); } }
-                            Segment { scale: 0.78; text: "Green"; selected: Studio.video-key == 2; clicked => { Studio.video-key = 2; Studio.video-changed(); } }
-                            Segment { scale: 0.78; text: "Blue"; selected: Studio.video-key == 3; clicked => { Studio.video-key = 3; Studio.video-changed(); } }
-                            Segment { scale: 0.78; text: "Black"; selected: Studio.video-key == 4; clicked => { Studio.video-key = 4; Studio.video-changed(); } }
-                            Segment { scale: 0.78; text: "Any colour"; selected: Studio.video-key == 5; clicked => { Studio.video-key = 5; Studio.video-changed(); } }
-                        }
-                        if Studio.video-key == 5: HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: "Click a colour in the picture, or type it:";
-                                color: Palette.text-lo;
-                                font-size: Type.label-md;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                                wrap: word-wrap;
-                            }
-                            LineEdit {
-                                width: 96px;
-                                font-size: Type.body-sm;
-                                placeholder-text: "#00ff00";
-                                text <=> Studio.video-key-hex;
-                                accepted => { Studio.video-changed(); }
-                            }
-                        }
-                        if Studio.video-key > 0: VideoSlider {
-                            label: "How close";
-                            value <=> Studio.video-key-tol;
-                            edited => { Studio.video-changed(); }
-                        }
-                        if Studio.video-key > 0: VideoSlider {
-                            label: "Soft edges";
-                            value <=> Studio.video-key-soft;
-                            edited => { Studio.video-changed(); }
-                        }
-                        if Studio.video-key > 0: VideoSlider {
-                            label: "Strength";
-                            value <=> Studio.video-key-strength;
-                            edited => { Studio.video-changed(); }
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        Btn {
-                            text: "Choose another clip";
-                            compact: true;
-                            enabled: !Studio.video-busy;
-                            clicked => { Studio.video-pick(); }
-                        }
                     }
                 }
                 VerticalLayout {
@@ -2531,14 +2477,25 @@ component VideoWindow inherits Rectangle {
                         Segment { text: "480 x 272"; selected: Studio.video-size == 1; clicked => { Studio.video-size = 1; Studio.video-changed(); } }
                         Segment { text: "640 x 368"; selected: Studio.video-size == 2; clicked => { Studio.video-size = 2; Studio.video-changed(); } }
                     }
-                    if !root.rebuild && !Studio.video-retime: VideoNumber {
+                    if !root.rebuild && !Studio.video-retime: VideoChoices {
                         label: "Frames a second";
-                        unit: "";
-                        minimum: 1;
-                        maximum: 30;
-                        step: 1;
-                        value <=> Studio.video-fps;
-                        edited => { Studio.video-changed(); }
+                        Slider {
+                            height: 26px;
+                            horizontal-stretch: 1;
+                            minimum: 1;
+                            maximum: 30;
+                            step: 1;
+                            value: Studio.video-fps;
+                            changed(v) => { Studio.video-fps = round(v); Studio.video-changed(); }
+                        }
+                        Text {
+                            text: round(Studio.video-fps);
+                            width: 34px;
+                            color: Palette.text-hi;
+                            font-size: Type.body-sm;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
                     }
                     if !Studio.video-timeline: VideoNumber {
                         label: "Starts at";
@@ -2587,16 +2544,64 @@ component VideoWindow inherits Rectangle {
                                 clicked => { Studio.video-react = i; Studio.video-changed(); }
                             }
                         }
-                        if Studio.video-react > 0: VideoSlider {
-                            label: "Grows with it";
-                            value <=> Studio.video-react-size;
-                            edited => { Studio.video-changed(); }
+                        if Studio.video-react > 0 && Studio.video-timeline: HorizontalLayout {
+                            spacing: 18px;
+                            padding-left: 154px;
+                            VideoSlider { label-width: 96px; label: "Grows with it"; value <=> Studio.video-react-size; edited => { Studio.video-changed(); } }
+                            VideoSlider { label-width: 96px; label: "Fades with it"; value <=> Studio.video-react-alpha; edited => { Studio.video-changed(); } }
                         }
-                        if Studio.video-react > 0: VideoSlider {
-                            label: "Fades with it";
-                            value <=> Studio.video-react-alpha;
-                            edited => { Studio.video-changed(); }
+                        if Studio.video-react > 0 && !Studio.video-timeline: VideoSlider { label: "Grows with it"; value <=> Studio.video-react-size; edited => { Studio.video-changed(); } }
+                        if Studio.video-react > 0 && !Studio.video-timeline: VideoSlider { label: "Fades with it"; value <=> Studio.video-react-alpha; edited => { Studio.video-changed(); } }
+                    }
+                    if !root.rebuild && !Studio.video-retime: VerticalLayout {
+                        spacing: 6px;
+                        VideoChoices {
+                            label: "See-through colour";
+                            // (the colour made see-through; a cross when there's none)
+                            Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: Palette.outline;
+                                background: Studio.video-key > 0 ? Studio.video-key-color : Palette.surface2;
+                                if Studio.video-key == 0: Icon { source: Icons.close; size: 16px; tint: Palette.text-lo; }
+                            }
+                            Dropdown {
+                                min-width: 200px;
+                                max-width: 260px;
+                                options: ["None", "Edge colour (automatic)", "Green screen", "Blue screen", "Black", "A colour I pick"];
+                                current-index <=> Studio.video-key;
+                                selected(i) => { Studio.video-changed(); }
+                            }
+                            if Studio.video-key == 5: LineEdit {
+                                width: 96px;
+                                font-size: Type.body-sm;
+                                placeholder-text: "#00ff00";
+                                text <=> Studio.video-key-hex;
+                                accepted => { Studio.video-changed(); }
+                            }
+                            Text {
+                                text: Studio.video-key == 5 ? "Type it, or click a colour in the picture." : Studio.video-key == 0 ? "Or click a colour in the picture." : "";
+                                color: Palette.text-lo;
+                                font-size: Type.label-md;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                            }
                         }
+                        // (its settings side by side in the wide window, under each other otherwise)
+                        if Studio.video-key > 0 && Studio.video-timeline: HorizontalLayout {
+                            spacing: 18px;
+                            padding-left: 154px;
+                            VideoSlider { label-width: 72px; label: "How close"; value <=> Studio.video-key-tol; edited => { Studio.video-changed(); } }
+                            VideoSlider { label-width: 72px; label: "Soft edges"; value <=> Studio.video-key-soft; edited => { Studio.video-changed(); } }
+                            VideoSlider { label-width: 72px; label: "Strength"; value <=> Studio.video-key-strength; edited => { Studio.video-changed(); } }
+                        }
+                        if Studio.video-key > 0 && !Studio.video-timeline: VideoSlider { label: "How close"; value <=> Studio.video-key-tol; edited => { Studio.video-changed(); } }
+                        if Studio.video-key > 0 && !Studio.video-timeline: VideoSlider { label: "Soft edges"; value <=> Studio.video-key-soft; edited => { Studio.video-changed(); } }
+                        if Studio.video-key > 0 && !Studio.video-timeline: VideoSlider { label: "Strength"; value <=> Studio.video-key-strength; edited => { Studio.video-changed(); } }
                     }
                     // (the parts are found by themselves now: as many as move)
                     if false: VideoNumber {
@@ -2622,12 +2627,6 @@ component VideoWindow inherits Rectangle {
                             checked <=> Studio.video-fit;
                             toggled => { Studio.video-changed(); }
                         }
-                    }
-                    Text {
-                        text: Studio.video-estimate;
-                        color: Studio.video-ok ? Palette.text-lo : Palette.warning;
-                        font-size: Type.body-sm;
-                        wrap: word-wrap;
                     }
                     if Studio.video-busy || Studio.video-status != "": VerticalLayout {
                         spacing: 6px;
@@ -2663,11 +2662,19 @@ component VideoWindow inherits Rectangle {
             }
             Rectangle { height: 1px; background: Palette.outline; }
             HorizontalLayout {
-                padding: 16px;
+                padding: 12px;
                 padding-left: 22px;
                 padding-right: 22px;
                 spacing: 10px;
-                alignment: end;
+                // (what it will make: beside the buttons, so the settings above have room)
+                Text {
+                    text: Studio.video-estimate;
+                    color: Studio.video-ok ? Palette.text-lo : Palette.warning;
+                    font-size: Type.label-md;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
                 if Studio.video-busy: Btn {
                     text: "Stop";
                     kind: ButtonKind.secondary;
