@@ -2404,8 +2404,14 @@ fn take_apart_shot(
     let mut rigged: Vec<Vec<(usize, usize, crate::rig::Rig)>> = runs
         .iter()
         .map(|r| {
+            if !RIG_PARTS {
+                return Vec::new();
+            }
             let big_enough = r.seen.iter().filter(|s| s.look.width() * s.look.height() >= RIG_LEAST).count() >= crate::rig::MIN_STEPS;
-            if !big_enough || !RIG_PARTS {
+            // (a part that keeps its look is shown exactly by one picture moved about: rigging
+            // it could only lose; only one whose look changes most of the time is tried)
+            let changes = r.seen.iter().filter(|s| look_distance(&r.seen[0].look, &s.look).is_none_or(|d| d > 8.0)).count() * 2 >= r.seen.len();
+            if !big_enough || !changes {
                 return Vec::new();
             }
             let seen: Vec<crate::rig::Seen> = r.seen.iter().map(|s| crate::rig::Seen { frame: &big[s.fi], cx: s.cx, cy: s.cy, look: &s.look }).collect();
@@ -2615,7 +2621,8 @@ fn take_apart_shot(
 
 /// Rigged parts (crate::rig) are taken apart only when this is on. Off for now: on hand-drawn
 /// clips the pieces match each step's look only roughly (each frame is drawn again, not moved),
-/// and where they don't the result looks worse than the looks it replaces.
+/// and on the test clips, guarded so nothing comes out worse, it gains little (a fire's flames
+/// placed better, with a hard edge left by its glow).
 const RIG_PARTS: bool = false;
 
 /// The least a part's look covers (px) for it to be rigged: smaller things gain nothing from it.

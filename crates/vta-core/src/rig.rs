@@ -1,4 +1,4 @@
-//! Rigging a moving part: a stretch of its frames shown as a few pieces of its first look (a
+﻿//! Rigging a moving part: a stretch of its frames shown as a few pieces of its first look (a
 //! head, an arm, a curl of hair), each turned, moved and sized on its own every step, like the
 //! bones of a puppet. The pieces are found by how the part moves: points on it are followed
 //! frame to frame, grouped by the turn-and-move that carries them, and every pixel of the look
@@ -14,7 +14,7 @@ use rayon::prelude::*;
 const DOWN: f32 = 2.0;
 /// A step the pieces match worse than this (mean colour misfit over the part, 0..765) ends the
 /// stretch.
-pub const MISFIT: f32 = 60.0;
+pub const MISFIT: f32 = 30.0;
 /// The fewest steps a stretch is rigged for (fewer: their own looks are as cheap).
 pub const MIN_STEPS: usize = 4;
 /// The most pieces a part is cut into.
@@ -486,7 +486,12 @@ pub fn rig(seen: &[Seen]) -> Option<(Rig, Vec<f32>)> {
     let stripped: Vec<(RgbaImage, Vec<bool>)> = looks.par_iter().map(|l| strip_background(l, w, h)).collect();
     let bg_px: usize = stripped.iter().map(|s| s.1.iter().filter(|&&b| b).count()).sum();
     let look_px: usize = looks.iter().map(|l| l.pixels().filter(|p| p[3] >= 128).count()).sum();
-    let backdrop = (bg_px * 20 > look_px).then(|| backdrop_of(&looks, &stripped, w, h)).flatten();
+    // (a backdrop is kept only for a part that's mostly its own background: there the scene's
+    // background can't be trusted behind it)
+    let backdrop = (bg_px * 2 > look_px).then(|| backdrop_of(&looks, &stripped, w, h)).flatten();
+    // (otherwise the whole look is rigged, as it's shown now: what's round a thing that moves
+    // over a background that moves too isn't to be left to the scene's background)
+    let stripped: Vec<(RgbaImage, Vec<bool>)> = if backdrop.is_some() { stripped } else { looks.iter().map(|l| (l.clone(), vec![false; w * h])).collect() };
     let full_looks = looks;
     let looks: Vec<RgbaImage> = stripped.iter().map(|s| s.0.clone()).collect();
     let mask0: Vec<bool> = looks[0].pixels().map(|p| p[3] >= 128).collect();
@@ -543,7 +548,7 @@ pub fn rig(seen: &[Seen]) -> Option<(Rig, Vec<f32>)> {
     let mut prev = f32::MAX;
     for k in 1..=MAX_PIECES.min(np / 12).max(1) {
         let best = (0..3u64).into_par_iter().map(|s| cluster(&tr, k, &nbr, 0x9E37_79B9_7F4A_7C15 ^ (s * 7919 + k as u64))).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
-        if k > 1 && best.2 > prev * 0.9 {
+        if k > 1 && best.2 > prev * 0.75 {
             break;
         }
         prev = best.2;
@@ -682,6 +687,28 @@ pub fn rig(seen: &[Seen]) -> Option<(Rig, Vec<f32>)> {
             }
         }
     }
+    // (the faint edges round it - a glow, soft hair - go to the piece nearest them, so they come
+    // along instead of leaving a hole)
+    let faint: Vec<bool> = r.pixels().map(|p| p[3] > 0).collect();
+    let mut frontier: Vec<usize> = (0..w * h).filter(|&i| pix[i] != usize::MAX).collect();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for &i in &frontier {
+            let (x, y) = (i % w, i / w);
+            let mut nb = [usize::MAX; 4];
+            if x > 0 { nb[0] = i - 1; }
+            if x + 1 < w { nb[1] = i + 1; }
+            if y > 0 { nb[2] = i - w; }
+            if y + 1 < h { nb[3] = i + w; }
+            for j in nb {
+                if j != usize::MAX && faint[j] && pix[j] == usize::MAX {
+                    pix[j] = pix[i];
+                    next.push(j);
+                }
+            }
+        }
+        frontier = next;
+    }
     // back to front: where two overlap, the one whose colour shows there is in front
     let mut wins = vec![vec![0u32; k]; k];
     for &f in &used {
@@ -736,10 +763,10 @@ pub fn rig(seen: &[Seen]) -> Option<(Rig, Vec<f32>)> {
                     continue;
                 }
                 let (sx, sy) = (((x as f32 / DOWN) as usize).min(w - 1), ((y as f32 / DOWN) as usize).min(h - 1));
-                // (its own px, or within 3 px of one)
+                // (its own px, or within 2 small px of one)
                 let mut mine = false;
-                'n: for j in -1i64..=1 {
-                    for i in -1i64..=1 {
+                'n: for j in -2i64..=2 {
+                    for i in -2i64..=2 {
                         let (xx, yy) = (sx as i64 + i, sy as i64 + j);
                         if xx >= 0 && yy >= 0 && xx < w as i64 && yy < h as i64 && pix[yy as usize * w + xx as usize] == l {
                             mine = true;
@@ -768,7 +795,30 @@ pub fn rig(seen: &[Seen]) -> Option<(Rig, Vec<f32>)> {
     }
     let at: Vec<Vec<Sim>> = (0..n).map(|f| pieces.iter().map(|(l, _)| models[*l][f].scaled(DOWN)).collect()).collect();
     let rig = Rig { backdrop, pieces: pieces.into_iter().map(|(_, p)| p).collect(), at };
-    let misfit: Vec<f32> = (0..n).into_par_iter().map(|f| step_misfit(&rig, f, &full_looks[f], w, h)).collect();
+    // (against what will show: the whole look over its backdrop, or the character alone over
+    // the scene's own background)
+    // (a thing that grows or shrinks much isn't one that only moves: a burst, a fade)
+    let size = |l: &RgbaImage| l.pixels().filter(|p| p[3] >= 128).count().max(1) as f32;
+    let s0 = size(&looks[0]);
+    let misfit: Vec<f32> = (0..n)
+        .into_par_iter()
+        .map(|f| {
+            let r = size(&looks[f]) / s0;
+            if !(0.7..=1.4).contains(&r) {
+                return f32::MAX;
+            }
+            let m = step_misfit(&rig, f, &full_looks[f], w, h);
+            // (and it must explain the change: clearly closer than the first look just moved to
+            // where the part is now, which is what one picture would show; a flicker, a fire, a
+            // face drawn again isn't a move)
+            let (dx, dy) = ((seen[f].cx - seen[0].cx) / DOWN, (seen[f].cy - seen[0].cy) / DOWN);
+            let still = shifted_misfit(&full_looks[0], &full_looks[f], dx, dy);
+            if f > 0 && m > still * 0.8 {
+                return f32::MAX;
+            }
+            m
+        })
+        .collect();
     Some((rig, misfit))
 }
 
@@ -782,6 +832,27 @@ fn step_misfit(rig: &Rig, f: usize, look: &RgbaImage, w: usize, h: usize) -> f32
         if a || b {
             n += 1;
             sum += if a && b { cdiff(p, q) as f64 } else { 300.0 };
+        }
+    }
+    if n == 0 { f32::MAX } else { (sum / n as f64) as f32 }
+}
+
+/// How well look `a` moved by (dx, dy) (small px) matches look `b`, as `step_misfit` counts.
+fn shifted_misfit(a: &RgbaImage, b: &RgbaImage, dx: f32, dy: f32) -> f32 {
+    let (w, h) = (b.width() as i64, b.height() as i64);
+    let (ox, oy) = (dx.round() as i64, dy.round() as i64);
+    let (mut sum, mut n) = (0.0f64, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            let q = b.get_pixel(x as u32, y as u32);
+            let (sx, sy) = (x - ox, y - oy);
+            let p = (sx >= 0 && sy >= 0 && sx < w && sy < h).then(|| a.get_pixel(sx as u32, sy as u32));
+            let pa = p.is_some_and(|p| p[3] >= 128);
+            let qa = q[3] >= 128;
+            if pa || qa {
+                n += 1;
+                sum += if pa && qa { cdiff(p.unwrap(), q) as f64 } else { 300.0 };
+            }
         }
     }
     if n == 0 { f32::MAX } else { (sum / n as f64) as f32 }
