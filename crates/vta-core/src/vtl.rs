@@ -15,7 +15,9 @@
 //!     layers x {u16 keys, u16 0}, drawn in turn (later ones in front)
 //!     keys x {u32 step, u16 picture, i16 centre x, i16 centre y, u16 w, u16 h, u16 flags}, each
 //!       layer's in turn: from a key's step the layer shows that picture there (flags & 1: it's
-//!       hidden instead), moving in a straight line to the next key's place if that one shows
+//!       hidden instead), moving in a straight line to the next key's place if that one shows;
+//!       flags >> 1 (signed, 15 bits): how far it's turned, clockwise, in pi/16384 (a rigged
+//!       piece; a plugin that doesn't know it shows it unturned)
 //!   then the picture data: each zlib of 256 x RGBA + w*h indices (colour 0 clear); or, when
 //!   w has its top bit set (`BLOCKS`), of the picture in 4 x 4 blocks of 8 bytes, row by row
 //!   (the Vita's own UBC1/DXT1: half a byte a px, no palette; opaque, sides a power of two)
@@ -52,6 +54,8 @@ pub struct Key {
     pub w: f32,
     pub h: f32,
     pub hidden: bool,
+    /// Turned clockwise round its centre (radians; a rigged piece).
+    pub angle: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -79,6 +83,36 @@ impl Layer {
             None => Some((k.picture, k.x, k.y, k.w, k.h)),
         }
     }
+
+    /// How far it's turned at `step` (it turns towards the next key with the same picture, the
+    /// short way round).
+    pub fn angle_at(&self, step: f32) -> f32 {
+        let Some(i) = self.keys.iter().rposition(|k| k.step as f32 <= step + 1e-4) else { return 0.0 };
+        let k = self.keys[i];
+        match self.keys.get(i + 1).filter(|n| !n.hidden && !k.hidden && n.step > k.step && n.picture == k.picture) {
+            Some(n) => {
+                let f = ((step - k.step as f32) / (n.step - k.step) as f32).clamp(0.0, 1.0);
+                k.angle + wrap_angle(n.angle - k.angle) * f
+            }
+            None => k.angle,
+        }
+    }
+}
+
+/// An angle brought to -pi..pi.
+pub fn wrap_angle(a: f32) -> f32 {
+    let t = std::f32::consts::TAU;
+    a - t * ((a + std::f32::consts::PI) / t).floor()
+}
+
+/// An angle as the key's flags carry it (bits 1-15) and back.
+const ANGLE_UNIT: f32 = std::f32::consts::PI / 16384.0;
+fn angle_bits(a: f32) -> u16 {
+    let q = (wrap_angle(a) / ANGLE_UNIT).round().clamp(-16384.0, 16383.0) as i16;
+    (q as u16) << 1
+}
+fn angle_of(flags: u16) -> f32 {
+    ((flags as i16) >> 1) as f32 * ANGLE_UNIT
 }
 
 /// A layered video (pictures straight RGBA, as they'll show).
@@ -114,7 +148,7 @@ impl Layered {
                 let run: Vec<Key> = (a..b)
                     .map(|i| {
                         let p = s.path[i];
-                        Key { step: s.steps[i], picture: s.plate as u16, x: p.0, y: p.1, w: p.2, h: p.3, hidden: false }
+                        Key { step: s.steps[i], picture: s.plate as u16, x: p.0, y: p.1, w: p.2, h: p.3, hidden: false, angle: 0.0 }
                     })
                     .collect();
                 // (a step that only carries the line on is left out)
@@ -134,10 +168,10 @@ impl Layered {
                         let p = part.keys[i - 1];
                         let size = p.w.max(p.h).max(k.w).max(k.h);
                         if (k.x - p.x).hypot(k.y - p.y) > 0.75 * size {
-                            keys.push(Key { step: k.step, picture: p.picture as u16, x: p.x, y: p.y, w: p.w, h: p.h, hidden: false });
+                            keys.push(Key { step: k.step, picture: p.picture as u16, x: p.x, y: p.y, w: p.w, h: p.h, hidden: false, angle: p.angle });
                         }
                     }
-                    keys.push(Key { step: k.step, picture: k.picture as u16, x: k.x, y: k.y, w: k.w, h: k.h, hidden: false });
+                    keys.push(Key { step: k.step, picture: k.picture as u16, x: k.x, y: k.y, w: k.w, h: k.h, hidden: false, angle: k.angle });
                 }
                 if let Some(l) = part.keys.last() {
                     keys.push(hide(l.step + 1, l.picture));
@@ -148,7 +182,7 @@ impl Layered {
                 let (w, h) = r.pictures[pic].dimensions();
                 let mut keys = Vec::new();
                 for &(a, b) in &runs {
-                    keys.push(Key { step: s.steps[a], picture: pic as u16, x: x as f32 + w as f32 * 0.5, y: y as f32 + h as f32 * 0.5, w: w as f32, h: h as f32, hidden: false });
+                    keys.push(Key { step: s.steps[a], picture: pic as u16, x: x as f32 + w as f32 * 0.5, y: y as f32 + h as f32 * 0.5, w: w as f32, h: h as f32, hidden: false, angle: 0.0 });
                     keys.push(hide(s.steps[b - 1] + 1, pic));
                 }
                 layers.push(Layer { keys });
@@ -175,10 +209,29 @@ impl Layered {
                 let i = (a as u32).min(n - 1);
                 (i, (i + 1).min(n - 1), a - i as f32)
             };
-            for y in y0.max(0)..(y0 + hi).min(dh) {
-                let (y1, y2, fy) = near(((y - y0) as f32 + 0.5) * ph as f32 / hi as f32 - 0.5, ph);
-                for x in x0.max(0)..(x0 + wi).min(dw) {
-                    let (x1, x2, fx) = near(((x - x0) as f32 + 0.5) * pw as f32 / wi as f32 - 0.5, pw);
+            // (turned: each screen px read from where it comes from in the picture; unturned
+            // exactly as before)
+            let angle = l.angle_at(step);
+            let (sn, cs) = angle.sin_cos();
+            let turned = angle.abs() > 1e-5;
+            let (bx0, by0, bx1, by1) = if turned {
+                let (ex, ey) = ((w * cs).abs() * 0.5 + (h * sn).abs() * 0.5, (w * sn).abs() * 0.5 + (h * cs).abs() * 0.5);
+                ((cx - ex).floor() as i32, (cy - ey).floor() as i32, (cx + ex).ceil() as i32, (cy + ey).ceil() as i32)
+            } else {
+                (x0, y0, x0 + wi, y0 + hi)
+            };
+            for y in by0.max(0)..by1.min(dh) {
+                for x in bx0.max(0)..bx1.min(dw) {
+                    let ((x1, x2, fx), (y1, y2, fy)) = if turned {
+                        let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                        let (u, v) = (dx * cs + dy * sn + w * 0.5, -dx * sn + dy * cs + h * 0.5);
+                        if u < 0.0 || v < 0.0 || u >= w || v >= h {
+                            continue;
+                        }
+                        (near(u * pw as f32 / w - 0.5, pw), near(v * ph as f32 / h - 0.5, ph))
+                    } else {
+                        (near(((x - x0) as f32 + 0.5) * pw as f32 / wi as f32 - 0.5, pw), near(((y - y0) as f32 + 0.5) * ph as f32 / hi as f32 - 0.5, ph))
+                    };
                     let (a, b, c, d) = (p.get_pixel(x1, y1), p.get_pixel(x2, y1), p.get_pixel(x1, y2), p.get_pixel(x2, y2));
                     let mut px = image::Rgba([0u8; 4]);
                     for k in 0..4 {
@@ -402,7 +455,7 @@ fn own_key(l: &mut Layer, step: u32) -> usize {
     }
     let i = l.keys.iter().rposition(|k| k.step < step).map_or(0, |i| i + 1);
     let k = match l.at(step as f32) {
-        Some((picture, x, y, w, h)) => Key { step, picture, x, y, w, h, hidden: false },
+        Some((picture, x, y, w, h)) => Key { step, picture, x, y, w, h, hidden: false, angle: l.angle_at(step as f32) },
         None => hide(step, l.keys.get(i.wrapping_sub(1)).map_or(0, |k| k.picture as usize)),
     };
     l.keys.insert(i, k);
@@ -422,7 +475,7 @@ fn fitted_size((w, h): (u32, u32), k: f64, blocks: bool) -> (u32, u32) {
 const SMALL_PICTURE: u32 = 96 * 96;
 
 fn hide(step: u32, picture: usize) -> Key {
-    Key { step, picture: picture as u16, x: 0.0, y: 0.0, w: 0.0, h: 0.0, hidden: true }
+    Key { step, picture: picture as u16, x: 0.0, y: 0.0, w: 0.0, h: 0.0, hidden: true, angle: 0.0 }
 }
 
 /// Leaves out keys that lie on the straight line between their neighbours (within half a px).
@@ -435,7 +488,7 @@ fn thin(keys: Vec<Key>) -> Vec<Key> {
         let (a, k, b) = (*out.last().unwrap(), keys[i], keys[i + 1]);
         let f = (k.step - a.step) as f32 / (b.step - a.step).max(1) as f32;
         let l = |p: f32, q: f32, v: f32| (v - (p + (q - p) * f)).abs();
-        let off = l(a.x, b.x, k.x).max(l(a.y, b.y, k.y)).max(l(a.w, b.w, k.w)).max(l(a.h, b.h, k.h));
+        let off = l(a.x, b.x, k.x).max(l(a.y, b.y, k.y)).max(l(a.w, b.w, k.w)).max(l(a.h, b.h, k.h)).max(l(a.angle, b.angle, k.angle) * 100.0);
         if off > 0.5 || k.picture != a.picture {
             out.push(k);
         }
@@ -571,7 +624,7 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
         out.extend_from_slice(&(k.y.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
         out.extend_from_slice(&(k.w.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
         out.extend_from_slice(&(k.h.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
-        out.extend_from_slice(&(k.hidden as u16).to_le_bytes());
+        out.extend_from_slice(&(k.hidden as u16 | if k.hidden { 0 } else { angle_bits(k.angle) }).to_le_bytes());
     }
     out.extend_from_slice(&data);
     let tmp = path.with_extension("vtl.part");
@@ -700,6 +753,7 @@ pub fn read(path: &Path) -> Option<Layered> {
                 w: u16k(10) as f32,
                 h: u16k(12) as f32,
                 hidden: u16k(14) & 1 != 0,
+                angle: angle_of(u16k(14)),
             });
             at += 16;
         }
@@ -765,7 +819,7 @@ mod tests {
 
     fn moving() -> Layered {
         // one part gliding from x 100 to 200 over steps 0..10, two looks (0 then 1 from step 5)
-        let k = |step, picture, x| Key { step, picture, x, y: 50.0, w: 20.0, h: 20.0, hidden: false };
+        let k = |step, picture, x| Key { step, picture, x, y: 50.0, w: 20.0, h: 20.0, hidden: false, angle: 0.0 };
         let pics = vec![RgbaImage::from_pixel(20, 20, image::Rgba([255, 0, 0, 255])), RgbaImage::from_pixel(20, 20, image::Rgba([0, 255, 0, 255]))];
         let layers = vec![Layer { keys: vec![k(0, 0, 100.0), k(5, 1, 150.0), k(10, 1, 200.0), hide(11, 1)] }];
         Layered { w: 960, h: 544, fps: 12.0, count: 12, loop_start: 0, pictures: pics, layers, timing: None }
@@ -798,5 +852,29 @@ mod tests {
         assert_eq!(after[10], before[10]);
         assert_eq!(v.layer_at(5, 150.0, 80.0), Some(0));
         assert_eq!(v.layer_at(5, 150.0, 50.0), None);
+    }
+
+    #[test]
+    fn turned_pieces_keep_their_angle_and_turn_the_short_way() {
+        let mut v = moving();
+        // 170 degrees then -170: the short way is 20 degrees through 180, not 340 back
+        let (a, b) = (170f32.to_radians(), (-170f32).to_radians());
+        v.layers[0].keys[1].angle = a;
+        v.layers[0].keys[2].angle = b;
+        let file = std::env::temp_dir().join(format!("vta_turn_{}.vtl", std::process::id()));
+        write(&file, &v).unwrap();
+        let back = read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let ks = &back.layers[0].keys;
+        assert!((ks[1].angle - a).abs() < 0.001 && (ks[2].angle - b).abs() < 0.001);
+        assert_eq!(ks[0].angle, 0.0);
+        let mid = back.layers[0].angle_at(7.5).to_degrees();
+        assert!((mid.abs() - 180.0).abs() < 0.5, "{mid}");
+        // a turned piece draws inside its turned box only: a 20x20 square turned 45 degrees
+        let mut sq = moving();
+        sq.layers[0].keys[0].angle = 45f32.to_radians();
+        let img = sq.draw(0.0);
+        assert!(img.get_pixel(100, 50 - 13)[3] > 0, "the top corner reaches up");
+        assert_eq!(img.get_pixel(100 - 9, 50 - 9)[3], 0, "the unturned corner is empty");
     }
 }

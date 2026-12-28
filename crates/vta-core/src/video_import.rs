@@ -636,6 +636,8 @@ pub struct Shot {
     pub parts: Vec<Part>,
     /// Thin things all over it (rain, snow), in front of the parts: pieces laid side by side.
     pub overlay: Vec<Part>,
+    /// How many of its pictures are rigged pieces (and their backdrops).
+    pub rigged: usize,
 }
 
 /// A part that moves: at each step it shows, its picture and where (centre x, y, w, h).
@@ -651,6 +653,8 @@ pub struct PartKey {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// Turned clockwise round its centre (radians): a rigged piece.
+    pub angle: f32,
 }
 
 /// The size it works at: the Vita's screen.
@@ -985,7 +989,10 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     // (the parts' looks share what's left of the pictures once each scene has its background,
     // what stays put and room for the flashes' colours)
     let looks = (MAX_PICTURES - MAX_TINTS - 2 * n_shots) / n_shots;
-    let take = |f: &[usize], mode: HudMode, pictures: &mut Vec<RgbaImage>, p0: f32, p1: f32, inner: bool| -> Result<Taken, String> {
+    // (a scene's rigged pieces may take more than its share at first; if the clip then has
+    // more pictures than the Vita takes, the scenes with the most go back to their share)
+    let rig_room = looks + crate::rig::MAX_PIECES + 1;
+    let take = |f: &[usize], mode: HudMode, pictures: &mut Vec<RgbaImage>, p0: f32, p1: f32, inner: bool, room: usize| -> Result<Taken, String> {
         let sub = |x: f32| p0 + (p1 - p0) * x;
         let quiet = |_: f32| {};
         let shown: &(dyn Fn(f32) + Sync) = if inner { &|x| progress(sub(x)) } else { &quiet };
@@ -996,7 +1003,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let together = f[f.len() - 1] - f[0] + 1 == f.len();
         let gathered: Vec<RgbaImage> = if together { Vec::new() } else { f.iter().map(|&k| big[k].clone()).collect() };
         let frames = if together { &big[f[0]..=f[f.len() - 1]] } else { &gathered[..] };
-        take_apart_shot(frames, &st, &steps, looks.max(2), pictures, mode, shown, cancel)
+        take_apart_shot(frames, &st, &steps, looks.max(2), room, pictures, mode, shown, cancel)
     };
     // (several scenes are taken apart side by side, each into pictures of its own, then put
     // together in order: the same result as one after another. The bar moves on as each is done)
@@ -1012,7 +1019,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let all: Vec<Result<Taken, String>> = segs
             .par_iter()
             .map(|f| {
-                let t = take(f, HudMode::FindOnly, &mut Vec::new(), 0.0, 0.0, false);
+                let t = take(f, HudMode::FindOnly, &mut Vec::new(), 0.0, 0.0, false, looks);
                 one_done(0.35, 0.15);
                 t
             })
@@ -1031,18 +1038,33 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     let shown = hud.as_ref().map(|h| hud_by_shot(h, &segs, &big)).unwrap_or_default();
     if n_shots >= 2 {
         done.store(0, std::sync::atomic::Ordering::Relaxed);
-        let all: Vec<Result<(Taken, Vec<RgbaImage>), String>> = segs
-            .par_iter()
-            .enumerate()
-            .map(|(si, f)| {
-                let mut own = Vec::new();
-                let t = take(f, HudMode::Given(shown.get(si).and_then(|m| m.as_ref())), &mut own, 0.0, 0.0, false)?;
+        let take_one = |si: usize, room: usize| -> Result<(Taken, Vec<RgbaImage>), String> {
+            let mut own = Vec::new();
+            let t = take(&segs[si], HudMode::Given(shown.get(si).and_then(|m| m.as_ref())), &mut own, 0.0, 0.0, false, room)?;
+            Ok((t, own))
+        };
+        let mut all: Vec<(Taken, Vec<RgbaImage>)> = (0..n_shots)
+            .into_par_iter()
+            .map(|si| {
+                let r = take_one(si, rig_room);
                 one_done(0.5, 0.5);
-                Ok((t, own))
+                r
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
+        let rig_of = |t: &Taken| if let Taken::Shot(s) = t { s.rigged } else { 0 };
+        loop {
+            let total: usize = all.iter().map(|(_, own)| own.len()).sum();
+            if total + MAX_TINTS <= MAX_PICTURES {
+                break;
+            }
+            let Some(si) = (0..n_shots).filter(|&i| rig_of(&all[i].0) > 0).max_by_key(|&i| (rig_of(&all[i].0), std::cmp::Reverse(i))) else { break };
+            all[si] = take_one(si, looks)?;
+            if cancel() {
+                return Err("Stopped.".into());
+            }
+        }
         for r in all {
-            if let (Taken::Shot(mut shot), own) = r? {
+            if let (Taken::Shot(mut shot), own) = r {
                 // (its pictures after the scenes before it)
                 let off = pictures.len();
                 shot.plate += off;
@@ -1056,7 +1078,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
                 shots.push(shot);
             }
         }
-    } else if let Taken::Shot(shot) = take(&segs[0], HudMode::Find, &mut pictures, 0.35, 1.0, true)? {
+    } else if let Taken::Shot(shot) = take(&segs[0], HudMode::Find, &mut pictures, 0.35, 1.0, true, rig_room)? {
         shots.push(shot);
     }
     let seen = {
@@ -1114,7 +1136,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let Some(shot) = r.shots.iter_mut().find(|s| s.steps.contains(&(k as u32))) else { continue };
         r.pictures.push(RgbaImage::from_pixel(16, 16, image::Rgba(rgba)));
         let (w, h) = (REBUILD_W as f32, REBUILD_H as f32);
-        shot.parts.push(Part { keys: vec![PartKey { step: k as u32, picture: r.pictures.len() - 1, x: w * 0.5, y: h * 0.5, w, h }] });
+        shot.parts.push(Part { keys: vec![PartKey { step: k as u32, picture: r.pictures.len() - 1, x: w * 0.5, y: h * 0.5, w, h, angle: 0.0 }] });
     }
     progress(1.0);
     Ok(r)
@@ -1710,6 +1732,7 @@ fn take_apart_shot(
     step: &[Move],
     steps: &[u32],
     look_budget: usize,
+    rig_room: usize,
     pictures: &mut Vec<RgbaImage>,
     hud: HudMode,
     progress: &dyn Fn(f32),
@@ -2374,10 +2397,39 @@ fn take_apart_shot(
         }
     }
     let look_budget = if sheets.is_empty() { look_budget } else { look_budget.saturating_sub(SHEETS).max(2) };
+    // rigged stretches: where a part turns and moves rather than being drawn again (a head
+    // tilting, an arm swinging), a few pieces of one look carried step by step instead of a
+    // look for each step; only where they match every step of the stretch, and only as many
+    // pieces as the scene has pictures to spare
+    let mut rigged: Vec<Vec<(usize, usize, crate::rig::Rig)>> = runs
+        .iter()
+        .map(|r| {
+            let big_enough = r.seen.iter().filter(|s| s.look.width() * s.look.height() >= RIG_LEAST).count() >= crate::rig::MIN_STEPS;
+            if !big_enough || !RIG_PARTS {
+                return Vec::new();
+            }
+            let seen: Vec<crate::rig::Seen> = r.seen.iter().map(|s| crate::rig::Seen { frame: &big[s.fi], cx: s.cx, cy: s.cy, look: &s.look }).collect();
+            crate::rig::stretches(&seen, cancel)
+        })
+        .collect();
+    if cancel() {
+        return Err("Stopped.".into());
+    }
+    // (too many pieces for the scene's pictures: the shortest stretches go back to looks)
+    let pieces_in = |rg: &Vec<Vec<(usize, usize, crate::rig::Rig)>>| rg.iter().flatten().map(|s| s.2.pieces.len() + s.2.backdrop.is_some() as usize).sum::<usize>();
+    // (the pieces may take up to `rig_room` pictures; the looks keep their budget less what
+    // the pieces take beyond the extra room)
+    while pieces_in(&rigged) + 2 > rig_room.max(look_budget) && pieces_in(&rigged) > 0 {
+        let (ri, si) = rigged.iter().enumerate().flat_map(|(ri, v)| v.iter().enumerate().map(move |(si, s)| ((ri, si), s.1 - s.0))).min_by_key(|x| x.1).unwrap().0;
+        rigged[ri].remove(si);
+    }
+    let rig_pictures = pieces_in(&rigged);
+    let look_budget = look_budget.saturating_sub(rig_pictures.saturating_sub(rig_room.saturating_sub(look_budget))).max(2);
+    let is_rigged = |ri: usize, k: usize| rigged[ri].iter().any(|s| k >= s.0 && k < s.1);
     // the looks: alike ones (any part, any frame) share one picture; when there'd be more than
     // the scene has room for, "alike" is taken more loosely until they fit, so a look is always
     // shown with one near it (never another way round or another pose picked by size alone)
-    let all: Vec<(usize, usize)> = runs.iter().enumerate().flat_map(|(ri, r)| (0..r.seen.len()).map(move |k| (ri, k))).collect();
+    let all: Vec<(usize, usize)> = runs.iter().enumerate().flat_map(|(ri, r)| (0..r.seen.len()).map(move |k| (ri, k))).filter(|&(ri, k)| !is_rigged(ri, k)).collect();
     let look = |&(ri, k): &(usize, usize)| &runs[ri].seen[k].look;
     let mut order = all.clone();
     order.sort_by_key(|i| std::cmp::Reverse(look(i).width() * look(i).height()));
@@ -2429,7 +2481,7 @@ fn take_apart_shot(
     for (ri, r) in runs.iter().enumerate() {
         let mut keys = Vec::new();
         for (k, s) in r.seen.iter().enumerate() {
-            let li = assign[&(ri, k)];
+            let Some(&li) = assign.get(&(ri, k)) else { continue };
             let li = if kept.contains(&li) {
                 Some(li)
             } else {
@@ -2453,7 +2505,7 @@ fn take_apart_shot(
                     keys.push(PartKey { step: st, x: px0 + (s.cx - px0) * f, y: py0 + (s.cy - py0) * f, ..prev });
                 }
             }
-            keys.push(PartKey { step: first + s.fi as u32, picture, x: s.cx, y: s.cy, w: lw as f32, h: lh as f32 });
+            keys.push(PartKey { step: first + s.fi as u32, picture, x: s.cx, y: s.cy, w: lw as f32, h: lh as f32, angle: 0.0 });
         }
         // (a flash or a fade just before it's first seen, or just after it's last seen: it's
         // there through it too, going the way it was going)
@@ -2487,6 +2539,29 @@ fn take_apart_shot(
         }
         if !keys.is_empty() {
             parts.push(Part { keys });
+        }
+        // its rigged stretches: each piece a part of its own, turned and moved each step
+        for (a, b, rig) in &rigged[ri] {
+            if let Some((img, x, y, w, h)) = &rig.backdrop {
+                pictures.push(img.clone());
+                let picture = pictures.len() - 1;
+                let keys = (*a..*b).map(|k| PartKey { step: first + r.seen[k].fi as u32, picture, x: *x, y: *y, w: *w, h: *h, angle: 0.0 }).collect();
+                parts.push(Part { keys });
+            }
+            for (pi, piece) in rig.pieces.iter().enumerate() {
+                pictures.push(piece.picture.clone());
+                let picture = pictures.len() - 1;
+                let (pw0, ph0) = piece.picture.dimensions();
+                let keys = (*a..*b)
+                    .map(|k| {
+                        let m = rig.at[k - a][pi];
+                        let (x, y) = m.ap((piece.cx, piece.cy));
+                        let sc = m.scale();
+                        PartKey { step: first + r.seen[k].fi as u32, picture, x, y, w: pw0 as f32 * sc, h: ph0 as f32 * sc, angle: m.angle() }
+                    })
+                    .collect();
+                parts.push(Part { keys });
+            }
         }
     }
     // the background on the screen at each frame: its middle and size
@@ -2523,6 +2598,7 @@ fn take_apart_shot(
                     y: (gy * TILE_H + TILE_H / 2) as f32,
                     w: TILE_W as f32,
                     h: TILE_H as f32,
+                    angle: 0.0,
                 })
                 .collect();
             overlay.push(Part { keys });
@@ -2534,8 +2610,16 @@ fn take_apart_shot(
             k.step = steps[(k.step as usize).min(n - 1)];
         }
     }
-    Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts, overlay }))
+    Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts, overlay, rigged: rig_pictures }))
 }
+
+/// Rigged parts (crate::rig) are taken apart only when this is on. Off for now: on hand-drawn
+/// clips the pieces match each step's look only roughly (each frame is drawn again, not moved),
+/// and where they don't the result looks worse than the looks it replaces.
+const RIG_PARTS: bool = false;
+
+/// The least a part's look covers (px) for it to be rigged: smaller things gain nothing from it.
+const RIG_LEAST: u32 = 64 * 64;
 
 /// The most pictures a layered video has: each is a picture object of the home screen's own
 /// (about 1.3 KB of its memory besides the pixels), so hundreds would be too many.
