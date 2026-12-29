@@ -36,11 +36,22 @@ pub struct Puppet {
     /// its frames (it slides when the scenery behind the figure does)
     pub backgrounds: Vec<RgbaImage>,
     pub paths: Vec<Vec<(f32, f32, f32, f32)>>,
+    /// each scene's background (scenes one after another on the same scenery share one)
+    pub scene_bg: Vec<usize>,
+    /// how far each background is turned clockwise (radians; see `Shot::turn`)
+    pub turns: Vec<f32>,
 }
 
 /// How far the scenery behind the figure moves from frame to frame (screen px), found where
 /// neither frame has its figure: each frame's shift from the one before.
 fn scenery_shifts(frames: &[&RgbaImage], figs: &[&Figure]) -> Vec<(i32, i32)> {
+    scenery_moves(frames, figs).into_iter().map(|m| m.0).collect()
+}
+
+/// `scenery_shifts`, and how far each frame's scenery is then from the one before's (mean
+/// colour difference where neither has its figure; `f32::MAX` where there was too little to go
+/// by).
+fn scenery_moves(frames: &[&RgbaImage], figs: &[&Figure]) -> Vec<((i32, i32), f32)> {
     const K: u32 = 4;
     const REACH: i32 = 12;
     let (sw, sh) = (frames[0].width(), frames[0].height());
@@ -60,7 +71,7 @@ fn scenery_shifts(frames: &[&RgbaImage], figs: &[&Figure]) -> Vec<(i32, i32)> {
             (grey, back)
         })
         .collect();
-    let mut out = vec![(0, 0)];
+    let mut out = vec![((0, 0), 0.0)];
     for j in 1..frames.len() {
         let (a, am) = &small[j - 1];
         let (b, bm) = &small[j];
@@ -137,9 +148,325 @@ fn scenery_shifts(frames: &[&RgbaImage], figs: &[&Figure]) -> Vec<(i32, i32)> {
                 fine = (e, dx, dy);
             }
         }
-        out.push(if fine.0 == f32::MAX { (cx, cy) } else { (fine.1, fine.2) });
+        out.push(if fine.0 == f32::MAX { ((cx, cy), f32::MAX) } else { ((fine.1, fine.2), fine.0) });
     }
     out
+}
+
+/// A frame's background as bands (stripes): the angle across them (radians), and its main
+/// colours.
+struct BandFit {
+    th: f32,
+    colours: Vec<[f32; 3]>,
+}
+
+/// Of the px of `frame` the figure leaves, every `step`th, the colour along each line at angle
+/// `th` across them (1 px apart), and how far the px are from their line's colour (variance).
+fn band_lines(frame: &RgbaImage, fig: &Figure, th: f32, step: u32) -> (Vec<[f32; 4]>, f32, f32) {
+    let (sw, sh) = frame.dimensions();
+    let (c, s) = (th.cos(), th.sin());
+    let reach = (sw + sh) as f32;
+    let len = (2.0 * reach) as usize + 2;
+    let mut sum = vec![[0f32; 4]; len];
+    let mut sq = vec![0f32; len];
+    for y in (0..sh).step_by(step as usize) {
+        for x in (0..sw).step_by(step as usize) {
+            if fig.mask[(y * sw + x) as usize] {
+                continue;
+            }
+            let t = (x as f32 * c + y as f32 * s + reach).round() as usize;
+            let p = frame.get_pixel(x, y);
+            for k in 0..3 {
+                sum[t][k] += p[k] as f32;
+                sq[t] += p[k] as f32 * p[k] as f32;
+            }
+            sum[t][3] += 1.0;
+        }
+    }
+    let (mut var, mut n) = (0f32, 0f32);
+    for t in 0..len {
+        let m = sum[t][3];
+        if m > 0.0 {
+            var += sq[t] - (0..3).map(|k| sum[t][k] * sum[t][k]).sum::<f32>() / m;
+            n += m;
+        }
+    }
+    (sum, var / n.max(1.0), n)
+}
+
+/// Whether `frame`'s background (what its figure leaves) is bands - two or more colours, each
+/// the same all along lines at one angle - and if so which.
+fn band_fit(frame: &RgbaImage, fig: &Figure) -> Option<BandFit> {
+    let deg = |d: f32| d.to_radians();
+    let (_, _, n) = band_lines(frame, fig, 0.0, 4);
+    if n < 2000.0 {
+        return None;
+    }
+    let mut best = (f32::MAX, 0f32);
+    for d in 0..180 {
+        let v = band_lines(frame, fig, deg(d as f32), 4).1;
+        if v < best.0 {
+            best = (v, d as f32);
+        }
+    }
+    let mut fine = (f32::MAX, best.1);
+    for i in -10..=10 {
+        let d = best.1 + i as f32 * 0.1;
+        let v = band_lines(frame, fig, deg(d), 2).1;
+        if v < fine.0 {
+            fine = (v, d);
+        }
+    }
+    let th = deg(fine.1);
+    // (how many px are their line's colour, and the main colours)
+    let (sw, sh) = frame.dimensions();
+    let (lines, _, _) = band_lines(frame, fig, th, 2);
+    let (c, s) = (th.cos(), th.sin());
+    let reach = (sw + sh) as f32;
+    let (mut near, mut all) = (0usize, 0usize);
+    let mut bins: std::collections::HashMap<[u8; 3], usize> = std::collections::HashMap::new();
+    for y in (0..sh).step_by(2) {
+        for x in (0..sw).step_by(2) {
+            if fig.mask[(y * sw + x) as usize] {
+                continue;
+            }
+            let t = (x as f32 * c + y as f32 * s + reach).round() as usize;
+            let l = lines[t];
+            let p = frame.get_pixel(x, y);
+            let d: f32 = (0..3).map(|k| (p[k] as f32 - l[k] / l[3]).abs()).sum();
+            all += 1;
+            if d <= BAND_NEAR {
+                near += 1;
+            }
+            *bins.entry([p[0] >> 5, p[1] >> 5, p[2] >> 5]).or_default() += 1;
+        }
+    }
+    if (near as f32) < all as f32 * BAND_AGREE {
+        return None;
+    }
+    let colours: Vec<[f32; 3]> = bins.iter().filter(|b| *b.1 as f32 >= all as f32 * 0.1).map(|b| [b.0[0] as f32 * 32.0 + 16.0, b.0[1] as f32 * 32.0 + 16.0, b.0[2] as f32 * 32.0 + 16.0]).collect();
+    (colours.len() >= 2).then_some(BandFit { th, colours })
+}
+
+/// Whether two frames' bands are the same scenery: the same angle and colours.
+fn same_bands(a: &BandFit, b: &BandFit) -> bool {
+    let turn = (a.th - b.th).abs();
+    let turn = turn.min(std::f32::consts::PI - turn);
+    let has = |x: &BandFit, y: &BandFit| x.colours.iter().all(|c| y.colours.iter().any(|d| (0..3).map(|k| (c[k] - d[k]).abs()).sum::<f32>() <= 64.0));
+    turn <= BAND_TURN && has(a, b) && has(b, a)
+}
+
+/// One frame's bands: the colour along each line across them (1 px apart from the line through
+/// the screen's corner nearest, `None` where the figure covers it all).
+fn band_profile(frame: &RgbaImage, fig: &Figure, th: f32) -> (Vec<Option<[f32; 3]>>, f32) {
+    let (sw, sh) = frame.dimensions();
+    let (c, s) = (th.cos(), th.sin());
+    let corners = [(0f32, 0f32), (sw as f32, 0.0), (0.0, sh as f32), (sw as f32, sh as f32)];
+    let lo = corners.iter().map(|p| p.0 * c + p.1 * s).fold(f32::MAX, f32::min);
+    let hi = corners.iter().map(|p| p.0 * c + p.1 * s).fold(f32::MIN, f32::max);
+    let len = (hi - lo).ceil() as usize + 1;
+    let mut sum = vec![[0f32; 4]; len];
+    let at = |x: u32, y: u32| ((x as f32 + 0.5) * c + (y as f32 + 0.5) * s - lo).round().clamp(0.0, (len - 1) as f32) as usize;
+    for y in 0..sh {
+        for x in 0..sw {
+            if !fig.mask[(y * sw + x) as usize] {
+                let p = frame.get_pixel(x, y);
+                let t = at(x, y);
+                for k in 0..3 {
+                    sum[t][k] += p[k] as f32;
+                }
+                sum[t][3] += 1.0;
+            }
+        }
+    }
+    // (again with only the px near their line's colour: a figure's px the cut missed would tint it)
+    let mean: Vec<Option<[f32; 3]>> = sum.iter().map(|m| (m[3] >= 2.0).then(|| [m[0] / m[3], m[1] / m[3], m[2] / m[3]])).collect();
+    let mut sum = vec![[0f32; 4]; len];
+    for y in 0..sh {
+        for x in 0..sw {
+            if !fig.mask[(y * sw + x) as usize] {
+                let t = at(x, y);
+                let Some(m) = mean[t] else { continue };
+                let p = frame.get_pixel(x, y);
+                if (0..3).map(|k| (p[k] as f32 - m[k]).abs()).sum::<f32>() <= BAND_NEAR * 2.0 {
+                    for k in 0..3 {
+                        sum[t][k] += p[k] as f32;
+                    }
+                    sum[t][3] += 1.0;
+                }
+            }
+        }
+    }
+    (sum.iter().map(|m| (m[3] >= 2.0).then(|| [m[0] / m[3], m[1] / m[3], m[2] / m[3]])).collect(), lo)
+}
+
+/// How `prof` might sit on `onto`: the zooms and shifts (`onto`'s line s·t + o is `prof`'s t)
+/// that fit about as well as the best, each the best near it, with how far off it is (bands
+/// repeat, so more than one place fits).
+fn band_places(prof: &[Option<[f32; 3]>], onto: &[Option<[f32; 3]>]) -> Vec<(f32, f32, f32)> {
+    let diff = |a: &[f32; 3], b: &[f32; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).sum::<f32>();
+    let have = prof.iter().filter(|p| p.is_some()).count();
+    let cost = |s: f32, o: f32, step: usize| -> Option<f32> {
+        let (mut sum, mut cnt) = (0f32, 0usize);
+        for t in (0..prof.len()).step_by(step) {
+            let Some(p) = &prof[t] else { continue };
+            let q = (s * t as f32 + o).round();
+            if q < 0.0 || q as usize >= onto.len() {
+                continue;
+            }
+            if let Some(r) = &onto[q as usize] {
+                sum += diff(p, r);
+                cnt += 1;
+            }
+        }
+        (cnt * step * 2 >= have).then(|| sum / cnt as f32)
+    };
+    let len = onto.len() as f32;
+    let mut got: Vec<(f32, f32, f32)> = Vec::new();
+    for si in 0..=50 {
+        let s = 0.6 + si as f32 * 0.02;
+        let mut o = -len;
+        while o <= len {
+            if let Some(c) = cost(s, o, 8) {
+                got.push((c, s, o));
+            }
+            o += 4.0;
+        }
+    }
+    let least = got.iter().map(|g| g.0).fold(f32::MAX, f32::min);
+    got.retain(|g| g.0 <= least * 1.3 + 3.0);
+    got.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // (the best of each place: none within a band's reach of a better one)
+    let mut picks: Vec<(f32, f32, f32)> = Vec::new();
+    for g in got {
+        if picks.len() < 8 && picks.iter().all(|p| (p.2 - g.2).abs() + (p.1 - g.1).abs() * len > 40.0) {
+            picks.push(g);
+        }
+    }
+    picks
+        .into_iter()
+        .map(|(c0, s0, o0)| {
+            let mut best = (c0, s0, o0);
+            for si in -12..=12 {
+                let s = s0 + si as f32 * 0.002;
+                for oi in -16..=16 {
+                    let o = o0 + oi as f32 * 0.5;
+                    if let Some(c) = cost(s, o, 1) {
+                        if c < best.0 || best == (c0, s0, o0) {
+                            best = (c, s, o);
+                        }
+                    }
+                }
+            }
+            best
+        })
+        .collect()
+}
+
+/// Of each frame's places (in turn), the one that carries on from the frame before: of those
+/// about as good as its best, where the screen's middle line lands nearest where it did (the
+/// bands move smoothly; a repeat of them a band away fits as well).
+fn band_track(places: &[Vec<(f32, f32, f32)>], middle: f32) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for p in places {
+        let least = p.iter().map(|g| g.0).fold(f32::MAX, f32::min);
+        let good = p.iter().filter(|g| g.0 <= least * 1.1 + 1.0);
+        let pick = match out.last() {
+            Some(&(s, o)) => {
+                let was = s * middle + o;
+                good.min_by(|a, b| (a.1 * middle + a.2 - was).abs().total_cmp(&(b.1 * middle + b.2 - was).abs()))
+            }
+            None => good.min_by(|a, b| a.1.ln().abs().total_cmp(&b.1.ln().abs())),
+        };
+        out.push(pick.map(|g| (g.1, g.2)).unwrap_or_else(|| out.last().copied().unwrap_or((1.0, 0.0))));
+    }
+    out
+}
+
+/// How many px across a band strip is (it's the same all across).
+const BAND_STRIP: u32 = 4;
+
+/// A scene's background when it's bands (at angle `th`) that zoom and slide: every frame's
+/// lines fitted onto one set of lines (what the figure hides in one frame shows in another),
+/// drawn as one picture of straight bands placed, zoomed, at each frame.
+fn banded_background(frames: &[&RgbaImage], figs: &[&Figure], th: f32) -> (RgbaImage, Vec<(f32, f32, f32, f32)>) {
+    let (sw, sh) = frames[0].dimensions();
+    let profs: Vec<(Vec<Option<[f32; 3]>>, f32)> = frames.par_iter().zip(figs.par_iter()).map(|(f, g)| band_profile(f, g, th)).collect();
+    // (onto the frame that shows the most of them, then onto all of them put together, twice)
+    let first = (0..profs.len()).max_by_key(|&i| profs[i].0.iter().filter(|p| p.is_some()).count()).unwrap_or(0);
+    let mut onto: Vec<Option<[f32; 3]>> = profs[first].0.clone();
+    let mut start = 0f32; // onto's line 0 in the first frame's lines
+    let mut fits: Vec<(f32, f32)> = vec![(1.0, 0.0); profs.len()];
+    for _ in 0..3 {
+        let places: Vec<Vec<(f32, f32, f32)>> = profs.par_iter().map(|p| band_places(&p.0, &onto)).collect();
+        let middle = profs[0].0.len() as f32 * 0.5;
+        fits = band_track(&places, middle).into_iter().map(|(s, o)| (s, o + start)).collect();
+        // (all of them in the first frame's lines; each line the middle of what the frames show there)
+        let lo = fits.iter().zip(&profs).map(|(f, p)| f.1.min(f.0 * p.0.len() as f32 + f.1)).fold(f32::MAX, f32::min).floor();
+        let hi = fits.iter().zip(&profs).map(|(f, p)| f.1.max(f.0 * p.0.len() as f32 + f.1)).fold(f32::MIN, f32::max).ceil();
+        let len = (hi - lo) as usize + 1;
+        let merged: Vec<Option<[f32; 3]>> = (0..len)
+            .into_par_iter()
+            .map(|q| {
+                let q = q as f32 + lo;
+                let mut seen: Vec<[f32; 3]> = fits
+                    .iter()
+                    .zip(&profs)
+                    .filter_map(|(f, p)| {
+                        let t = ((q - f.1) / f.0).round();
+                        (t >= 0.0 && (t as usize) < p.0.len()).then(|| p.0[t as usize]).flatten()
+                    })
+                    .collect();
+                if seen.is_empty() {
+                    return None;
+                }
+                let mut out = [0f32; 3];
+                for k in 0..3 {
+                    seen.sort_by(|a, b| a[k].total_cmp(&b[k]));
+                    out[k] = seen[seen.len() / 2][k];
+                }
+                Some(out)
+            })
+            .collect();
+        onto = merged;
+        start = lo;
+    }
+    // (lines no frame shows: the nearest that one does)
+    let known: Vec<usize> = (0..onto.len()).filter(|&i| onto[i].is_some()).collect();
+    let line: Vec<[f32; 3]> = (0..onto.len())
+        .map(|i| match onto[i] {
+            Some(c) => c,
+            None => known.iter().min_by_key(|&&k| k.abs_diff(i)).map(|&k| onto[k].unwrap()).unwrap_or([0.0; 3]),
+        })
+        .collect();
+    // (a little more of the end colours each side: the strip reaches past the screen)
+    const PAST: usize = 64;
+    let mut line = line;
+    let (a, b) = (line[0], line[line.len() - 1]);
+    line.splice(0..0, std::iter::repeat(a).take(PAST));
+    line.extend(std::iter::repeat(b).take(PAST));
+    let start = start - PAST as f32;
+    // the strip: px u is line u, turned so it runs across the bands; at frame f, zoomed and its
+    // middle where that puts the frame's lines on its own
+    let (c, s) = (th.cos(), th.sin());
+    let mid = start + line.len() as f32 * 0.5;
+    let along = sw as f32 * 0.5 * -s + sh as f32 * 0.5 * c;
+    let reach = (sw + sh) as f32 * 2.0;
+    let path: Vec<(f32, f32, f32, f32)> = fits
+        .iter()
+        .zip(&profs)
+        .map(|(f, p)| {
+            // (screen line x·c + y·s is the frame's line (that - lo); the strip's (q - mid) is
+            // s·(screen line - (middle · across)))
+            let lam = p.1 - (f.1 - mid) / f.0;
+            (lam * c - along * s, lam * s + along * c, line.len() as f32 / f.0, reach)
+        })
+        .collect();
+    let strip = RgbaImage::from_fn(line.len() as u32, BAND_STRIP, |u, _| {
+        let px = |k: usize| line[u as usize][k].round().clamp(0.0, 255.0) as u8;
+        Rgba([px(0), px(1), px(2), 255])
+    });
+    (strip, path)
 }
 
 struct Figure {
@@ -232,12 +559,15 @@ fn plain_background(frames: &[&RgbaImage], figs: &[&Figure], size: (u32, u32), p
 }
 
 /// The background `plate` on the screen (`sw` x `sh`) where `at` has it.
-fn place(plate: &RgbaImage, at: (f32, f32, f32, f32), sw: u32, sh: u32) -> RgbaImage {
+fn place(plate: &RgbaImage, at: (f32, f32, f32, f32), turn: f32, sw: u32, sh: u32) -> RgbaImage {
     let (mx, my, w, h) = at;
     let (pw, ph) = (plate.width() as f32, plate.height() as f32);
+    let (sn, cs) = turn.sin_cos();
     RgbaImage::from_fn(sw, sh, |x, y| {
-        let u = (x as f32 + 0.5 - (mx - w * 0.5)) * pw / w.max(1.0);
-        let v = (y as f32 + 0.5 - (my - h * 0.5)) * ph / h.max(1.0);
+        let (dx, dy) = (x as f32 + 0.5 - mx, y as f32 + 0.5 - my);
+        let (dx, dy) = (dx * cs + dy * sn, -dx * sn + dy * cs);
+        let u = (dx + w * 0.5) * pw / w.max(1.0);
+        let v = (dy + h * 0.5) * ph / h.max(1.0);
         if u < 0.0 || v < 0.0 || u >= pw || v >= ph {
             Rgba([0, 0, 0, 255])
         } else {
@@ -407,15 +737,27 @@ fn figure(frame: &RgbaImage) -> Figure {
 fn cut(frame: &RgbaImage, f: &Figure) -> RgbaImage {
     let (x0, y0, x1, y1) = f.bx;
     let w = frame.width() as usize;
+    let h = frame.height() as usize;
+    let on = |x: i64, y: i64| x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && f.mask[y as usize * w + x as usize];
     RgbaImage::from_fn(x1 - x0, y1 - y0, |x, y| {
-        let (sx, sy) = (x + x0, y + y0);
-        if f.mask[sy as usize * w + sx as usize] {
-            *frame.get_pixel(sx, sy)
-        } else {
-            Rgba([0, 0, 0, 0])
+        let (sx, sy) = ((x + x0) as i64, (y + y0) as i64);
+        if !on(sx, sy) {
+            return Rgba([0, 0, 0, 0]);
         }
+        // (its edge: the mask reaches a little past the figure to keep thin parts whole, so its
+        // outer ring is the old background - left out, and the next ring half there, so it
+        // sits on any background without a fringe)
+        let ring = (1..=2i64).find(|&d| (-d..=d).any(|dy| (-d..=d).any(|dx| !on(sx + dx, sy + dy)))).unwrap_or(3);
+        let mut p = *frame.get_pixel(sx as u32, sy as u32);
+        p[3] = match ring {
+            1 => 0,
+            2 => 128,
+            _ => 255,
+        };
+        p
     })
 }
+
 
 /// How far picture `b` bent through `g` over the background is from the frame, round its
 /// figure (mean colour difference over the figure's box and the grid's, every other px; per px of
@@ -464,17 +806,72 @@ pub fn puppet(frames: &[&RgbaImage], scenes: &[Scene], sprites: usize, bytes: u6
     let n = frames.len();
     let figs: Vec<Figure> = (0..n).into_par_iter().map(|i| figure(frames[i])).collect();
     let (sw, sh) = frames[0].dimensions();
+    let screen = frames.first()?.width() as f32 * frames[0].height() as f32;
+    // (a figure over most of the screen is no figure: scenery with no plain background behind it)
+    let has: Vec<bool> = figs.iter().map(|f| f.area as f32 >= screen * LEAST_FIGURE && f.area as f32 <= screen * MOST_FIGURE).collect();
+    if has.iter().filter(|&&h| h).count() * 2 < n {
+        return None;
+    }
+    let bands: Vec<Option<BandFit>> = (0..n).into_par_iter().map(|i| band_fit(frames[i], &figs[i])).collect();
+    // (scenes one after another on the same scenery - cut apart where the figure changed - are
+    // one background: made from them all, the scenery the figure hides in one is seen in
+    // another as it slides by)
+    // (a scene's bands: those most of its frames show)
+    let scene_band = |fs: &[usize]| -> Option<&BandFit> {
+        let mut got: Vec<&BandFit> = fs.iter().filter_map(|&i| bands[i].as_ref()).collect();
+        got.sort_by(|a, b| a.th.total_cmp(&b.th));
+        let mid = *got.get(got.len() / 2)?;
+        let like = got.iter().filter(|b| same_bands(mid, b)).count();
+        (like as f32 >= fs.len() as f32 * BAND_MOST).then_some(mid)
+    };
+    let mut scene_bg = vec![0usize; scenes.len()];
+    let mut groups: Vec<Scene> = Vec::new();
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    for (si, sc) in scenes.iter().enumerate() {
+        if sc.frames.is_empty() {
+            continue;
+        }
+        let joins = groups.last().is_some_and(|g: &Scene| {
+            let (a, b) = (*g.frames.last().unwrap(), sc.frames[0]);
+            let e = scenery_moves(&[frames[a], frames[b]], &[&figs[a], &figs[b]])[1];
+            // (bands are the same scenery when they're the same bands, however far they zoomed)
+            match (scene_band(&g.frames), scene_band(&sc.frames)) {
+                (Some(x), Some(y)) => same_bands(x, y),
+                (None, None) => e.1 <= SAME_SCENERY,
+                _ => false,
+            }
+        });
+        if joins {
+            let g = groups.last_mut().unwrap();
+            g.frames.extend_from_slice(&sc.frames);
+            g.path.clear();
+            members.last_mut().unwrap().push(si);
+        } else {
+            groups.push(Scene { frames: sc.frames.clone(), size: sc.size, path: sc.path.clone() });
+            members.push(vec![si]);
+        }
+        scene_bg[si] = groups.len() - 1;
+    }
     // (each scene's background: as its path had it, or sliding with the scenery behind the
     // figure when that's found to move)
-    let made: Vec<(RgbaImage, Vec<(f32, f32, f32, f32)>)> = scenes
+    let made: Vec<(RgbaImage, Vec<(f32, f32, f32, f32)>, f32)> = groups
         .iter()
         .map(|sc| {
             let fr: Vec<&RgbaImage> = sc.frames.iter().map(|&i| frames[i]).collect();
             let fg: Vec<&Figure> = sc.frames.iter().map(|&i| &figs[i]).collect();
+            // (bands - stripes - are drawn as such: straight through where the figure hides them,
+            // however they zoom and slide)
+            // (most of its frames: one caught mid-change isn't, and is placed as the rest are)
+            {
+                if let Some(b) = scene_band(&sc.frames) {
+                    let (plate, path) = banded_background(&fr, &fg, b.th);
+                    return (plate, path, b.th);
+                }
+            }
             // (across a cut away and back too: the scenery went on moving meanwhile)
             let shifts = if fr.len() > 1 { scenery_shifts(&fr, &fg) } else { vec![(0, 0); fr.len()] };
-            if shifts.iter().all(|&s| s == (0, 0)) {
-                return (plain_background(&fr, &fg, sc.size, &sc.path), sc.path.clone());
+            if shifts.iter().all(|&s| s == (0, 0)) && !sc.path.is_empty() {
+                return (plain_background(&fr, &fg, sc.size, &sc.path), sc.path.clone(), 0.0);
             }
             let mut c = (0i32, 0i32);
             let cum: Vec<(i32, i32)> = shifts.iter().map(|s| { c = (c.0 + s.0, c.1 + s.1); c }).collect();
@@ -483,10 +880,27 @@ pub fn puppet(frames: &[&RgbaImage], scenes: &[Scene], sprites: usize, bytes: u6
             let size = ((sw as i32 + x1 - x0) as u32, (sh as i32 + y1 - y0) as u32);
             // (frame j's px (x, y) is the background's (x - cum.x + x1, y - cum.y + y1))
             let path: Vec<(f32, f32, f32, f32)> = cum.iter().map(|c| ((c.0 - x1) as f32 + size.0 as f32 * 0.5, (c.1 - y1) as f32 + size.1 as f32 * 0.5, size.0 as f32, size.1 as f32)).collect();
-            (plain_background(&fr, &fg, size, &path), path)
+            (plain_background(&fr, &fg, size, &path), path, 0.0)
         })
         .collect();
-    let (backgrounds, paths): (Vec<RgbaImage>, Vec<Vec<(f32, f32, f32, f32)>>) = made.into_iter().unzip();
+    let mut backgrounds = Vec::new();
+    let mut group_paths = Vec::new();
+    let mut turns = Vec::new();
+    for (b, p, t) in made {
+        backgrounds.push(b);
+        group_paths.push(p);
+        turns.push(t);
+    }
+    // (each scene's own part of its group's path)
+    let mut paths: Vec<Vec<(f32, f32, f32, f32)>> = scenes.iter().map(|sc| sc.path.clone()).collect();
+    for (gi, m) in members.iter().enumerate() {
+        let mut j = 0;
+        for &si in m {
+            let len = scenes[si].frames.len();
+            paths[si] = group_paths[gi][j..j + len].to_vec();
+            j += len;
+        }
+    }
     let mut at = vec![(0usize, 0usize); n];
     for (si, sc) in scenes.iter().enumerate() {
         for (j, &i) in sc.frames.iter().enumerate() {
@@ -497,15 +911,9 @@ pub fn puppet(frames: &[&RgbaImage], scenes: &[Scene], sprites: usize, bytes: u6
         .into_par_iter()
         .map(|i| {
             let (si, j) = at[i];
-            place(&backgrounds[si], paths[si][j.min(paths[si].len() - 1)], sw, sh)
+            place(&backgrounds[scene_bg[si]], paths[si][j.min(paths[si].len() - 1)], turns[scene_bg[si]], sw, sh)
         })
         .collect();
-    let screen = frames.first()?.width() as f32 * frames[0].height() as f32;
-    // (a figure over most of the screen is no figure: scenery with no plain background behind it)
-    let has: Vec<bool> = figs.iter().map(|f| f.area as f32 >= screen * LEAST_FIGURE && f.area as f32 <= screen * MOST_FIGURE).collect();
-    if has.iter().filter(|&&h| h).count() * 2 < n {
-        return None;
-    }
     let halves: Vec<RgbaImage> = frames.par_iter().map(|f| imageops::resize(*f, f.width() / 2, f.height() / 2, imageops::FilterType::Triangle)).collect();
     // (frames that are a mix of the one before and after - a cross-fade between two drawings -
     // are never a picture: cut into parts they'd show two half faces)
@@ -644,7 +1052,7 @@ pub fn puppet(frames: &[&RgbaImage], scenes: &[Scene], sprites: usize, bytes: u6
         }
     }
     let frames_out = best.into_iter().map(|o| o.map(|(k, g, _)| (to[k], g))).collect();
-    Some(Puppet { cols, rows, pictures, frames: frames_out, backgrounds, paths })
+    Some(Puppet { cols, rows, pictures, frames: frames_out, backgrounds, paths, scene_bg, turns })
 }
 
 /// A puppet taken apart into parts that move each as a whole (a 2D rig): its pictures' pixels
@@ -658,7 +1066,29 @@ pub struct Rig {
     /// for each frame, each part it shows (back to front): part, centre x, y, size (1 its
     /// own), clockwise turn
     pub frames: Vec<Vec<(usize, f32, f32, f32, f32)>>,
+    /// each part's centre in the puppet picture it was cut from
+    pub centres: Vec<Pt>,
+    /// for each puppet picture, each point of its grid (`Puppet::cols` x `rows`, row by row):
+    /// the parts that move it and how much (a skin: points inside a part go with it, points
+    /// where two meet go part with each, so the picture bends there instead of coming apart)
+    pub skin: Vec<Vec<Vec<(usize, f32)>>>,
 }
+
+/// Two frames are on the same scenery when, moved to fit, it's no further apart than this
+/// (mean colour difference, the three channels added, where neither has its figure).
+const SAME_SCENERY: f32 = 12.0;
+/// A background is bands when this share of its px are their line's colour...
+const BAND_AGREE: f32 = 0.8;
+/// ...this near (the three channels added).
+const BAND_NEAR: f32 = 36.0;
+/// Bands at angles this close (radians) are the same bands.
+const BAND_TURN: f32 = 0.026;
+/// A scene's background is bands when this share of its frames show them.
+const BAND_MOST: f32 = 0.8;
+
+/// How far (px, in the picture) a part's pull reaches past where it ends: where two parts meet,
+/// the picture bends over about this much.
+const SKIN_REACH: f32 = 14.0;
 
 /// The most parts one picture is taken into.
 const MOST_PARTS: usize = 8;
@@ -720,6 +1150,8 @@ fn through(p: Pt, size: (u32, u32), cols: usize, rows: usize, g: &[Pt]) -> Pt {
 /// The puppet taken apart into rigid parts (see `Rig`), from how its grids move each picture.
 pub fn rig(p: &Puppet) -> Rig {
     let mut parts: Vec<(RgbaImage, usize)> = Vec::new();
+    let mut centres: Vec<Pt> = Vec::new();
+    let mut skin: Vec<Vec<Vec<(usize, f32)>>> = vec![Vec::new(); p.pictures.len()];
     let mut frames: Vec<Vec<(usize, f32, f32, f32, f32)>> = vec![Vec::new(); p.frames.len()];
     for (k, pic) in p.pictures.iter().enumerate() {
         let mine: Vec<usize> = (0..p.frames.len()).filter(|&f| p.frames[f].as_ref().is_some_and(|x| x.0 == k)).collect();
@@ -864,7 +1296,7 @@ pub fn rig(p: &Puppet) -> Rig {
         // (parts back to front: the biggest first)
         let mut ids: Vec<usize> = (0..groups.len()).filter(|&g| lab.iter().any(|&l| l == Some(g))).collect();
         ids.sort_by_key(|&g| std::cmp::Reverse(lab.iter().filter(|&&l| l == Some(g)).count()));
-        let base = parts.len();
+        let mut part_of: Vec<(usize, usize)> = Vec::new();
         for &g in &ids {
             // (its px and a few px past where it meets another part, so joins stay covered)
             let (w, h) = size;
@@ -901,15 +1333,86 @@ pub fn rig(p: &Puppet) -> Rig {
             let centre = (x0 as f32 + (x1 - x0) as f32 * 0.5, y0 as f32 + (y1 - y0) as f32 * 0.5);
             let pi = parts.len();
             parts.push((crop, k));
+            centres.push(centre);
+            part_of.push((g, pi));
             for (fi, &f) in mine.iter().enumerate() {
                 let s = groups[g][fi];
                 let c = s.apply(centre);
                 frames[f].push((pi, c.0, c.1, s.s, s.a));
             }
         }
-        let _ = base;
+        // (the skin: each grid point's pull from each part, by how far the part is from it)
+        let (w, h) = size;
+        let pxs: Vec<Vec<Pt>> = part_of
+            .iter()
+            .map(|&(g, _)| {
+                let mut v = Vec::new();
+                for y in (0..h).step_by(3) {
+                    for x in (0..w).step_by(3) {
+                        if lab[(y * w + x) as usize] == Some(g) {
+                            v.push((x as f32, y as f32));
+                        }
+                    }
+                }
+                v
+            })
+            .collect();
+        let points: Vec<Vec<(usize, f32)>> = (0..=p.rows)
+            .flat_map(|r| (0..=p.cols).map(move |c| (c, r)))
+            .collect::<Vec<_>>()
+            .par_iter()
+            .map(|&(c, r)| {
+                let v = (c as f32 * w as f32 / p.cols as f32, r as f32 * h as f32 / p.rows as f32);
+                let d: Vec<f32> = pxs.iter().map(|ps| ps.iter().map(|q| (q.0 - v.0).hypot(q.1 - v.1)).fold(f32::MAX, f32::min)).collect();
+                let near = d.iter().copied().fold(f32::MAX, f32::min);
+                let ws: Vec<(usize, f32)> = part_of
+                    .iter()
+                    .zip(&d)
+                    .map(|(&(_, pi), &dg)| (pi, (-((dg - near) / SKIN_REACH).powi(2)).exp()))
+                    .filter(|&(_, wt)| wt > 0.01)
+                    .collect();
+                let sum: f32 = ws.iter().map(|x| x.1).sum();
+                ws.into_iter().map(|(pi, wt)| (pi, wt / sum)).collect()
+            })
+            .collect();
+        skin[k] = points;
     }
-    Rig { parts, frames }
+    Rig { parts, frames, centres, skin }
+}
+
+/// The puppet's grids made from its rig: each picture whole, each grid point moved by the parts
+/// it belongs to (rigid inside a part, blended where parts meet), so the figure keeps its shape
+/// and shows no joins. Frames whose picture has no skin keep their own grid.
+pub fn skinned(rig: &Rig, p: &Puppet) -> Vec<Option<(usize, Vec<Pt>)>> {
+    p.frames
+        .iter()
+        .enumerate()
+        .map(|(f, fr)| {
+            let (k, g) = fr.as_ref()?;
+            let sk = &rig.skin[*k];
+            if sk.is_empty() || rig.frames[f].is_empty() {
+                return Some((*k, g.clone()));
+            }
+            let (w, h) = p.pictures[*k].dimensions();
+            let place: std::collections::HashMap<usize, (f32, f32, f32, f32)> = rig.frames[f].iter().map(|&(pi, x, y, s, a)| (pi, (x, y, s, a))).collect();
+            let mut out = Vec::with_capacity(sk.len());
+            for (vi, ws) in sk.iter().enumerate() {
+                let (c, r) = (vi % (p.cols + 1), vi / (p.cols + 1));
+                let v = (c as f32 * w as f32 / p.cols as f32, r as f32 * h as f32 / p.rows as f32);
+                let (mut sx, mut sy, mut sw) = (0f32, 0f32, 0f32);
+                for &(pi, wt) in ws {
+                    let Some(&(x, y, s, a)) = place.get(&pi) else { continue };
+                    let (lx, ly) = (v.0 - rig.centres[pi].0, v.1 - rig.centres[pi].1);
+                    let (sn, cs) = a.sin_cos();
+                    sx += wt * (s * (cs * lx - sn * ly) + x);
+                    sy += wt * (s * (sn * lx + cs * ly) + y);
+                    sw += wt;
+                }
+                out.push(if sw > 0.0 { (sx / sw, sy / sw) } else { g[vi] });
+            }
+            Some((*k, out))
+        })
+        .collect()
 }
 
 /// The rig's parts each bent a little where they're placed (a lock of hair curving as it

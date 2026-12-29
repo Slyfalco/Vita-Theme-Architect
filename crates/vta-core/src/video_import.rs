@@ -638,6 +638,9 @@ pub struct Shot {
     pub overlay: Vec<Part>,
     /// How many of its pictures are rigged pieces (and their backdrops).
     pub rigged: usize,
+    /// How far its background is turned clockwise (radians): bands drawn as one thin strip of
+    /// their colours, turned across them and stretched along them.
+    pub turn: f32,
 }
 
 /// A part that moves: at each step it shows, its picture and where (centre x, y, w, h).
@@ -1547,8 +1550,14 @@ fn convex_hull(pts: &[(i32, i32)]) -> Vec<(i32, i32)> {
 
 /// Scenes whose figure may be shown as a puppet (`crate::puppet`) where that's closer.
 const PUPPETS: bool = true;
+/// ...and the clip only when it's this much closer as a whole: a puppet clip (drawn figures
+/// moved about) gains far more than this; flames or smoke that happen to fit a little don't.
+const PUPPET_CLIP_GAIN: f64 = 0.85;
 /// A scene is shown as a puppet only when that's this much closer to the clip (a share).
 const PUPPET_GAIN: f64 = 0.8;
+/// The rig moves one grid over each whole picture (a skin) instead of cut-out parts: the
+/// parts' cut edges showed.
+const PUPPET_SKIN: bool = true;
 /// A puppet is shown as parts that each move whole (a rig), not bent.
 const PUPPET_RIG: bool = true;
 /// The sprites a puppet's grid may take.
@@ -1596,7 +1605,7 @@ fn puppet_pass(r: &mut Rebuilt, big: &[RgbaImage], cancel: &(dyn Fn() -> bool + 
         .iter()
         .map(|s| crate::puppet::Scene { frames: s.steps.iter().map(|&k| k as usize).collect(), size: r.pictures[s.plate].dimensions(), path: s.path.clone() })
         .collect();
-    let Some(pup) = crate::puppet::puppet(&frames, &scenes, sprites, bytes, cancel) else { return };
+    let Some(mut pup) = crate::puppet::puppet(&frames, &scenes, sprites, bytes, cancel) else { return };
     if pup.pictures.is_empty() || cancel() {
         return;
     }
@@ -1604,6 +1613,12 @@ fn puppet_pass(r: &mut Rebuilt, big: &[RgbaImage], cancel: &(dyn Fn() -> bool + 
     let mut rig = PUPPET_RIG.then(|| crate::puppet::rig(&pup));
     if let Some(rg) = rig.as_mut() {
         crate::puppet::settle_rig(rg, &frames);
+    }
+    // (skinned: each picture shown whole on one grid the rig's parts move - no joins to see)
+    if PUPPET_SKIN {
+        if let Some(rg) = rig.take() {
+            pup.frames = crate::puppet::skinned(&rg, &pup);
+        }
     }
     // (and each part bent a little where it's placed, when that's asked for)
     let rig_bends = rig.as_ref().map(|rg| crate::puppet::bend_rig(rg, &frames));
@@ -1618,7 +1633,7 @@ fn puppet_pass(r: &mut Rebuilt, big: &[RgbaImage], cancel: &(dyn Fn() -> bool + 
         let plain = out.pictures.len();
         out.pictures.extend(pup.backgrounds.iter().cloned());
         for (si, s) in r.shots.iter().enumerate() {
-            let mut shot = Shot { steps: s.steps.clone(), plate: s.plate, path: s.path.clone(), fixed: s.fixed.clone(), parts: s.parts.clone(), overlay: s.overlay.clone(), rigged: s.rigged };
+            let mut shot = Shot { steps: s.steps.clone(), plate: s.plate, path: s.path.clone(), fixed: s.fixed.clone(), parts: s.parts.clone(), overlay: s.overlay.clone(), rigged: s.rigged, turn: s.turn };
             if use_puppet[si] && rig.is_some() {
                 let rg = rig.as_ref().unwrap();
                 // (each part on a layer of its own while its drawing shows: when the drawing
@@ -1678,7 +1693,8 @@ fn puppet_pass(r: &mut Rebuilt, big: &[RgbaImage], cancel: &(dyn Fn() -> bool + 
                     })
                     .collect();
                 shot.rigged = 0;
-                shot.plate = plain + si;
+                shot.plate = plain + pup.scene_bg[si];
+                shot.turn = pup.turns[pup.scene_bg[si]];
                 shot.path = pup.paths[si].clone();
             } else if use_puppet[si] {
                 let mut keys = Vec::new();
@@ -1694,7 +1710,8 @@ fn puppet_pass(r: &mut Rebuilt, big: &[RgbaImage], cancel: &(dyn Fn() -> bool + 
                 shot.rigged = 0;
                 // (its background without the figure, moving with the scenery behind it: the
                 // figure was cut against it)
-                shot.plate = plain + si;
+                shot.plate = plain + pup.scene_bg[si];
+                shot.turn = pup.turns[pup.scene_bg[si]];
                 shot.path = pup.paths[si].clone();
             }
             out.shots.push(shot);
@@ -1724,7 +1741,7 @@ fn puppet_pass(r: &mut Rebuilt, big: &[RgbaImage], cancel: &(dyn Fn() -> bool + 
     let total = |m: &[f64]| m.iter().sum::<f64>();
     let all_better = total(&all) < total(&now);
     let (best, best_total) = if all_better { (with(&vec![true; ns]), total(&all)) } else { (chosen, total(&now)) };
-    if best_total < total(&plain) {
+    if best_total < total(&plain) * PUPPET_CLIP_GAIN {
         let seen = std::mem::take(&mut r.seen);
         *r = best;
         r.seen = seen;
@@ -2810,7 +2827,7 @@ fn take_apart_shot(
             k.step = steps[(k.step as usize).min(n - 1)];
         }
     }
-    Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts, overlay, rigged: rig_pictures }))
+    Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts, overlay, rigged: rig_pictures, turn: 0.0 }))
 }
 
 /// A part seen at one step of a scene: the frame, its centre and box, and its look there.

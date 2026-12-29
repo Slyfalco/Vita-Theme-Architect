@@ -262,7 +262,7 @@ impl Layered {
                 let run: Vec<Key> = (a..b)
                     .map(|i| {
                         let p = s.path[i];
-                        Key { step: s.steps[i], picture: s.plate as u16, x: p.0, y: p.1, w: p.2, h: p.3, hidden: false, angle: 0.0 }
+                        Key { step: s.steps[i], picture: s.plate as u16, x: p.0, y: p.1, w: p.2, h: p.3, hidden: false, angle: s.turn }
                     })
                     .collect();
                 // (a step that only carries the line on is left out)
