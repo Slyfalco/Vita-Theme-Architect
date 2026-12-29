@@ -641,8 +641,20 @@ pub struct Shot {
 }
 
 /// A part that moves: at each step it shows, its picture and where (centre x, y, w, h).
+#[derive(Debug, Clone)]
 pub struct Part {
     pub keys: Vec<PartKey>,
+    /// Bent (`crate::bend`): where its pictures' cells' corners are at each key.
+    pub bend: Option<PartBend>,
+}
+
+/// A part's grid: its pictures cut evenly into cols x rows cells, and for each of its keys the
+/// screen px of the cells' corners (row by row from the top left).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartBend {
+    pub cols: u8,
+    pub rows: u8,
+    pub points: Vec<Vec<(f32, f32)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -667,7 +679,7 @@ fn luma(p: &[u8]) -> i32 {
     (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8
 }
 
-/// The shift (dx, dy) that best puts frame `b` on frame `a` (both AW x AH grey), within ±r px,
+/// The shift (dx, dy) that best puts frame `b` on frame `a` (both AW x AH grey), within Â±r px,
 /// and how far apart they still are then (average difference, 0..255).
 /// The mean of the nine tenths of the differences counted in `hist` (n of them) that are smallest:
 /// how well two pictures fit, what moves on its own left out.
@@ -1089,6 +1101,9 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
     if let Some(h) = &hud {
         hud_pictures(&mut r, h, &shown);
     }
+    if PUPPETS && r.shots.len() == segs.len() {
+        puppet_pass(&mut r, &big, cancel);
+    }
     // 3. a flash or a fade (the whole picture lighter, darker or another colour for a moment):
     // the layers as they are, with a see-through colour over them matched to that step
     let v = crate::vtl::Layered::from_rebuilt(&r);
@@ -1136,7 +1151,7 @@ pub fn rebuild(path: &Path, start: f32, end: f32, progress: &(dyn Fn(f32) + Sync
         let Some(shot) = r.shots.iter_mut().find(|s| s.steps.contains(&(k as u32))) else { continue };
         r.pictures.push(RgbaImage::from_pixel(16, 16, image::Rgba(rgba)));
         let (w, h) = (REBUILD_W as f32, REBUILD_H as f32);
-        shot.parts.push(Part { keys: vec![PartKey { step: k as u32, picture: r.pictures.len() - 1, x: w * 0.5, y: h * 0.5, w, h, angle: 0.0 }] });
+        shot.parts.push(Part { keys: vec![PartKey { step: k as u32, picture: r.pictures.len() - 1, x: w * 0.5, y: h * 0.5, w, h, angle: 0.0 }], bend: None });
     }
     progress(1.0);
     Ok(r)
@@ -1528,6 +1543,192 @@ fn convex_hull(pts: &[(i32, i32)]) -> Vec<(i32, i32)> {
     upper.pop();
     lower.extend(upper);
     lower
+}
+
+/// Scenes whose figure may be shown as a puppet (`crate::puppet`) where that's closer.
+const PUPPETS: bool = true;
+/// A scene is shown as a puppet only when that's this much closer to the clip (a share).
+const PUPPET_GAIN: f64 = 0.8;
+/// A puppet is shown as parts that each move whole (a rig), not bent.
+const PUPPET_RIG: bool = true;
+/// The sprites a puppet's grid may take.
+const PUPPET_SPRITES: usize = 9;
+
+/// How far each step of `v` (within the Vita's picture memory) is from the clip (`seen`).
+fn step_misfits(v: &crate::vtl::Layered, seen: &[RgbaImage]) -> Vec<f64> {
+    use rayon::prelude::*;
+    (0..seen.len())
+        .into_par_iter()
+        .map(|k| {
+            let made = image::imageops::resize(&v.draw(k as f32), SEEN_W, SEEN_H, image::imageops::FilterType::Triangle);
+            made.pixels().zip(seen[k].pixels()).map(|(a, b)| (0..3).map(|c| (a[c] as f64 - b[c] as f64).abs()).sum::<f64>()).sum::<f64>() / (SEEN_W * SEEN_H * 3) as f64
+        })
+        .collect()
+}
+
+/// The scenes whose figure is closer to the clip as a puppet shown that way: the clip's figure
+/// cut whole from a few frames and bent to each, the scenes' own parts left out.
+fn puppet_pass(r: &mut Rebuilt, big: &[RgbaImage], cancel: &(dyn Fn() -> bool + Sync)) {
+    let n = big.len();
+    // (each step's scene and place in it)
+    let mut at: Vec<Option<(usize, usize)>> = vec![None; n];
+    for (si, s) in r.shots.iter().enumerate() {
+        for (j, &k) in s.steps.iter().enumerate() {
+            if (k as usize) < n {
+                at[k as usize] = Some((si, j));
+            }
+        }
+    }
+    if at.iter().any(|a| a.is_none()) {
+        return;
+    }
+    let others = r.shots.iter().map(|s| 1 + s.fixed.len() + s.overlay.len()).max().unwrap_or(1);
+    let sprites = crate::vtl::SPRITES.saturating_sub(others).min(PUPPET_SPRITES);
+    if sprites < 1 {
+        return;
+    }
+    // (its pictures at their own size: they're made smaller with the rest to fit the Vita, and
+    // the scenes judge whether that's still closer)
+    let bytes = crate::vtl::MAX_BYTES * 4;
+    let frames: Vec<&RgbaImage> = big.iter().collect();
+    let scenes: Vec<crate::puppet::Scene> = r
+        .shots
+        .iter()
+        .map(|s| crate::puppet::Scene { frames: s.steps.iter().map(|&k| k as usize).collect(), size: r.pictures[s.plate].dimensions(), path: s.path.clone() })
+        .collect();
+    let Some(pup) = crate::puppet::puppet(&frames, &scenes, sprites, bytes, cancel) else { return };
+    if pup.pictures.is_empty() || cancel() {
+        return;
+    }
+    // (taken apart into parts that each move whole, never bent: the figure keeps its shape)
+    let mut rig = PUPPET_RIG.then(|| crate::puppet::rig(&pup));
+    if let Some(rg) = rig.as_mut() {
+        crate::puppet::settle_rig(rg, &frames);
+    }
+    // (and each part bent a little where it's placed, when that's asked for)
+    let rig_bends = rig.as_ref().map(|rg| crate::puppet::bend_rig(rg, &frames));
+    // the clip with every scene a puppet, and as it was: each scene the closer of the two
+    let with = |use_puppet: &[bool]| -> Rebuilt {
+        let mut out = Rebuilt { fps: r.fps, count: r.count, shots: Vec::new(), pictures: r.pictures.clone(), seen: Vec::new() };
+        let off = out.pictures.len();
+        match &rig {
+            Some(rg) => out.pictures.extend(rg.parts.iter().map(|p| p.0.clone())),
+            None => out.pictures.extend(pup.pictures.iter().cloned()),
+        }
+        let plain = out.pictures.len();
+        out.pictures.extend(pup.backgrounds.iter().cloned());
+        for (si, s) in r.shots.iter().enumerate() {
+            let mut shot = Shot { steps: s.steps.clone(), plate: s.plate, path: s.path.clone(), fixed: s.fixed.clone(), parts: s.parts.clone(), overlay: s.overlay.clone(), rigged: s.rigged };
+            if use_puppet[si] && rig.is_some() {
+                let rg = rig.as_ref().unwrap();
+                // (each part on a layer of its own while its drawing shows: when the drawing
+                // changes the old parts stay put until the step it changes at, then the new ones
+                // show - nothing slides from one drawing to the other)
+                let mut lay: Vec<Vec<PartKey>> = Vec::new();
+                let mut grids: Vec<Vec<Vec<(f32, f32)>>> = Vec::new();
+                let mut last: Vec<(usize, f32, f32, u32)> = Vec::new();
+                for &k in &s.steps {
+                    let list = &rg.frames[k as usize];
+                    let mut taken = vec![false; last.len()];
+                    let mut put: Vec<Option<usize>> = vec![None; list.len()];
+                    // (the same part as the step before keeps its layer)
+                    for (e, &(pi, ..)) in list.iter().enumerate() {
+                        if let Some(l) = (0..last.len()).find(|&l| !taken[l] && last[l].0 == pi && last[l].3 + 1 >= k) {
+                            taken[l] = true;
+                            put[e] = Some(l);
+                        }
+                    }
+                    // (a part of another drawing never takes over a layer: it would slide from
+                    // where the old part was, and two drawings' parts don't line up)
+                    for (e, &(pi, x, y, sc, a)) in list.iter().enumerate() {
+                        // (a layer gone for a step or more takes a new part: it shows there
+                        // straight away, never sliding from the old one)
+                        if put[e].is_none() {
+                            if let Some(l) = (0..last.len()).find(|&l| !taken[l] && last[l].3 + 1 < k) {
+                                taken[l] = true;
+                                put[e] = Some(l);
+                            }
+                        }
+                        let l = match put[e] {
+                            Some(l) => l,
+                            None => {
+                                lay.push(Vec::new());
+                                grids.push(Vec::new());
+                                last.push((pi, x, y, k));
+                                taken.push(true);
+                                last.len() - 1
+                            }
+                        };
+                        last[l] = (pi, x, y, k);
+                        let (w, h) = rg.parts[pi].0.dimensions();
+                        lay[l].push(PartKey { step: k, picture: off + pi, x, y, w: w as f32 * sc, h: h as f32 * sc, angle: a });
+                        if let Some(b) = &rig_bends {
+                            grids[l].push(b[k as usize][e].clone());
+                        }
+                    }
+                }
+                let (tc, tr) = crate::vtl::TILE;
+                shot.parts = lay
+                    .into_iter()
+                    .zip(grids)
+                    .filter(|(l, _)| !l.is_empty())
+                    .map(|(keys, points)| {
+                        let bend = (points.len() == keys.len()).then(|| PartBend { cols: tc as u8, rows: tr as u8, points });
+                        Part { keys, bend }
+                    })
+                    .collect();
+                shot.rigged = 0;
+                shot.plate = plain + si;
+                shot.path = pup.paths[si].clone();
+            } else if use_puppet[si] {
+                let mut keys = Vec::new();
+                let mut points = Vec::new();
+                for &k in &s.steps {
+                    if let Some((p, g)) = &pup.frames[k as usize] {
+                        let (x, y, w, h) = crate::vtl::Mesh::bounds(g);
+                        keys.push(PartKey { step: k, picture: off + p, x, y, w, h, angle: 0.0 });
+                        points.push(g.clone());
+                    }
+                }
+                shot.parts = if keys.is_empty() { Vec::new() } else { vec![Part { keys, bend: Some(PartBend { cols: pup.cols as u8, rows: pup.rows as u8, points }) }] };
+                shot.rigged = 0;
+                // (its background without the figure, moving with the scenery behind it: the
+                // figure was cut against it)
+                shot.plate = plain + si;
+                shot.path = pup.paths[si].clone();
+            }
+            out.shots.push(shot);
+        }
+        drop_unused(&mut out);
+        out
+    };
+    let misfits = |rb: &Rebuilt| {
+        let mut v = crate::vtl::Layered::from_rebuilt(rb);
+        v.fit_pictures_within(crate::vtl::MAX_BYTES);
+        step_misfits(&v, &r.seen)
+    };
+    let ns = r.shots.len();
+    let plain = misfits(&with(&vec![false; ns]));
+    let all = misfits(&with(&vec![true; ns]));
+    let pick: Vec<bool> = r.shots.iter().map(|s| {
+        let sum = |m: &[f64]| s.steps.iter().map(|&k| m[k as usize]).sum::<f64>();
+        sum(&all) < sum(&plain) * PUPPET_GAIN
+    }).collect();
+    if cancel() {
+        return;
+    }
+    let chosen = with(&pick);
+    let now = misfits(&chosen);
+    // (the best of the three as a whole: shots each taking their own way can be worse together,
+    // as they share the Vita's memory)
+    let total = |m: &[f64]| m.iter().sum::<f64>();
+    let all_better = total(&all) < total(&now);
+    let (best, best_total) = if all_better { (with(&vec![true; ns]), total(&all)) } else { (chosen, total(&now)) };
+    if best_total < total(&plain) {
+        let seen = std::mem::take(&mut r.seen);
+        *r = best;
+        r.seen = seen;
+    }
 }
 
 /// Pictures nothing shows any more left out (the rest renumbered).
@@ -2021,18 +2222,6 @@ fn take_apart_shot(
         let (g, o) = lit[fi];
         image::Rgba([0, 1, 2].map(|c| (q[c] as f32 * g[c] + o[c]).round().clamp(0.0, 255.0) as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap())
     };
-    struct Seen {
-        fi: usize,
-        cx: f32,
-        cy: f32,
-        bw: f32,
-        bh: f32,
-        area: u32,
-        look: RgbaImage,
-    }
-    struct Run {
-        seen: Vec<Seen>,
-    }
     let mut runs: Vec<Run> = Vec::new();
     let mut open: Vec<usize> = Vec::new(); // the runs seen in the last frame
     let mut washed = vec![false; n]; // frames of a flash or a fade
@@ -2484,6 +2673,7 @@ fn take_apart_shot(
     }
     progress(0.85);
     let mut parts = Vec::new();
+    let mut part_run: Vec<usize> = Vec::new();
     for (ri, r) in runs.iter().enumerate() {
         let mut keys = Vec::new();
         for (k, s) in r.seen.iter().enumerate() {
@@ -2544,7 +2734,8 @@ fn take_apart_shot(
             }
         }
         if !keys.is_empty() {
-            parts.push(Part { keys });
+            parts.push(Part { keys, bend: None });
+            part_run.push(ri);
         }
         // its rigged stretches: each piece a part of its own, turned and moved each step
         for (a, b, rig) in &rigged[ri] {
@@ -2552,7 +2743,7 @@ fn take_apart_shot(
                 pictures.push(img.clone());
                 let picture = pictures.len() - 1;
                 let keys = (*a..*b).map(|k| PartKey { step: first + r.seen[k].fi as u32, picture, x: *x, y: *y, w: *w, h: *h, angle: 0.0 }).collect();
-                parts.push(Part { keys });
+                parts.push(Part { keys, bend: None });
             }
             for (pi, piece) in rig.pieces.iter().enumerate() {
                 pictures.push(piece.picture.clone());
@@ -2566,7 +2757,7 @@ fn take_apart_shot(
                         PartKey { step: first + r.seen[k].fi as u32, picture, x, y, w: pw0 as f32 * sc, h: ph0 as f32 * sc, angle: m.angle() }
                     })
                     .collect();
-                parts.push(Part { keys });
+                parts.push(Part { keys, bend: None });
             }
         }
     }
@@ -2607,8 +2798,11 @@ fn take_apart_shot(
                     angle: 0.0,
                 })
                 .collect();
-            overlay.push(Part { keys });
+            overlay.push(Part { keys, bend: None });
         }
+    }
+    if BEND_PARTS {
+        bend_parts(&mut parts, &part_run, &runs, big, &pictures[..], first, 1 + fixed.len() + overlay.len(), cancel);
     }
     progress(1.0);
     for p in parts.iter_mut().chain(overlay.iter_mut()) {
@@ -2617,6 +2811,202 @@ fn take_apart_shot(
         }
     }
     Ok(Taken::Shot(Shot { steps: steps.to_vec(), plate, path, fixed, parts, overlay, rigged: rig_pictures }))
+}
+
+/// A part seen at one step of a scene: the frame, its centre and box, and its look there.
+struct Seen {
+    fi: usize,
+    cx: f32,
+    cy: f32,
+    bw: f32,
+    bh: f32,
+    area: u32,
+    look: RgbaImage,
+}
+
+/// A part followed from step to step.
+struct Run {
+    seen: Vec<Seen>,
+}
+
+/// Parts are bent (crate::bend) where that matches their looks better.
+const BEND_PARTS: bool = true;
+/// The least a picture covers (px) for its part to be bent: smaller ones gain nothing from it.
+const BEND_LEAST: u32 = 64 * 64;
+/// A step's bent grid is kept only when it's this much closer to the look than unbent.
+const BEND_GAIN: f32 = 0.85;
+/// ...and no 32 px block of the screen gets more than this much worse (mean colour difference).
+const BEND_WORST: f32 = 1.0;
+/// A part's pictures are fewer where another of them, bent, shows a step well enough instead.
+const MERGE_PICTURES: bool = false;
+/// Well enough: its mean cost against the frame (colour difference summed over r, g, b; 300
+/// where the part shows and it doesn't)...
+const MERGE_MEAN: f32 = 30.0;
+/// ...and no 32 px block more than this much worse than the step's own picture.
+const MERGE_WORST: f32 = 60.0;
+
+/// Bends the parts that gain most from it, within the sprites the scene has left (each cell is
+/// a sprite; `others` are what the scene shows besides its parts). Each real step of a part (one
+/// it was seen at, not one carried through a flash) gets the grid that lays its picture best
+/// over the frame, kept only where that's clearly closer to the part's look there; every other
+/// key gets the grid flat over its box, as it's shown now.
+#[allow(clippy::too_many_arguments)]
+fn bend_parts(parts: &mut [Part], part_run: &[usize], runs: &[Run], big: &[RgbaImage], pictures: &[RgbaImage], first: u32, others: usize, cancel: &(dyn Fn() -> bool + Sync)) {
+    use crate::bend::{judge, Bendable, Costs};
+    use rayon::prelude::*;
+    let mut free = crate::vtl::SPRITES.saturating_sub(others + parts.len()) as i64;
+    if free < 1 {
+        return;
+    }
+    // (a part's own sprite and the free ones: its tiles)
+    let cap = free as usize + 1;
+    let small: std::collections::HashMap<usize, RgbaImage> = {
+        let fis: Vec<usize> = part_run.iter().flat_map(|&ri| runs[ri].seen.iter().map(|s| s.fi)).collect();
+        { let mut fis = fis; fis.sort_unstable(); fis.dedup(); fis }.into_par_iter().map(|fi| (fi, image::imageops::resize(&big[fi], big[fi].width() / 2, big[fi].height() / 2, image::imageops::FilterType::Triangle))).collect()
+    };
+    let merge_mean: f32 = MERGE_MEAN;
+    let merge_worst: f32 = MERGE_WORST;
+    struct Tried {
+        bend: PartBend,
+        gain: f64,
+        /// with other pictures bent in place of some: each key's picture, and the grids
+        merged: Option<(Vec<usize>, PartBend)>,
+    }
+    let tried: Vec<Option<Tried>> = parts
+        .par_iter()
+        .enumerate()
+        .map(|(pi, part)| {
+            if cancel() {
+                return None;
+            }
+            let r = &runs[*part_run.get(pi)?];
+            let (bw, bh) = part.keys.iter().map(|k| pictures[k.picture].dimensions()).max_by_key(|d| d.0 * d.1)?;
+            if bw * bh < BEND_LEAST {
+                return None;
+            }
+            let (cols, rows) = crate::bend::grid_for(bw as f32, bh as f32, cap.min(1));
+            if cols * rows < 2 {
+                return None;
+            }
+            let by_step: std::collections::HashMap<u32, &Seen> = r.seen.iter().map(|s| (first + s.fi as u32, s)).collect();
+            let mut prep: std::collections::HashMap<usize, Bendable> = std::collections::HashMap::new();
+            for k in &part.keys {
+                prep.entry(k.picture).or_insert_with(|| Bendable::new(&pictures[k.picture], cols, rows));
+            }
+            // (only a step it was seen at, shown where it was seen)
+            let seen_at = |k: &PartKey| by_step.get(&k.step).copied().filter(|s| (s.cx - k.x).abs() < 0.01 && (s.cy - k.y).abs() < 0.01);
+            let mut gain = 0f64;
+            let mut own_cost: Vec<Option<Costs>> = vec![None; part.keys.len()];
+            let points: Vec<Vec<(f32, f32)>> = part
+                .keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    let b = &prep[&k.picture];
+                    let flat = b.flat(k.x, k.y, k.w, k.h);
+                    let Some(s) = seen_at(k) else { return flat };
+                    let g = b.fit(&small[&s.fi], &big[s.fi], &flat);
+                    // (judged as the check of the whole clip does: against the frame, block by
+                    // block, never worse anywhere)
+                    let (m0, m1, worst) = b.compare(&flat, &g, &s.look, s.cx, s.cy, &big[s.fi]);
+                    let keep = m1 < m0 * BEND_GAIN && worst < BEND_WORST;
+                    let g = if keep { g } else { flat };
+                    if keep {
+                        gain += (m0 - m1) as f64 * (s.look.width() * s.look.height()) as f64;
+                    }
+                    own_cost[i] = Some(b.costs(&g, &s.look, s.cx, s.cy, &big[s.fi]));
+                    g
+                })
+                .collect();
+            let bend = PartBend { cols: cols as u8, rows: rows as u8, points };
+            // fewer pictures: one whose every step another of the part's pictures, bent, shows
+            // well enough goes (least used first); what that frees makes every picture sharper
+            let mut pics: Vec<usize> = part.keys.iter().map(|k| k.picture).collect();
+            let mut grids = bend.points.clone();
+            let mut costs = own_cost.clone();
+            let mut distinct: Vec<usize> = pics.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let mut merged_any = false;
+            if MERGE_PICTURES && distinct.len() > 1 {
+                let uses = |pics: &[usize], p: usize| pics.iter().filter(|&&q| q == p).count();
+                let mut order = distinct.clone();
+                order.sort_by_key(|&p| (uses(&pics, p), p));
+                for &p in &order {
+                    let mine: Vec<usize> = (0..pics.len()).filter(|&i| pics[i] == p).collect();
+                    if mine.is_empty() || mine.iter().any(|&i| costs[i].is_none()) {
+                        continue;
+                    }
+                    let alive: Vec<usize> = distinct.iter().copied().filter(|&q| q != p && uses(&pics, q) > 0).collect();
+                    // (each of its keys: the best other picture bent there, if good enough)
+                    let mut swaps: Vec<(usize, usize, Vec<(f32, f32)>, Costs)> = Vec::new();
+                    for &i in &mine {
+                        let k = &part.keys[i];
+                        let s = seen_at(k).unwrap();
+                        let own = costs[i].as_ref().unwrap();
+                        let (pw, ph) = pictures[p].dimensions();
+                        let best = alive
+                            .iter()
+                            .filter_map(|&q| {
+                                let b = &prep[&q];
+                                let (qw, qh) = pictures[q].dimensions();
+                                let flat = b.flat(k.x, k.y, k.w * qw as f32 / pw as f32, k.h * qh as f32 / ph as f32);
+                                // (from its neighbour's grid when that shows q: the drawing moves on from there)
+                                let start = [i.wrapping_sub(1), i + 1].into_iter().filter(|&j| j < pics.len() && pics[j] == q).map(|j| grids[j].clone()).next().unwrap_or(flat.clone());
+                                let g = b.fit(&small[&s.fi], &big[s.fi], &start);
+                                let c = b.costs(&g, &s.look, s.cx, s.cy, &big[s.fi]);
+                                let (_, m, worst) = judge(own, &c);
+                                (m <= merge_mean && worst <= merge_worst).then_some((m, q, g, c))
+                            })
+                            .min_by(|a, b| a.0.total_cmp(&b.0));
+                        match best {
+                            Some((_, q, g, c)) => swaps.push((i, q, g, c)),
+                            None => break,
+                        }
+                    }
+                    if swaps.len() == mine.len() {
+                        for (i, q, g, c) in swaps {
+                            pics[i] = q;
+                            grids[i] = g;
+                            costs[i] = Some(c);
+                        }
+                        merged_any = true;
+                    }
+                }
+            }
+            let merged = merged_any.then(|| (pics, PartBend { cols: cols as u8, rows: rows as u8, points: grids }));
+            (gain > 0.0 || merged.is_some()).then_some(Tried { bend, gain, merged })
+        })
+        .collect();
+    // (parts with fewer pictures first: they need their grids)
+    let mut order: Vec<usize> = (0..parts.len()).filter(|&i| tried[i].is_some()).collect();
+    let rank = |i: usize| {
+        let t = tried[i].as_ref().unwrap();
+        (t.merged.is_some(), t.gain)
+    };
+    order.sort_by(|&a, &b| {
+        let (ma, ga) = rank(a);
+        let (mb, gb) = rank(b);
+        mb.cmp(&ma).then(gb.total_cmp(&ga)).then(a.cmp(&b))
+    });
+    for pi in order {
+        let t = tried[pi].as_ref().unwrap();
+        let extra = crate::vtl::sprites_for(t.bend.cols as usize, t.bend.rows as usize) as i64 - 1;
+        if extra > free {
+            continue;
+        }
+        free -= extra;
+        if let Some((pics, bend)) = &t.merged {
+            for (k, &p) in parts[pi].keys.iter_mut().zip(pics) {
+                k.picture = p;
+            }
+            parts[pi].bend = Some(bend.clone());
+        } else if t.gain > 0.0 {
+            parts[pi].bend = Some(t.bend.clone());
+        } else {
+            free += extra;
+        }
+    }
 }
 
 /// Rigged parts (crate::rig) are taken apart only when this is on. Off for now: on hand-drawn

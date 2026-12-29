@@ -21,6 +21,14 @@
 //!   then the picture data: each zlib of 256 x RGBA + w*h indices (colour 0 clear); or, when
 //!   w has its top bit set (`BLOCKS`), of the picture in 4 x 4 blocks of 8 bytes, row by row
 //!   (the Vita's own UBC1/DXT1: half a byte a px, no palette; opaque, sides a power of two)
+//!   then, right after the last picture's data, if any layer bends: "MESH", u32 bent layers,
+//!     then each: u16 layer, u8 cols, u8 rows, then for each of the layer's keys in turn
+//!     (cols+1) x (rows+1) points {i16 x, i16 y} in quarter px, row by row from the top left:
+//!     where the corners of the picture's cells are (the picture cut evenly into cols x rows),
+//!     then cols x rows u16: the picture each cell shows instead, whole (a patch: where the
+//!     drawing changed), or 0xFFFF for its own piece of the key's picture;
+//!     a key's own centre and size are the box round them, which a plugin that doesn't know
+//!     bending shows the picture in, unbent
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -61,6 +69,64 @@ pub struct Key {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layer {
     pub keys: Vec<Key>,
+    /// Bent: where its picture's cells' corners are at each key.
+    pub mesh: Option<Mesh>,
+}
+
+/// A layer that bends: its picture cut evenly into `cols` x `rows` cells, each drawn by the
+/// plugin as a sprite of its own with its four corners where the key puts them, so the cells
+/// stay joined however they move (the Vita's plane draws its four corners as two triangles,
+/// split from the top right to the bottom left).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mesh {
+    pub cols: u8,
+    pub rows: u8,
+    /// One grid per key (screen px, (cols+1) x (rows+1), row by row from the top left).
+    pub points: Vec<Vec<(f32, f32)>>,
+    /// Per key, the picture each cell shows whole instead of its piece of the key's picture
+    /// (`OWN_CELL`: its own piece); empty: all their own.
+    pub cells: Vec<Vec<u16>>,
+}
+
+/// A cell showing its own piece of the key's picture.
+pub const OWN_CELL: u16 = u16::MAX;
+
+/// The sprites a layered video has on the Vita.
+pub const SPRITES: usize = 32;
+/// The cells one sprite bends (the plugin draws a bent layer in tiles of this many cols x rows).
+pub const TILE: (usize, usize) = (5, 3);
+/// The most points a bent layer's grid may have.
+pub const MAX_POINTS: usize = 256;
+/// The most bent layers a video may have, and the most their grids may take (bytes): what the
+/// plugin keeps (its LAY_BENT and LAY_MESH).
+pub const MAX_BENT: usize = 256;
+pub const MAX_MESH_BYTES: usize = 256 * 1024;
+
+/// The sprites a bent layer of cols x rows cells takes on the Vita.
+pub fn sprites_for(cols: usize, rows: usize) -> usize {
+    cols.div_ceil(TILE.0) * rows.div_ceil(TILE.1)
+}
+
+impl Mesh {
+    /// The points of a grid laid evenly over the box at (cx, cy), w x h.
+    pub fn flat(cols: u8, rows: u8, cx: f32, cy: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
+        let (gw, gh) = (cols as usize + 1, rows as usize + 1);
+        (0..gw * gh)
+            .map(|i| (cx - w * 0.5 + w * (i % gw) as f32 / cols as f32, cy - h * 0.5 + h * (i / gw) as f32 / rows as f32))
+            .collect()
+    }
+
+    /// The box round some points: centre x, y, w, h.
+    pub fn bounds(p: &[(f32, f32)]) -> (f32, f32, f32, f32) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y) in p {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        ((x0 + x1) * 0.5, (y0 + y1) * 0.5, x1 - x0, y1 - y0)
+    }
 }
 
 impl Layer {
@@ -81,6 +147,54 @@ impl Layer {
                 Some((k.picture, l(k.x, n.x), l(k.y, n.y), m(k.w, n.w), m(k.h, n.h)))
             }
             None => Some((k.picture, k.x, k.y, k.w, k.h)),
+        }
+    }
+
+    /// The pictures a bent layer's cells show at `step` (`OWN_CELL`: their piece of the key's).
+    pub fn cells_at(&self, step: f32) -> Vec<u16> {
+        let Some(m) = &self.mesh else { return Vec::new() };
+        let i = self.keys.iter().rposition(|k| k.step as f32 <= step + 1e-4);
+        i.and_then(|i| m.cells.get(i)).cloned().unwrap_or_default()
+    }
+
+    /// Where a bent layer's grid points are at `step` when it's drawn bent; None when it
+    /// doesn't show, or its grid lies flat over its box (then it's drawn as unbent).
+    pub fn bend_at(&self, step: f32) -> Option<Vec<(f32, f32)>> {
+        let g = self.grid_at(step)?;
+        // (a grid flat over the key's box is the picture shown as it would be unbent)
+        let m = self.mesh.as_ref()?;
+        let (_, x, y, w, h) = self.at(step)?;
+        let flat = Mesh::flat(m.cols, m.rows, x, y, w, h);
+        let cells = self.cells_at(step);
+        if cells.iter().all(|&c| c == OWN_CELL) && g.iter().zip(&flat).all(|(a, b)| (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05) {
+            return None;
+        }
+        Some(g)
+    }
+
+    /// Where a bent layer's grid points are at `step`, flat or not (towards the next key with
+    /// the same picture they move in straight lines; towards another, the grid only slides).
+    pub fn grid_at(&self, step: f32) -> Option<Vec<(f32, f32)>> {
+        let m = self.mesh.as_ref()?;
+        let i = self.keys.iter().rposition(|k| k.step as f32 <= step + 1e-4)?;
+        let k = self.keys[i];
+        if k.hidden {
+            return None;
+        }
+        let a = m.points.get(i)?;
+        match self.keys.get(i + 1).filter(|n| !n.hidden && n.step > k.step) {
+            Some(n) if n.picture == k.picture => {
+                let b = m.points.get(i + 1)?;
+                let f = ((step - k.step as f32) / (n.step - k.step) as f32).clamp(0.0, 1.0);
+                Some(a.iter().zip(b).map(|(p, q)| (p.0 + (q.0 - p.0) * f, p.1 + (q.1 - p.1) * f)).collect())
+            }
+            // (towards another picture only its place moves, as `at` has it)
+            Some(n) => {
+                let f = ((step - k.step as f32) / (n.step - k.step) as f32).clamp(0.0, 1.0);
+                let (dx, dy) = ((n.x - k.x) * f, (n.y - k.y) * f);
+                Some(a.iter().map(|p| (p.0 + dx, p.1 + dy)).collect())
+            }
+            None => Some(a.clone()),
         }
     }
 
@@ -155,13 +269,18 @@ impl Layered {
                 keys.extend(thin(run));
                 keys.push(hide(s.steps[b - 1] + 1, s.plate));
             }
-            layers.push(Layer { keys });
+            layers.push(Layer { keys, mesh: None });
             for part in s.parts.iter().chain(&s.overlay) {
                 let mut keys = Vec::new();
+                // (bent: a grid for each key, the one of the part's key it comes from)
+                let bend = part.bend.as_ref();
+                let mut grids: Vec<Vec<(f32, f32)>> = Vec::new();
+                let grid_of = |i: usize| bend.and_then(|b| b.points.get(i)).cloned().unwrap_or_default();
                 for (i, k) in part.keys.iter().enumerate() {
                     // (gone for a step or more: hidden until it's back)
                     if i > 0 && k.step > part.keys[i - 1].step + 1 {
                         keys.push(hide(part.keys[i - 1].step + 1, part.keys[i - 1].picture));
+                        grids.push(grid_of(i - 1));
                     } else if i > 0 {
                         // (further than its own size since the step before: it shows there
                         // straight away, never sliding across the screen between the two places)
@@ -169,14 +288,21 @@ impl Layered {
                         let size = p.w.max(p.h).max(k.w).max(k.h);
                         if (k.x - p.x).hypot(k.y - p.y) > 0.75 * size {
                             keys.push(Key { step: k.step, picture: p.picture as u16, x: p.x, y: p.y, w: p.w, h: p.h, hidden: false, angle: p.angle });
+                            grids.push(grid_of(i - 1));
                         }
                     }
-                    keys.push(Key { step: k.step, picture: k.picture as u16, x: k.x, y: k.y, w: k.w, h: k.h, hidden: false, angle: k.angle });
+                    // (a bent key's box is the box round its grid: where an older plugin shows it)
+                    let g = grid_of(i);
+                    let (x, y, w, h) = if bend.is_some() && !g.is_empty() { Mesh::bounds(&g) } else { (k.x, k.y, k.w, k.h) };
+                    keys.push(Key { step: k.step, picture: k.picture as u16, x, y, w, h, hidden: false, angle: k.angle });
+                    grids.push(g);
                 }
                 if let Some(l) = part.keys.last() {
                     keys.push(hide(l.step + 1, l.picture));
+                    grids.push(grid_of(part.keys.len() - 1));
                 }
-                layers.push(Layer { keys });
+                let mesh = bend.map(|b| Mesh { cols: b.cols, rows: b.rows, points: grids, cells: Vec::new() });
+                layers.push(Layer { keys, mesh });
             }
             for &(pic, x, y) in &s.fixed {
                 let (w, h) = r.pictures[pic].dimensions();
@@ -185,7 +311,24 @@ impl Layered {
                     keys.push(Key { step: s.steps[a], picture: pic as u16, x: x as f32 + w as f32 * 0.5, y: y as f32 + h as f32 * 0.5, w: w as f32, h: h as f32, hidden: false, angle: 0.0 });
                     keys.push(hide(s.steps[b - 1] + 1, pic));
                 }
-                layers.push(Layer { keys });
+                layers.push(Layer { keys, mesh: None });
+            }
+        }
+        // (no more bent layers, nor grids, than the plugin keeps: the rest are drawn whole, here as
+        // there; the ones bent at the most keys keep their grids)
+        let mut order: Vec<usize> = (0..layers.len()).filter(|&i| layers[i].mesh.is_some()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(layers[i].keys.len()));
+        let mut bytes = 0usize;
+        let mut kept = 0usize;
+        for i in order {
+            let m = layers[i].mesh.as_ref().unwrap();
+            let per_key = (m.cols as usize + 1) * (m.rows as usize + 1) * 4 + m.cols as usize * m.rows as usize * 2;
+            let cost = 4 + per_key * layers[i].keys.len();
+            if kept < MAX_BENT && bytes + cost <= MAX_MESH_BYTES {
+                kept += 1;
+                bytes += cost;
+            } else {
+                layers[i].mesh = None;
             }
         }
         Layered { w: 960, h: 544, fps: r.fps, count: r.count, loop_start: 0, pictures: r.pictures.clone(), layers, timing: None }
@@ -199,6 +342,10 @@ impl Layered {
         for l in &self.layers {
             let Some((pic, cx, cy, w, h)) = l.at(step) else { continue };
             let Some(p) = self.pictures.get(pic as usize) else { continue };
+            if let (Some(m), Some(g)) = (&l.mesh, l.bend_at(step)) {
+                draw_bent(&mut img, p, &self.pictures, &l.cells_at(step), m.cols as usize, m.rows as usize, &g);
+                continue;
+            }
             let (pw, ph) = p.dimensions();
             let (x0, y0) = ((cx - w * 0.5).round() as i32, (cy - h * 0.5).round() as i32);
             let (wi, hi) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
@@ -259,6 +406,25 @@ impl Layered {
         img
     }
 
+    /// Layer `layer` drawn onto `img` at `step` if it bends there (true), as `draw` does.
+    pub fn draw_bent_layer(&self, img: &mut RgbaImage, layer: usize, step: f32) -> bool {
+        let Some(l) = self.layers.get(layer) else { return false };
+        let (Some(m), Some(g)) = (&l.mesh, l.bend_at(step)) else { return false };
+        let Some((pic, ..)) = l.at(step) else { return false };
+        let Some(p) = self.pictures.get(pic as usize) else { return false };
+        draw_bent(img, p, &self.pictures, &l.cells_at(step), m.cols as usize, m.rows as usize, &g);
+        true
+    }
+
+    /// What its bent layers' grids take on the Vita (kept with the pictures).
+    pub fn mesh_bytes(&self) -> u64 {
+        self.layers
+            .iter()
+            .filter_map(|l| l.mesh.as_ref())
+            .map(|m| 8 + m.points.len() as u64 * ((m.cols as u64 + 1) * (m.rows as u64 + 1) * 4 + m.cols as u64 * m.rows as u64 * 2))
+            .sum()
+    }
+
     /// What its pictures take on the Vita (a byte a pixel and a palette each).
     pub fn picture_bytes(&self) -> u64 {
         self.pictures.iter().map(|p| { let (w, h) = stored_size(p); picture_cost(w, h) }).sum()
@@ -275,7 +441,7 @@ impl Layered {
     /// `fit_pictures` with room for `bytes` (what the page has free; the unpacking's share
     /// kept out of it).
     pub fn fit_pictures_within(&mut self, bytes: u64) {
-        let bytes = bytes.saturating_sub(UNPACK_BYTES);
+        let bytes = bytes.saturating_sub(UNPACK_BYTES).saturating_sub(self.mesh_bytes());
         let n = self.pictures.len();
         if n == 0 {
             return;
@@ -409,11 +575,26 @@ impl Layered {
         }
         let i = own_key(l, from);
         l.keys[i].hidden = true;
+        let keep: Vec<bool> = l.keys.iter().enumerate().map(|(n, k)| n <= i || k.step > to).collect();
         let mut n = 0;
-        l.keys.retain(|k| {
+        l.keys.retain(|_| {
             n += 1;
-            n - 1 <= i || k.step > to
+            keep[n - 1]
         });
+        if let Some(m) = &mut l.mesh {
+            let mut n = 0;
+            m.points.retain(|_| {
+                n += 1;
+                keep.get(n - 1).copied().unwrap_or(false)
+            });
+            if !m.cells.is_empty() {
+                let mut n = 0;
+                m.cells.retain(|_| {
+                    n += 1;
+                    keep.get(n - 1).copied().unwrap_or(false)
+                });
+            }
+        }
     }
 
     /// Layer `layer` shows picture `picture` at `step` only (at the size that picture is shown
@@ -434,6 +615,16 @@ impl Layered {
         if let Some((w, h)) = size {
             (k.w, k.h) = (w, h);
         }
+        // (bent: the other picture shows flat in the key's box)
+        let k = *k;
+        if let Some(m) = &mut l.mesh {
+            if let Some(g) = m.points.get_mut(i) {
+                *g = Mesh::flat(m.cols, m.rows, k.x, k.y, k.w, k.h);
+            }
+            if let Some(c) = m.cells.get_mut(i) {
+                c.clear();
+            }
+        }
     }
 
     /// Layer `layer` moved by (dx, dy) at `step`; the steps either side glide to and from it.
@@ -445,7 +636,104 @@ impl Layered {
         let i = own_key(l, step);
         l.keys[i].x += dx;
         l.keys[i].y += dy;
+        if let Some(g) = l.mesh.as_mut().and_then(|m| m.points.get_mut(i)) {
+            for p in g.iter_mut() {
+                p.0 += dx;
+                p.1 += dy;
+            }
+        }
     }
+}
+
+/// Picture `p` cut into cols x rows cells, each drawn with its corners at grid `g` (screen px),
+/// as the plugin does: each cell's four corners as two triangles split from the top right to the
+/// bottom left, the picture read smoothly between its 4 nearest px.
+fn draw_bent(img: &mut RgbaImage, own: &RgbaImage, all: &[RgbaImage], cells: &[u16], cols: usize, rows: usize, g: &[(f32, f32)]) {
+    let gw = cols + 1;
+    if g.len() != gw * (rows + 1) || cols == 0 || rows == 0 {
+        return;
+    }
+    let (dw, dh) = (img.width() as i32, img.height() as i32);
+    for cell in 0..cols * rows {
+        let v = (cell / cols) * gw + cell % cols;
+        // (its piece of the key's picture, or a patch picture whole)
+        let patch = cells.get(cell).copied().filter(|&c| c != OWN_CELL).and_then(|c| all.get(c as usize));
+        let p = patch.unwrap_or(own);
+        let (pw, ph) = (p.width() as f32, p.height() as f32);
+        let (c0, r0) = (cell % cols, cell / cols);
+        let tex = |t: usize| {
+            let (c, r) = (t % gw, t / gw);
+            if patch.is_some() {
+                ((c - c0) as f32 * pw, (r - r0) as f32 * ph)
+            } else {
+                (c as f32 / cols as f32 * pw, r as f32 / rows as f32 * ph)
+            }
+        };
+        for tri in [[v, v + 1, v + gw], [v + 1, v + gw + 1, v + gw]] {
+            let d = [g[tri[0]], g[tri[1]], g[tri[2]]];
+            let t = [tex(tri[0]), tex(tri[1]), tex(tri[2])];
+            let den = (d[1].0 - d[0].0) * (d[2].1 - d[0].1) - (d[2].0 - d[0].0) * (d[1].1 - d[0].1);
+            if den.abs() < 1e-6 {
+                continue;
+            }
+            let x0 = d.iter().map(|q| q.0).fold(f32::MAX, f32::min).floor().max(0.0) as i32;
+            let x1 = (d.iter().map(|q| q.0).fold(f32::MIN, f32::max).ceil() as i32).min(dw - 1);
+            let y0 = d.iter().map(|q| q.1).fold(f32::MAX, f32::min).floor().max(0.0) as i32;
+            let y1 = (d.iter().map(|q| q.1).fold(f32::MIN, f32::max).ceil() as i32).min(dh - 1);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let l1 = ((px - d[0].0) * (d[2].1 - d[0].1) - (d[2].0 - d[0].0) * (py - d[0].1)) / den;
+                    let l2 = ((d[1].0 - d[0].0) * (py - d[0].1) - (px - d[0].0) * (d[1].1 - d[0].1)) / den;
+                    let l0 = 1.0 - l1 - l2;
+                    // (a px on the line between two triangles is drawn once: by the one on its
+                    // lower right, as a GPU's fill rule does)
+                    if l0 < 0.0 || l1 < 0.0 || l2 < 0.0 || (l2 == 0.0 && tri[0] == v + 1) {
+                        continue;
+                    }
+                    let u = l0 * t[0].0 + l1 * t[1].0 + l2 * t[2].0;
+                    let w = l0 * t[0].1 + l1 * t[1].1 + l2 * t[2].1;
+                    let s = sample(p, u - 0.5, w - 0.5);
+                    blend(img.get_pixel_mut(x as u32, y as u32), &s);
+                }
+            }
+        }
+    }
+}
+
+/// `p` read between its 4 nearest px at (x, y) (px centres at whole numbers), edges held.
+fn sample(p: &RgbaImage, x: f32, y: f32) -> image::Rgba<u8> {
+    let (w, h) = (p.width(), p.height());
+    let near = |a: f32, n: u32| -> (u32, u32, f32) {
+        let a = a.max(0.0);
+        let i = (a as u32).min(n - 1);
+        (i, (i + 1).min(n - 1), (a - i as f32).min(1.0))
+    };
+    let ((x1, x2, fx), (y1, y2, fy)) = (near(x, w), near(y, h));
+    let (a, b, c, d) = (p.get_pixel(x1, y1), p.get_pixel(x2, y1), p.get_pixel(x1, y2), p.get_pixel(x2, y2));
+    let mut px = image::Rgba([0u8; 4]);
+    for k in 0..4 {
+        let top = a[k] as f32 + (b[k] as f32 - a[k] as f32) * fx;
+        let low = c[k] as f32 + (d[k] as f32 - c[k] as f32) * fx;
+        px[k] = (top + (low - top) * fy + 0.5) as u8;
+    }
+    px
+}
+
+/// `s` laid over `d` (straight alpha).
+fn blend(d: &mut image::Rgba<u8>, s: &image::Rgba<u8>) {
+    if s[3] == 0 {
+        return;
+    }
+    if s[3] == 255 {
+        *d = *s;
+        return;
+    }
+    let a = s[3] as u32;
+    for c in 0..3 {
+        d[c] = ((s[c] as u32 * a + d[c] as u32 * (255 - a)) / 255) as u8;
+    }
+    d[3] = d[3].max(s[3]);
 }
 
 /// A key of the layer's own at `step`, as it shows there now (the index of the one that counts).
@@ -458,6 +746,16 @@ fn own_key(l: &mut Layer, step: u32) -> usize {
         Some((picture, x, y, w, h)) => Key { step, picture, x, y, w, h, hidden: false, angle: l.angle_at(step as f32) },
         None => hide(step, l.keys.get(i.wrapping_sub(1)).map_or(0, |k| k.picture as usize)),
     };
+    // (a bent layer's grid where it is then; a hidden key's is never drawn)
+    let bend = l.grid_at(step as f32);
+    if let Some(m) = &mut l.mesh {
+        let g = bend.or_else(|| m.points.get(i.wrapping_sub(1)).or(m.points.get(i)).cloned()).unwrap_or_default();
+        m.points.insert(i.min(m.points.len()), g);
+        if !m.cells.is_empty() {
+            let c = m.cells.get(i.wrapping_sub(1)).cloned().unwrap_or_default();
+            m.cells.insert(i.min(m.cells.len()), c);
+        }
+    }
     l.keys.insert(i, k);
     i
 }
@@ -627,6 +925,29 @@ pub fn write(path: &Path, v: &Layered) -> Result<(), String> {
         out.extend_from_slice(&(k.hidden as u16 | if k.hidden { 0 } else { angle_bits(k.angle) }).to_le_bytes());
     }
     out.extend_from_slice(&data);
+    let bent: Vec<(usize, &Mesh)> = v.layers.iter().enumerate().filter_map(|(i, l)| l.mesh.as_ref().map(|m| (i, m))).collect();
+    if !bent.is_empty() {
+        out.extend_from_slice(b"MESH");
+        out.extend_from_slice(&(bent.len() as u32).to_le_bytes());
+        for (i, m) in bent {
+            let n = (m.cols as usize + 1) * (m.rows as usize + 1);
+            out.extend_from_slice(&(i as u16).to_le_bytes());
+            out.push(m.cols);
+            out.push(m.rows);
+            for k in 0..keys[i].len() {
+                let g = m.points.get(k).or(m.points.last());
+                for j in 0..n {
+                    let p = g.and_then(|g| g.get(j)).copied().unwrap_or((0.0, 0.0));
+                    out.extend_from_slice(&((p.0 * 4.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+                    out.extend_from_slice(&((p.1 * 4.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+                }
+                let c = m.cells.get(k);
+                for j in 0..m.cols as usize * m.rows as usize {
+                    out.extend_from_slice(&c.and_then(|c| c.get(j)).copied().unwrap_or(OWN_CELL).to_le_bytes());
+                }
+            }
+        }
+    }
     let tmp = path.with_extension("vtl.part");
     std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -714,8 +1035,10 @@ pub fn read(path: &Path) -> Option<Layered> {
     let keys_at = counts + nl * 4;
     let data = keys_at + u32_at(&b, 28)? as usize * 16;
     let mut pictures = Vec::with_capacity(np);
+    let mut data_end = data;
     for i in 0..np {
         let e = table + i * 12;
+        data_end = data_end.max(data + u32_at(&b, e + 4)? as usize + u32_at(&b, e + 8)? as usize);
         let (pw, ph) = (u16_at(&b, e)? as u32, u16_at(&b, e + 2)? as u32);
         let (off, n) = (u32_at(&b, e + 4)? as usize, u32_at(&b, e + 8)? as usize);
         let packed = b.get(data + off..data + off + n)?;
@@ -757,7 +1080,38 @@ pub fn read(path: &Path) -> Option<Layered> {
             });
             at += 16;
         }
-        layers.push(Layer { keys });
+        layers.push(Layer { keys, mesh: None });
+    }
+    if b.get(data_end..data_end + 4) == Some(b"MESH".as_slice()) {
+        let n = u32_at(&b, data_end + 4)? as usize;
+        let mut at = data_end + 8;
+        for _ in 0..n.min(nl) {
+            let li = u16_at(&b, at)? as usize;
+            let (cols, rows) = (*b.get(at + 2)?, *b.get(at + 3)?);
+            at += 4;
+            let pts = (cols as usize + 1) * (rows as usize + 1);
+            let nk = layers.get(li)?.keys.len();
+            let mut points = Vec::with_capacity(nk);
+            let mut cells = Vec::with_capacity(nk);
+            let nc = cols as usize * rows as usize;
+            for _ in 0..nk {
+                let mut g = Vec::with_capacity(pts);
+                for j in 0..pts {
+                    let q = at + j * 4;
+                    let x = i16::from_le_bytes([*b.get(q)?, *b.get(q + 1)?]) as f32 / 4.0;
+                    let y = i16::from_le_bytes([*b.get(q + 2)?, *b.get(q + 3)?]) as f32 / 4.0;
+                    g.push((x, y));
+                }
+                at += pts * 4;
+                points.push(g);
+                let c: Option<Vec<u16>> = (0..nc).map(|j| u16_at(&b, at + j * 2)).collect();
+                let c = c?;
+                at += nc * 2;
+                cells.push(if c.iter().all(|&x| x == OWN_CELL) { Vec::new() } else { c });
+            }
+            let cells = if cells.iter().all(|c| c.is_empty()) { Vec::new() } else { cells };
+            layers[li].mesh = Some(Mesh { cols, rows, points, cells });
+        }
     }
     Some(Layered { w, h, fps, count, loop_start, pictures, layers, timing })
 }
@@ -821,7 +1175,7 @@ mod tests {
         // one part gliding from x 100 to 200 over steps 0..10, two looks (0 then 1 from step 5)
         let k = |step, picture, x| Key { step, picture, x, y: 50.0, w: 20.0, h: 20.0, hidden: false, angle: 0.0 };
         let pics = vec![RgbaImage::from_pixel(20, 20, image::Rgba([255, 0, 0, 255])), RgbaImage::from_pixel(20, 20, image::Rgba([0, 255, 0, 255]))];
-        let layers = vec![Layer { keys: vec![k(0, 0, 100.0), k(5, 1, 150.0), k(10, 1, 200.0), hide(11, 1)] }];
+        let layers = vec![Layer { keys: vec![k(0, 0, 100.0), k(5, 1, 150.0), k(10, 1, 200.0), hide(11, 1)], mesh: None }];
         Layered { w: 960, h: 544, fps: 12.0, count: 12, loop_start: 0, pictures: pics, layers, timing: None }
     }
 
@@ -852,6 +1206,43 @@ mod tests {
         assert_eq!(after[10], before[10]);
         assert_eq!(v.layer_at(5, 150.0, 80.0), Some(0));
         assert_eq!(v.layer_at(5, 150.0, 50.0), None);
+    }
+
+    #[test]
+    fn bent_layers_keep_their_grid_and_hand_fixes_keep_it_in_step() {
+        let mut v = moving();
+        // keys 0 and 1 (steps 0 and 5) bent: a 2 x 1 grid whose middle column sags at step 5
+        let flat = |x: f32| Mesh::flat(2, 1, x, 50.0, 20.0, 20.0);
+        let mut sag = flat(150.0);
+        sag[1].1 += 8.0;
+        sag[4].1 += 8.0;
+        v.layers[0].mesh = Some(Mesh { cols: 2, rows: 1, points: vec![flat(100.0), sag.clone(), flat(200.0), flat(200.0)], cells: vec![vec![], vec![OWN_CELL, 0], vec![], vec![]] });
+        let file = std::env::temp_dir().join(format!("vta_bent_{}.vtl", std::process::id()));
+        write(&file, &v).unwrap();
+        let back = read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let mut want = v.layers[0].mesh.clone().unwrap();
+        want.cells = vec![vec![], vec![OWN_CELL, 0], vec![], vec![]];
+        assert_eq!(back.layers[0].mesh, Some(want), "the grid comes back as it went (quarter px)");
+        // (step 5's right cell shows picture 0 - red - whole, the left its piece of picture 1)
+        let img5 = back.draw(5.0);
+        assert_eq!(img5.get_pixel(155, 50)[0], 255);
+        assert_eq!(img5.get_pixel(145, 50)[1], 255);
+        // step 7.5: picture 1 from key 5 to key 10, half way: the sag half gone
+        let g = back.layers[0].bend_at(7.5).unwrap();
+        assert!((g[1].1 - (40.0 + 4.0)).abs() < 0.01, "{:?}", g[1]);
+        // drawn: the sagging middle reaches lower than the flat ends
+        let img = back.draw(5.0);
+        assert!(img.get_pixel(150, 64)[3] > 0 && img.get_pixel(141, 64)[3] == 0, "the cell's middle sags");
+        // hand fixes keep one grid per key
+        let mut h = back.clone();
+        h.nudge(0, 3, 5.0, 0.0);
+        h.hide_steps(0, 6, 8);
+        h.set_look(0, 2, 1);
+        let l = &h.layers[0];
+        assert_eq!(l.mesh.as_ref().unwrap().points.len(), l.keys.len());
+        assert_eq!(l.grid_at(0.0).unwrap(), flat(100.0));
+        assert!(l.bend_at(0.0).is_none(), "a flat grid draws as unbent");
     }
 
     #[test]
